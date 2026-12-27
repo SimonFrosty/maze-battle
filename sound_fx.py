@@ -1,0 +1,186 @@
+"""Low-latency client-side SFX manager for Maze Battle (Yotipo WAV assets + bright A-major arcade chimes)."""
+from __future__ import annotations
+
+import io
+import math
+import struct
+import wave
+from pathlib import Path
+from typing import Sequence
+
+import pygame
+
+SAMPLE_RATE = 44100
+
+
+def pre_init_mixer() -> None:
+    """Configure low-latency 44.1 kHz 16-bit stereo mixer buffer (~11.6 ms) before pygame.init()."""
+    try:
+        if not pygame.mixer.get_init():
+            pygame.mixer.pre_init(SAMPLE_RATE, -16, 2, 512)
+    except Exception:
+        pass
+
+
+def _synth_wav_bytes(notes: Sequence[tuple[Sequence[float], float, int]]) -> bytes:
+    """Synthesize a bright harmonic bell/arcade chime sequence as 44.1 kHz 16-bit stereo WAV bytes."""
+    pcm = bytearray()
+    two_pi = 2.0 * math.pi
+    attack_samples = max(1, int(0.004 * SAMPLE_RATE))
+
+    for freqs, dur_sec, amp in notes:
+        total_samples = max(1, int(dur_sec * SAMPLE_RATE))
+        inv_n = 1.0 / max(1, len(freqs))
+        for i in range(total_samples):
+            t = i / SAMPLE_RATE
+            if i < attack_samples:
+                env = i / attack_samples
+            else:
+                progress = (i - attack_samples) / max(1, total_samples - attack_samples)
+                env = math.exp(-3.4 * progress) * (1.0 - 0.15 * progress)
+
+            val = 0.0
+            for f in freqs:
+                w = two_pi * f * t
+                # Warm bright arcade bell: fundamental + octave shimmer + soft 3rd harmonic
+                val += math.sin(w) + 0.34 * math.sin(2.0 * w) + 0.12 * math.sin(3.0 * w)
+            sample = int(max(-32767, min(32767, val * inv_n * 0.72 * amp * env)))
+            pcm.extend(struct.pack("<hh", sample, sample))
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(SAMPLE_RATE)
+        wf.writeframes(bytes(pcm))
+    return buf.getvalue()
+
+
+class SoundBank:
+    """Loads Yotipo WAV clips + bright A-major game chimes; no-ops cleanly if audio hardware is absent."""
+
+    # Calibrated per-cue volumes so movefail (peak 16704) matches harddrop (peak 3786) & erase1 (peak 5488)
+    _VOLUMES: dict[str, float] = {
+        "move": 0.95,
+        "move_fail": 0.28,
+        "button": 0.72,
+        "fruit": 0.78,
+        "wave_spawn": 0.65,
+        "game_start": 0.75,
+        "countdown_tick": 0.78,
+        "countdown_go": 0.85,
+        "escaped": 0.82,
+        "win": 0.85,
+        "game_over": 0.72,
+        "dev_unlock": 0.75,
+    }
+
+    def __init__(self, sfx_dir: Path | None = None) -> None:
+        self.enabled = False
+        self.sounds: dict[str, pygame.mixer.Sound] = {}
+        base_dir = sfx_dir or (Path(__file__).resolve().parent / "sfx")
+
+        try:
+            if not pygame.mixer.get_init():
+                pygame.mixer.init(SAMPLE_RATE, -16, 2, 512)
+            pygame.mixer.set_num_channels(16)
+            self.enabled = True
+        except Exception:
+            self.enabled = False
+            return
+
+        file_cues = {
+            "move": (base_dir / "harddrop.wav", [((150.0, 92.0), 0.075, 5200)]),
+            "move_fail": (base_dir / "movefail.wav", [((195.0,), 0.060, 4800), ((145.0,), 0.075, 4600)]),
+            "button": (base_dir / "erase1.wav", [((440.0, 880.0), 0.095, 5000)]),
+        }
+        for cue, (wav_path, fallback_notes) in file_cues.items():
+            snd = self._load_file_or_synth(wav_path, fallback_notes)
+            if snd is not None:
+                self.sounds[cue] = snd
+
+        # Bright A-major musical cues matching Yotipo's A-tuned palette
+        synth_cues: dict[str, list[tuple[Sequence[float], float, int]]] = {
+            "fruit": [
+                ((880.0,), 0.042, 6200),
+                ((1108.73,), 0.045, 6400),
+                ((1318.51, 1760.0), 0.120, 6800),
+            ],
+            "wave_spawn": [
+                ((659.25,), 0.048, 5200),
+                ((987.77, 1318.51), 0.105, 5600),
+            ],
+            "game_start": [
+                ((659.25,), 0.058, 5800),
+                ((739.99,), 0.058, 6000),
+                ((880.0, 1318.51), 0.165, 6600),
+            ],
+            "countdown_tick": [
+                ((587.33, 880.0), 0.085, 6400),
+            ],
+            "countdown_go": [
+                ((880.0,), 0.045, 6400),
+                ((1108.73, 1760.0), 0.185, 7200),
+            ],
+            "escaped": [
+                ((440.0,), 0.052, 6000),
+                ((554.37,), 0.052, 6200),
+                ((659.25,), 0.055, 6400),
+                ((880.0, 1108.73), 0.190, 6800),
+            ],
+            "win": [
+                ((440.0,), 0.072, 6200),
+                ((554.37,), 0.072, 6400),
+                ((659.25,), 0.072, 6600),
+                ((880.0,), 0.090, 6800),
+                ((659.25,), 0.062, 6200),
+                ((880.0, 1108.73, 1318.51), 0.340, 7200),
+            ],
+            "game_over": [
+                ((659.25,), 0.085, 5600),
+                ((554.37,), 0.085, 5400),
+                ((440.0, 659.25), 0.220, 5800),
+            ],
+            "dev_unlock": [
+                ((659.25,), 0.045, 5800),
+                ((830.61,), 0.045, 6000),
+                ((987.77,), 0.045, 6200),
+                ((1318.51, 1661.22), 0.150, 6600),
+            ],
+        }
+        for cue, notes in synth_cues.items():
+            snd = self._load_synth(notes)
+            if snd is not None:
+                self.sounds[cue] = snd
+
+    def _load_file_or_synth(
+        self,
+        path: Path,
+        fallback_notes: Sequence[tuple[Sequence[float], float, int]],
+    ) -> pygame.mixer.Sound | None:
+        if path.is_file():
+            try:
+                return pygame.mixer.Sound(str(path))
+            except Exception:
+                pass
+        return self._load_synth(fallback_notes)
+
+    def _load_synth(self, notes: Sequence[tuple[Sequence[float], float, int]]) -> pygame.mixer.Sound | None:
+        try:
+            return pygame.mixer.Sound(file=io.BytesIO(_synth_wav_bytes(notes)))
+        except Exception:
+            return None
+
+    def play(self, cue: str, volume_scale: float = 1.0) -> None:
+        if not self.enabled:
+            return
+        snd = self.sounds.get(cue)
+        if snd is None:
+            return
+        try:
+            base_vol = self._VOLUMES.get(cue, 0.75)
+            ch = snd.play()
+            if ch is not None:
+                ch.set_volume(max(0.0, min(1.0, base_vol * volume_scale)))
+        except Exception:
+            pass

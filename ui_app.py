@@ -1,0 +1,2362 @@
+"""Retro minimalist CLI-styled pygame UI for Maze Battle."""
+from __future__ import annotations
+
+import ctypes
+import math
+import os
+import queue
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+import pygame
+
+import protocol
+import sound_fx
+
+# Design tokens — flat retro CLI aesthetic (no gradients, no rounded-2xl, high contrast)
+BG_MAIN = (10, 10, 12)
+BG_PANEL = (16, 18, 22)
+BG_INPUT = (12, 13, 16)
+BG_HOVER = (28, 33, 42)
+BG_ACTIVE = (22, 36, 48)
+FLOOR_BG = (6, 7, 10)
+
+BORDER_DIM = (72, 82, 96)
+BORDER_DEFAULT = (182, 190, 200)
+BORDER_BRIGHT = (242, 245, 250)
+BORDER_FOCUS = (56, 189, 248)
+
+TEXT_PRIMARY = (242, 245, 250)
+TEXT_MUTED = (148, 163, 184)
+TEXT_ACCENT = (56, 189, 248)
+TEXT_SUCCESS = (74, 222, 128)
+TEXT_WARN = (250, 204, 21)
+TEXT_ERROR = (248, 113, 113)
+WALL_WHITE = (238, 242, 246)
+
+SPAWN_ANIM_SEC = 0.28
+COLLECT_ANIM_SEC = 0.25
+ESC_CONFIRM_WINDOW_SEC = 1.5
+APP_USER_MODEL_ID = "Antigravity.MazeBattle.TerminalMultiplayer.1"
+
+KEY_TO_DIRECTION = {
+    pygame.K_w: "UP",
+    pygame.K_UP: "UP",
+    pygame.K_s: "DOWN",
+    pygame.K_DOWN: "DOWN",
+    pygame.K_a: "LEFT",
+    pygame.K_LEFT: "LEFT",
+    pygame.K_d: "RIGHT",
+    pygame.K_RIGHT: "RIGHT",
+}
+
+_INTERNAL_CLIPBOARD = ""
+
+
+def _setup_win32_clipboard() -> tuple[Any, Any] | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        u32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        u32.OpenClipboard.restype = ctypes.c_int
+        u32.CloseClipboard.argtypes = []
+        u32.CloseClipboard.restype = ctypes.c_int
+        u32.EmptyClipboard.argtypes = []
+        u32.EmptyClipboard.restype = ctypes.c_int
+        u32.GetClipboardData.argtypes = [ctypes.c_uint]
+        u32.GetClipboardData.restype = ctypes.c_void_p
+        u32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        u32.SetClipboardData.restype = ctypes.c_void_p
+        k32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        k32.GlobalAlloc.restype = ctypes.c_void_p
+        k32.GlobalFree.argtypes = [ctypes.c_void_p]
+        k32.GlobalFree.restype = ctypes.c_void_p
+        k32.GlobalLock.argtypes = [ctypes.c_void_p]
+        k32.GlobalLock.restype = ctypes.c_void_p
+        k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        k32.GlobalUnlock.restype = ctypes.c_int
+        return u32, k32
+    except Exception:
+        return None
+
+
+_WIN32_CLIP = _setup_win32_clipboard()
+
+
+def clipboard_set(text: str) -> bool:
+    """Copy plain text to OS clipboard (64-bit Win32 safe + tkinter/in-memory fallback)."""
+    global _INTERNAL_CLIPBOARD
+    _INTERNAL_CLIPBOARD = text or ""
+    if os.environ.get("SDL_VIDEODRIVER") == "dummy":
+        return True
+    if _WIN32_CLIP is not None:
+        u32, k32 = _WIN32_CLIP
+        raw = (_INTERNAL_CLIPBOARD + "\x00").encode("utf-16-le")
+        if u32.OpenClipboard(None):
+            try:
+                u32.EmptyClipboard()
+                h_mem = k32.GlobalAlloc(0x0002, len(raw))
+                if h_mem:
+                    ptr = k32.GlobalLock(h_mem)
+                    if ptr:
+                        ctypes.memmove(ptr, raw, len(raw))
+                        k32.GlobalUnlock(h_mem)
+                        if u32.SetClipboardData(13, h_mem):
+                            return True
+                    k32.GlobalFree(h_mem)
+            finally:
+                u32.CloseClipboard()
+    return False
+
+
+def clipboard_get() -> str:
+    """Read plain text from OS clipboard without crashing on empty/non-text data."""
+    if os.environ.get("SDL_VIDEODRIVER") == "dummy" and _INTERNAL_CLIPBOARD:
+        return _INTERNAL_CLIPBOARD
+    if _WIN32_CLIP is not None:
+        u32, k32 = _WIN32_CLIP
+        if u32.OpenClipboard(None):
+            try:
+                h_data = u32.GetClipboardData(13)
+                if h_data:
+                    ptr = k32.GlobalLock(h_data)
+                    if ptr:
+                        try:
+                            return ctypes.wstring_at(ptr)
+                        finally:
+                            k32.GlobalUnlock(h_data)
+            finally:
+                u32.CloseClipboard()
+    return _INTERNAL_CLIPBOARD
+
+
+def slot_info(slot: int) -> dict[str, Any]:
+    idx = slot if isinstance(slot, int) and 0 <= slot < len(protocol.PLAYER_SLOTS) else 0
+    return protocol.PLAYER_SLOTS[idx]
+
+
+def dim_tile_rgb(rgb: tuple[int, int, int], weight: float = 0.56) -> tuple[int, int, int]:
+    return (
+        int(FLOOR_BG[0] * (1.0 - weight) + rgb[0] * weight),
+        int(FLOOR_BG[1] * (1.0 - weight) + rgb[1] * weight),
+        int(FLOOR_BG[2] * (1.0 - weight) + rgb[2] * weight),
+    )
+
+
+def bright_tile_rgb(rgb: tuple[int, int, int], lift: float = 0.18) -> tuple[int, int, int]:
+    return (
+        min(255, int(rgb[0] + (255 - rgb[0]) * lift)),
+        min(255, int(rgb[1] + (255 - rgb[1]) * lift)),
+        min(255, int(rgb[2] + (255 - rgb[2]) * lift)),
+    )
+
+
+DIM_SLOT_COLORS = {s["slot"]: dim_tile_rgb(s["rgb"], weight=0.56) for s in protocol.PLAYER_SLOTS}
+BRIGHT_SLOT_COLORS = {s["slot"]: bright_tile_rgb(s["rgb"], lift=0.18) for s in protocol.PLAYER_SLOTS}
+
+
+def format_countdown(seconds: float) -> str:
+    sec = max(0, int(math.ceil(seconds)))
+    return f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+def format_escape_ms(escape_ms: int | float | None, escaped: bool = True) -> str:
+    if not escaped or escape_ms is None:
+        return "DNF"
+    total_cs = max(0, int(round(float(escape_ms) / 10.0)))
+    minutes = total_cs // 6000
+    rem_cs = total_cs % 6000
+    secs = rem_cs // 100
+    cs = rem_cs % 100
+    return f"{minutes:02d}:{secs:02d}.{cs:02d}"
+
+
+def format_interval_label(sec: int) -> str:
+    if sec < 60:
+        return f"{sec}s"
+    m, r = divmod(sec, 60)
+    return f"{m}m" if r == 0 else f"{m}m {r:02d}s"
+
+
+def format_gameover_header(reason: str, gamemode: str) -> str:
+    key = (reason or "").strip().upper()
+    if any(tok in key for tok in ("LEFT", "DISCONNECT")):
+        return "OPPONENT DISCONNECTED!"
+    if any(tok in key for tok in ("CLEAR", "PAINT", "COMPLETE")):
+        return "BOARD CLEARED!"
+    if "ESCAPE" in key:
+        return "ALL PLAYERS ESCAPED!"
+    if any(tok in key for tok in ("TIME", "EXPIRE")):
+        return "TIME'S UP!"
+    if gamemode == protocol.MODE_ESCAPE:
+        return "TIME'S UP!"
+    return key or "MATCH COMPLETE!"
+
+
+def _regular_polygon(cx: int, cy: int, radius: float, sides: int, start_angle: float = -math.pi / 2) -> list[tuple[int, int]]:
+    step = 2.0 * math.pi / sides
+    return [
+        (int(round(cx + radius * math.cos(start_angle + i * step))), int(round(cy + radius * math.sin(start_angle + i * step))))
+        for i in range(sides)
+    ]
+
+
+def _star_polygon(cx: int, cy: int, outer_r: float, inner_ratio: float = 0.46) -> list[tuple[int, int]]:
+    inner_r = max(1.0, outer_r * inner_ratio)
+    pts: list[tuple[int, int]] = []
+    for i in range(10):
+        ang = -math.pi / 2 + i * (math.pi / 5)
+        rad = outer_r if i % 2 == 0 else inner_r
+        pts.append((int(round(cx + rad * math.cos(ang))), int(round(cy + rad * math.sin(ang)))))
+    return pts
+
+
+def _cross_polygon(cx: int, cy: int, r: int) -> list[tuple[int, int]]:
+    t = max(1, int(round(r * 0.36)))
+    return [
+        (cx - t, cy - r), (cx + t, cy - r), (cx + t, cy - t),
+        (cx + r, cy - t), (cx + r, cy + t), (cx + t, cy + t),
+        (cx + t, cy + r), (cx - t, cy + r), (cx - t, cy + t),
+        (cx - r, cy + t), (cx - r, cy - t), (cx - t, cy - t),
+    ]
+
+
+def draw_player_shape(
+    surface: pygame.Surface,
+    shape: str,
+    rgb: tuple[int, int, int],
+    cx: int,
+    cy: int,
+    radius: int,
+    outline_rgb: tuple[int, int, int] | None = None,
+    outline_width: int = 2,
+) -> None:
+    """Render one of the 9 distinct geometric player icons with optional crisp outline."""
+    r = max(2, int(radius))
+    kind = (shape or "CIRCLE").upper()
+    if kind == "CIRCLE":
+        pygame.draw.circle(surface, rgb, (cx, cy), r)
+        if outline_rgb:
+            pygame.draw.circle(surface, outline_rgb, (cx, cy), r + 1, outline_width)
+    elif kind == "TRIANGLE":
+        pts = [(cx, cy - r), (cx - r, cy + r), (cx + r, cy + r)]
+        pygame.draw.polygon(surface, rgb, pts)
+        if outline_rgb:
+            out_pts = [(cx, cy - r - 1), (cx - r - 1, cy + r + 1), (cx + r + 1, cy + r + 1)]
+            pygame.draw.polygon(surface, outline_rgb, out_pts, outline_width)
+    elif kind == "SQUARE":
+        rect = pygame.Rect(cx - r, cy - r, r * 2, r * 2)
+        pygame.draw.rect(surface, rgb, rect)
+        if outline_rgb:
+            pygame.draw.rect(surface, outline_rgb, rect.inflate(2, 2), outline_width)
+    elif kind == "PENTAGON":
+        pygame.draw.polygon(surface, rgb, _regular_polygon(cx, cy, r, 5))
+        if outline_rgb:
+            pygame.draw.polygon(surface, outline_rgb, _regular_polygon(cx, cy, r + 1, 5), outline_width)
+    elif kind == "HEXAGON":
+        pygame.draw.polygon(surface, rgb, _regular_polygon(cx, cy, r, 6, start_angle=0.0))
+        if outline_rgb:
+            pygame.draw.polygon(surface, outline_rgb, _regular_polygon(cx, cy, r + 1, 6, start_angle=0.0), outline_width)
+    elif kind == "STAR":
+        pygame.draw.polygon(surface, rgb, _star_polygon(cx, cy, r))
+        if outline_rgb:
+            pygame.draw.polygon(surface, outline_rgb, _star_polygon(cx, cy, r + 1), outline_width)
+    elif kind == "CROSS":
+        pygame.draw.polygon(surface, rgb, _cross_polygon(cx, cy, r))
+        if outline_rgb:
+            pygame.draw.polygon(surface, outline_rgb, _cross_polygon(cx, cy, r + 1), outline_width)
+    elif kind == "OCTAGON":
+        pygame.draw.polygon(surface, rgb, _regular_polygon(cx, cy, r, 8, start_angle=math.pi / 8))
+        if outline_rgb:
+            pygame.draw.polygon(surface, outline_rgb, _regular_polygon(cx, cy, r + 1, 8, start_angle=math.pi / 8), outline_width)
+    else:  # DIAMOND
+        pts = [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)]
+        pygame.draw.polygon(surface, rgb, pts)
+        if outline_rgb:
+            out_pts = [(cx, cy - r - 1), (cx + r + 1, cy), (cx, cy + r + 1), (cx - r - 1, cy)]
+            pygame.draw.polygon(surface, outline_rgb, out_pts, outline_width)
+
+
+def build_wall_surface(walls: list[list[int]], grid_size: int, board_px: int) -> pygame.Surface:
+    """Pre-render edge-wall lines directly along N x N tile borders + flush outer border."""
+    surf = pygame.Surface((board_px, board_px))
+    surf.fill((0, 0, 0))
+    surf.set_colorkey((0, 0, 0))
+
+    n = max(1, grid_size)
+    cell_px = board_px / n
+    lw = max(1, min(4, round(cell_px * 0.11)))
+    half = lw // 2
+    edges = [round(i * board_px / n) for i in range(n + 1)]
+    h_rows = min(n, len(walls))
+
+    for y in range(h_rows):
+        row = walls[y]
+        w_cols = min(n, len(row))
+        ey0 = edges[y]
+        ey1 = edges[y + 1]
+        for x in range(w_cols):
+            mask = row[x]
+            if not mask:
+                continue
+            ex0 = edges[x]
+            ex1 = edges[x + 1]
+            if y > 0 and (mask & protocol.WALL_UP):
+                x_start = max(0, ex0 - half)
+                x_end = min(board_px, ex1 - half + lw)
+                y_start = max(0, ey0 - half)
+                pygame.draw.rect(surf, WALL_WHITE, pygame.Rect(x_start, y_start, max(lw, x_end - x_start), lw))
+            if x > 0 and (mask & protocol.WALL_LEFT):
+                x_start = max(0, ex0 - half)
+                y_start = max(0, ey0 - half)
+                y_end = min(board_px, ey1 - half + lw)
+                pygame.draw.rect(surf, WALL_WHITE, pygame.Rect(x_start, y_start, lw, max(lw, y_end - y_start)))
+
+    pygame.draw.rect(surf, WALL_WHITE, pygame.Rect(0, 0, board_px, board_px), max(2, lw))
+    return surf
+
+
+@dataclass
+class UIControl:
+    cid: str
+    rect: pygame.Rect
+    kind: str  # "button" | "input"
+    enabled: bool = True
+    on_activate: Callable[[], None] | None = None
+
+
+class FontBank:
+    """Loads bundled 8-bit pixel fonts (Silkscreen + PressStart2P) with graceful SysFont fallback."""
+
+    def __init__(self, fonts_dir: Path | None = None) -> None:
+        self._cache: dict[tuple[int, bool, bool], pygame.font.Font] = {}
+        base = fonts_dir or (Path(__file__).resolve().parent / "fonts")
+        self._regular_path = base / "Silkscreen-Regular.ttf"
+        self._bold_path = base / "Silkscreen-Bold.ttf"
+        self._display_path = base / "PressStart2P-Regular.ttf"
+        self.uses_bundled_fonts = (
+            self._regular_path.is_file()
+            and self._bold_path.is_file()
+            and self._display_path.is_file()
+        )
+
+    def get(self, size: int, bold: bool = False, display: bool = False) -> pygame.font.Font:
+        key = (size, bold, display)
+        if key not in self._cache:
+            target = self._display_path if display else (self._bold_path if bold else self._regular_path)
+            font: pygame.font.Font | None = None
+            if target.is_file():
+                try:
+                    font = pygame.font.Font(str(target), size)
+                except Exception:
+                    font = None
+            if font is None:
+                font = pygame.font.SysFont("Consolas,Courier New,Lucida Console,monospace", size, bold=bold or display)
+            self._cache[key] = font
+        return self._cache[key]
+
+
+class MazeBattleApp:
+    """Main CLI-styled pygame application controller across Title, Lobby, In-Game, and Leaderboard."""
+
+    def __init__(
+        self,
+        width: int = 1120,
+        height: int = 820,
+        host_factory: Callable[..., Any] | None = None,
+        client_factory: Callable[[], Any] | None = None,
+    ) -> None:
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+            except Exception:
+                pass
+        sound_fx.pre_init_mixer()
+        if not pygame.get_init():
+            pygame.init()
+        if not pygame.font.get_init():
+            pygame.font.init()
+        pygame.key.set_repeat(0)
+        self.sfx = sound_fx.SoundBank()
+
+        self.win_w = width
+        self.win_h = height
+        self._win32_hicons: list[int] = []
+        self._load_window_icon()
+        self.surface = pygame.display.set_mode((self.win_w, self.win_h), pygame.RESIZABLE)
+        pygame.display.set_caption("MAZE BATTLE // TERMINAL MULTIPLAYER")
+        self._apply_win32_hwnd_icon()
+
+        self.clock = pygame.time.Clock()
+        self.fonts = FontBank()
+        self._host_factory = host_factory
+        self._client_factory = client_factory
+
+        self.running = True
+        self._shutting_down = False
+        self.screen = "TITLE"  # TITLE | LOBBY | GAME | LEADERBOARD
+
+        # Session-wide DEVELOPER unlock state
+        self.dev_mode = False
+        self._secret_buffer = ""
+
+        # Title / Connect form state (stateless per launch)
+        self.username_input = ""
+        self.room_code_input = ""
+        self.error_text = ""
+        self.status_toast = ""
+        self.status_toast_until = 0.0
+        self.copy_feedback_kind = ""
+        self.copy_feedback_until = 0.0
+        self.show_local_code = False
+
+        # Async worker bridge for non-blocking host/join
+        self.busy = False
+        self.busy_text = ""
+        self._op_seq = 0
+        self._worker_queue: queue.Queue[tuple[int, str, Any]] = queue.Queue()
+
+        # Active network handles & lobby state
+        self.host: Any = None
+        self._pending_host: Any = None
+        self.client: Any = None
+        self.local_player_id: str | None = None
+        self.connected_username = ""
+        self.is_host = False
+        self.room_code = ""
+        self.local_room_code = ""
+        self.tunnel_active = False
+        self.lobby_dev_mode = False
+        self.lobby_players: list[dict[str, Any]] = []
+        self.lobby_settings: dict[str, Any] = protocol.default_lobby_settings()
+
+        # Active match state
+        self.gamemode = protocol.MODE_TILES
+        self.grid_size = 25
+        self.walls: list[list[int]] = []
+        self.start_tile: tuple[int, int] | None = None
+        self.exit_tile: tuple[int, int] | None = None
+        self.duration_sec = 120
+        self.painted: dict[tuple[int, int], int] = {}
+        self.remaining_sec = 120.0
+        self.elapsed_ms = 0
+        self.game_players: list[dict[str, Any]] = []
+        self.fruits: list[dict[str, Any]] = []
+        self.waves_left = 0
+        self.unpainted_left = 0
+        self.game_over_data: dict[str, Any] | None = None
+
+        # Animations & cached wall/painted surfaces
+        self.fruit_spawn_anims: dict[tuple[int, int], float] = {}
+        self.fruit_collect_anims: list[tuple[int, int, float, tuple[int, int, int]]] = []
+        self._wall_cache_key: tuple[int, int, int] | None = None
+        self._wall_cache_surf: pygame.Surface | None = None
+        self._painted_cache_key: tuple[int, int] | None = None
+        self._painted_cache_surf: pygame.Surface | None = None
+        self._painted_dirty_queue: list[tuple[int, int, int]] = []
+        self._last_hud_right_strip_left: int = 0
+        self._last_board_rect: tuple[int, int, int] = (0, 0, 0)
+
+        # Pre-match 3-second countdown + red YOU callout fade state
+        self._countdown_end_at: float = 0.0
+        self._go_flash_until: float = 0.0
+        self._you_callout_fade_end: float = 0.0
+        self._last_countdown_int: int | None = None
+        self._countdown_go_played: bool = True
+
+        # Interactive focus & input state
+        self.controls: list[UIControl] = []
+        self.focused_id: str | None = "input_username"
+        self.mouse_pos = (0, 0)
+        self._esc_confirm_until = 0.0
+        self._pred_pos: tuple[int, int] | None = None
+        self._pred_until = 0.0
+
+    def _load_window_icon(self) -> None:
+        icon_path = Path(__file__).resolve().parent / "app.ico"
+        if icon_path.exists():
+            try:
+                icon_surf = pygame.image.load(str(icon_path))
+                pygame.display.set_icon(icon_surf)
+            except Exception:
+                pass
+
+    def _apply_win32_hwnd_icon(self) -> None:
+        if sys.platform != "win32" or os.environ.get("SDL_VIDEODRIVER") == "dummy":
+            return
+        icon_path = Path(__file__).resolve().parent / "app.ico"
+        if not icon_path.exists():
+            return
+        try:
+            hwnd = pygame.display.get_wm_info().get("window")
+            if not hwnd:
+                return
+            u32 = ctypes.windll.user32
+            u32.LoadImageW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+            u32.LoadImageW.restype = ctypes.c_void_p
+            u32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p]
+            h_small = u32.LoadImageW(None, str(icon_path), 1, 16, 16, 0x0010)
+            h_big = u32.LoadImageW(None, str(icon_path), 1, 48, 48, 0x0010)
+            if h_small:
+                self._win32_hicons.append(h_small)
+                u32.SendMessageW(hwnd, 0x0080, 0, h_small)
+            if h_big:
+                self._win32_hicons.append(h_big)
+                u32.SendMessageW(hwnd, 0x0080, 1, h_big)
+        except Exception:
+            pass
+
+    def _make_host(self, username: str, use_tunnel: bool, dev_mode: bool) -> Any:
+        if self._host_factory is not None:
+            return self._host_factory(host_username=username, use_tunnel=use_tunnel, dev_mode=dev_mode)
+        from net_host import GameHostServer
+
+        return GameHostServer(host_username=username, use_tunnel=use_tunnel, dev_mode=dev_mode)
+
+    def _make_client(self) -> Any:
+        if self._client_factory is not None:
+            return self._client_factory()
+        from net_client import GameClient
+
+        return GameClient()
+
+    # ------------------------------------------------------------------
+    # Lifecycle & Cleanup
+    # ------------------------------------------------------------------
+
+    def _cleanup_network(self) -> None:
+        self._op_seq += 1
+        self.busy = False
+        self.busy_text = ""
+        self._esc_confirm_until = 0.0
+
+        client, self.client = self.client, None
+        host, self.host = self.host, None
+        pending_host, self._pending_host = self._pending_host, None
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+        for h in (host, pending_host):
+            if h is not None:
+                try:
+                    h.stop()
+                except Exception:
+                    pass
+
+        self.local_player_id = None
+        self.is_host = False
+        self.lobby_players = []
+        self.room_code = ""
+        self.local_room_code = ""
+
+    def shutdown(self) -> None:
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        self.running = False
+        self._cleanup_network()
+        if pygame.get_init():
+            pygame.quit()
+
+    def run(self) -> None:
+        try:
+            while self.running:
+                now = time.monotonic()
+                self._process_pygame_events(now)
+                self._drain_worker_queue()
+                self._poll_network_events(now)
+                self.render_frame(now)
+                pygame.display.flip()
+                self.clock.tick(60)
+        finally:
+            self.shutdown()
+
+    # ------------------------------------------------------------------
+    # Actions (Host, Join, Settings, Copy/Paste, Secret Unlock)
+    # ------------------------------------------------------------------
+
+    def _show_toast(self, message: str, duration: float = 3.5) -> None:
+        self.status_toast = message
+        self.status_toast_until = time.monotonic() + duration
+
+    def _is_text_input_focused(self) -> bool:
+        return self.screen == "TITLE" and self.focused_id in ("input_username", "input_room_code")
+
+    def _feed_secret_char(self, ch: str) -> None:
+        if not ch or not ch.isalpha():
+            return
+        self._secret_buffer = (self._secret_buffer + ch.upper())[-16:]
+        if self._secret_buffer.endswith("DEVELOPER") and not self.dev_mode:
+            self._unlock_developer_mode()
+
+    def _unlock_developer_mode(self) -> None:
+        self.dev_mode = True
+        self.sfx.play("dev_unlock")
+        self._show_toast("DEVELOPER MODE UNLOCKED FOR THIS SESSION", 4.0)
+        if self.host is not None:
+            try:
+                self.host.set_dev_mode(True)
+            except Exception:
+                pass
+        if self.client is not None and self.is_host:
+            try:
+                self.client.send_update_settings(self.lobby_settings, dev_mode=True)
+            except Exception:
+                pass
+
+    def _start_host_flow(self) -> None:
+        if self.busy:
+            return
+        try:
+            clean_user = protocol.sanitize_username(self.username_input)
+        except protocol.ProtocolError as exc:
+            self.error_text = exc.message
+            self.focused_id = "input_username"
+            return
+
+        self.username_input = clean_user
+        self.connected_username = clean_user
+        self.error_text = ""
+        self.busy = True
+        self.busy_text = "Creating encrypted tunnel..."
+        self._op_seq += 1
+        op_id = self._op_seq
+        dev_flag = self.dev_mode
+
+        def _worker() -> None:
+            host_obj = None
+            client_obj = None
+            try:
+                host_obj = self._make_host(username=clean_user, use_tunnel=True, dev_mode=dev_flag)
+                self._pending_host = host_obj
+                info = host_obj.start(timeout=15.0)
+                if op_id != self._op_seq or self._shutting_down:
+                    host_obj.stop()
+                    return
+                client_obj = self._make_client()
+                welcome = client_obj.connect(
+                    info["local_ws_url"],
+                    clean_user,
+                    token=info["token"],
+                    host_secret=info.get("host_secret"),
+                )
+                self._pending_host = None
+                self._worker_queue.put((op_id, "HOST_OK", (host_obj, client_obj, info, welcome)))
+            except Exception as exc:
+                self._pending_host = None
+                if client_obj is not None:
+                    try:
+                        client_obj.close()
+                    except Exception:
+                        pass
+                if host_obj is not None:
+                    try:
+                        host_obj.stop()
+                    except Exception:
+                        pass
+                msg = exc.message if isinstance(exc, protocol.ProtocolError) else str(exc) or "Failed to start room."
+                self._worker_queue.put((op_id, "ERR", msg))
+
+        threading.Thread(target=_worker, daemon=True, name="maze-host-start").start()
+
+    def _start_join_flow(self) -> None:
+        if self.busy:
+            return
+        try:
+            clean_user = protocol.sanitize_username(self.username_input)
+        except protocol.ProtocolError as exc:
+            self.error_text = exc.message
+            self.focused_id = "input_username"
+            return
+
+        raw_code = self.room_code_input.strip()
+        try:
+            protocol.decode_room_code(raw_code)
+        except protocol.ProtocolError as exc:
+            self.error_text = exc.message
+            self.focused_id = "input_room_code"
+            return
+
+        self.username_input = clean_user
+        self.connected_username = clean_user
+        self.error_text = ""
+        self.busy = True
+        self.busy_text = "Connecting to encrypted room..."
+        self._op_seq += 1
+        op_id = self._op_seq
+
+        def _worker() -> None:
+            client_obj = None
+            try:
+                client_obj = self._make_client()
+                welcome = client_obj.connect(raw_code, clean_user)
+                self._worker_queue.put((op_id, "JOIN_OK", (client_obj, raw_code, welcome)))
+            except Exception as exc:
+                if client_obj is not None:
+                    try:
+                        client_obj.close()
+                    except Exception:
+                        pass
+                msg = exc.message if isinstance(exc, protocol.ProtocolError) else str(exc) or "Unable to connect to room."
+                self._worker_queue.put((op_id, "ERR", msg))
+
+        threading.Thread(target=_worker, daemon=True, name="maze-client-join").start()
+
+    def _drain_worker_queue(self) -> None:
+        while True:
+            try:
+                op_id, status, payload = self._worker_queue.get_nowait()
+            except queue.Empty:
+                break
+
+            if op_id != self._op_seq or self._shutting_down:
+                if status == "HOST_OK":
+                    h_obj, c_obj, _, _ = payload
+                    try:
+                        c_obj.close()
+                    except Exception:
+                        pass
+                    try:
+                        h_obj.stop()
+                    except Exception:
+                        pass
+                elif status == "JOIN_OK":
+                    c_obj, _, _ = payload
+                    try:
+                        c_obj.close()
+                    except Exception:
+                        pass
+                continue
+
+            self.busy = False
+            self.busy_text = ""
+
+            if status == "ERR":
+                self.error_text = str(payload)
+            elif status == "HOST_OK":
+                host_obj, client_obj, info, welcome = payload
+                self.host = host_obj
+                self.client = client_obj
+                self.is_host = True
+                if self.dev_mode:
+                    try:
+                        self.host.set_dev_mode(True)
+                    except Exception:
+                        pass
+                self.room_code = info.get("room_code", "")
+                self.local_room_code = info.get("local_room_code", "")
+                self.tunnel_active = bool(info.get("tunnel_active", False))
+                self.show_local_code = not self.tunnel_active
+                self.lobby_settings = protocol.default_lobby_settings()
+                self._extract_welcome_identity(welcome, client_obj)
+                self.screen = "LOBBY"
+                self.focused_id = "btn_copy_code"
+            elif status == "JOIN_OK":
+                client_obj, raw_code, welcome = payload
+                self.host = None
+                self.client = client_obj
+                self.is_host = False
+                self.room_code = raw_code
+                self.local_room_code = ""
+                self.tunnel_active = raw_code.upper().startswith("MB1-")
+                self._extract_welcome_identity(welcome, client_obj)
+                self.screen = "LOBBY"
+                self.focused_id = "btn_copy_code"
+
+    def _extract_welcome_identity(self, welcome: Any, client_obj: Any) -> None:
+        pid = None
+        if isinstance(welcome, dict):
+            pid = welcome.get("player_id")
+            if isinstance(welcome.get("lobby"), dict):
+                self._handle_lobby_state(welcome["lobby"])
+        if not pid:
+            pid = getattr(client_obj, "player_id", None)
+        if pid:
+            self.local_player_id = str(pid)
+
+    def _leave_room(self, error_msg: str = "") -> None:
+        self._cleanup_network()
+        self.screen = "TITLE"
+        self.error_text = error_msg
+        self.focused_id = "input_username"
+
+    def _paste_room_code(self) -> None:
+        raw = clipboard_get()
+        cleaned = "".join(ch for ch in raw.strip() if ch.isprintable() and not ch.isspace())[:96]
+        if cleaned:
+            self.room_code_input = cleaned
+            self.error_text = ""
+
+    def _copy_code(self, code_text: str, kind: str) -> None:
+        if not code_text:
+            return
+        clipboard_set(code_text)
+        self.copy_feedback_kind = kind
+        self.copy_feedback_until = time.monotonic() + 1.8
+
+    def _update_setting(self, **changes: Any) -> None:
+        if not self.is_host or self.client is None:
+            return
+        eff_dev = self.dev_mode or self.lobby_dev_mode
+        draft = dict(self.lobby_settings)
+        draft.update(changes)
+        try:
+            validated = protocol.validate_lobby_settings(draft, dev_mode=eff_dev)
+        except protocol.ProtocolError as exc:
+            self._show_toast(exc.message)
+            return
+        new_cap = protocol.max_players_for_gamemode(validated["gamemode"])
+        if len(self.lobby_players) > new_cap:
+            self._show_toast(f"Tiles Coloring supports at most {new_cap} players (currently {len(self.lobby_players)} in lobby).")
+            return
+        self.lobby_settings = validated
+        try:
+            self.client.send_update_settings(validated, dev_mode=eff_dev)
+        except Exception as exc:
+            self._show_toast(str(exc))
+
+    # ------------------------------------------------------------------
+    # Server Packet Handling
+    # ------------------------------------------------------------------
+
+    def _poll_network_events(self, now: float) -> None:
+        if self.client is None:
+            return
+        try:
+            packets = self.client.poll_events()
+        except Exception as exc:
+            self._leave_room(f"Disconnected: {exc}")
+            return
+
+        for pkt in packets or ():
+            if not isinstance(pkt, dict):
+                continue
+            ptype = pkt.get("type")
+            if ptype == "WELCOME":
+                self._extract_welcome_identity(pkt, self.client)
+            elif ptype == "LOBBY_STATE":
+                self._handle_lobby_state(pkt)
+            elif ptype == "GAME_START":
+                self._handle_game_start(pkt, now)
+            elif ptype == "STATE_UPDATE":
+                self._apply_state_update(pkt, now, initial=False)
+            elif ptype == "GAME_OVER":
+                self.game_over_data = pkt
+                self._esc_confirm_until = 0.0
+                self._pred_pos = None
+                gm = pkt.get("gamemode", self.gamemode)
+                board = pkt.get("leaderboard") or []
+                won = any(
+                    isinstance(row, dict)
+                    and int(row.get("rank", 99)) == 1
+                    and row.get("player_id") == self.local_player_id
+                    and (gm == protocol.MODE_TILES or bool(row.get("escaped")))
+                    for row in board
+                )
+                self.sfx.play("win" if won else "game_over")
+                self.screen = "LEADERBOARD"
+                self.focused_id = "btn_back_lobby" if self.is_host else "btn_leave_end"
+            elif ptype == "ERROR":
+                err = pkt.get("error") if isinstance(pkt.get("error"), dict) else {}
+                msg = err.get("message") or pkt.get("message") or "Server error."
+                self._show_toast(str(msg))
+            elif ptype == "DISCONNECTED":
+                reason = pkt.get("reason") or "Connection closed by host."
+                self._leave_room(f"Disconnected: {reason}")
+                return
+
+    def _handle_lobby_state(self, pkt: dict[str, Any]) -> None:
+        self.room_code = pkt.get("room_code", self.room_code)
+        if pkt.get("local_room_code"):
+            self.local_room_code = str(pkt["local_room_code"])
+        if "tunnel_active" in pkt:
+            self.tunnel_active = bool(pkt["tunnel_active"])
+        self.lobby_players = list(pkt.get("players", []))
+        if isinstance(pkt.get("settings"), dict):
+            self.lobby_settings = dict(pkt["settings"])
+        self.lobby_dev_mode = bool(pkt.get("dev_mode", False))
+
+        if not self.local_player_id and self.client is not None and getattr(self.client, "player_id", None):
+            self.local_player_id = self.client.player_id
+
+        self.is_host = self.host is not None or any(
+            p.get("player_id") == self.local_player_id and p.get("is_host") for p in self.lobby_players
+        )
+        if self.screen != "LOBBY":
+            self.screen = "LOBBY"
+            self.focused_id = "btn_copy_code"
+
+    def _handle_game_start(self, pkt: dict[str, Any], now: float) -> None:
+        self.gamemode = pkt.get("gamemode", protocol.MODE_TILES)
+        self.grid_size = int(pkt.get("grid_size", 25))
+        self.walls = pkt.get("walls", [])
+        st = pkt.get("start_tile")
+        ex = pkt.get("exit_tile")
+        self.start_tile = (int(st[0]), int(st[1])) if isinstance(st, (list, tuple)) and len(st) == 2 else None
+        self.exit_tile = (int(ex[0]), int(ex[1])) if isinstance(ex, (list, tuple)) and len(ex) == 2 else None
+        self.duration_sec = int(pkt.get("duration_sec", 120))
+
+        self.painted.clear()
+        for item in pkt.get("initial_painted", []):
+            if isinstance(item, (list, tuple)) and len(item) >= 3:
+                self.painted[(int(item[0]), int(item[1]))] = int(item[2])
+
+        self.fruit_spawn_anims.clear()
+        self.fruit_collect_anims.clear()
+        self._wall_cache_key = None
+        self._wall_cache_surf = None
+        self._painted_cache_key = None
+        self._painted_cache_surf = None
+        self._painted_dirty_queue.clear()
+        self._esc_confirm_until = 0.0
+        self._pred_pos = None
+        self._pred_until = 0.0
+
+        cd = float(pkt.get("countdown_sec", protocol.COUNTDOWN_SEC))
+        if cd > 0.0:
+            self._countdown_end_at = now + cd
+            self._go_flash_until = now + cd + 0.45
+            self._you_callout_fade_end = now + cd + 1.6
+            self._last_countdown_int = None
+            self._countdown_go_played = False
+        else:
+            self._countdown_end_at = 0.0
+            self._go_flash_until = 0.0
+            self._you_callout_fade_end = 0.0
+            self._last_countdown_int = None
+            self._countdown_go_played = True
+
+        state = pkt.get("state")
+        if isinstance(state, dict):
+            self._apply_state_update(state, now, initial=True)
+        for f in self.fruits:
+            self.fruit_spawn_anims[(int(f["x"]), int(f["y"]))] = now
+
+        self.screen = "GAME"
+        self.focused_id = None
+        self.sfx.play("game_start")
+
+    def _apply_state_update(self, pkt: dict[str, Any], now: float, initial: bool = False) -> None:
+        prev_fruit_coords = {(int(f["x"]), int(f["y"])) for f in self.fruits if "x" in f and "y" in f}
+
+        self.remaining_sec = float(pkt.get("remaining_sec", self.remaining_sec))
+        self.elapsed_ms = int(pkt.get("elapsed_ms", self.elapsed_ms))
+        self.game_players = list(pkt.get("players", self.game_players))
+        self.fruits = list(pkt.get("fruits", self.fruits))
+        self.waves_left = int(pkt.get("waves_left", self.waves_left))
+        self.unpainted_left = int(pkt.get("unpainted_left", self.unpainted_left))
+
+        if not initial and "countdown_sec" in pkt:
+            srv_cd = float(pkt.get("countdown_sec") or 0.0)
+            if srv_cd <= 0.0 and self._countdown_end_at > now:
+                self._countdown_end_at = now
+                self._go_flash_until = now + 0.45
+                self._you_callout_fade_end = max(self._you_callout_fade_end, now + 1.6)
+            elif srv_cd > 0.0 and abs((now + srv_cd) - self._countdown_end_at) > 0.35:
+                self._countdown_end_at = now + srv_cd
+                self._go_flash_until = now + srv_cd + 0.45
+                self._you_callout_fade_end = now + srv_cd + 1.6
+
+        pid_to_slot = {p.get("player_id"): int(p.get("slot", 0)) for p in self.game_players}
+        me_after = self._local_game_player()
+        my_slot = int(me_after["slot"]) if me_after and "slot" in me_after else None
+        if me_after and (self._pred_pos is None or now >= self._pred_until):
+            self._pred_pos = (int(me_after.get("x", 0)), int(me_after.get("y", 0)))
+        spawned_this_tick: set[tuple[int, int]] = set()
+        collected_this_tick: set[tuple[int, int]] = set()
+        played_wave_sfx = False
+
+        for ev in pkt.get("events", []) or ():
+            if not isinstance(ev, dict):
+                continue
+            kind = ev.get("kind")
+            ex, ey = ev.get("x"), ev.get("y")
+            if kind == "TILE_PAINTED" and isinstance(ex, int) and isinstance(ey, int):
+                slot = ev.get("slot")
+                if slot is None:
+                    slot = pid_to_slot.get(ev.get("player_id"), 0)
+                is_lot = int(slot)
+                self.painted[(ex, ey)] = is_lot
+                self._painted_dirty_queue.append((ex, ey, is_lot))
+            elif kind == "FRUIT_SPAWNED" and isinstance(ex, int) and isinstance(ey, int):
+                coord = (ex, ey)
+                self.fruit_spawn_anims[coord] = now
+                spawned_this_tick.add(coord)
+                if not initial and not played_wave_sfx:
+                    self.sfx.play("wave_spawn")
+                    played_wave_sfx = True
+            elif kind == "FRUIT_COLLECTED" and isinstance(ex, int) and isinstance(ey, int):
+                coord = (ex, ey)
+                if coord not in collected_this_tick:
+                    slot = ev.get("slot")
+                    if slot is None:
+                        slot = pid_to_slot.get(ev.get("player_id"))
+                    ring_rgb = slot_info(int(slot))["rgb"] if isinstance(slot, int) else protocol.FRUIT_RGB
+                    self.fruit_collect_anims.append((ex, ey, now, ring_rgb))
+                    collected_this_tick.add(coord)
+                    if not initial:
+                        is_mine = my_slot is None or slot == my_slot
+                        self.sfx.play("fruit", volume_scale=1.0 if is_mine else 0.35)
+            elif kind == "PLAYER_ESCAPED" and not initial:
+                if ev.get("player_id") == self.local_player_id or (my_slot is not None and ev.get("slot") == my_slot):
+                    self.sfx.play("escaped")
+
+        if self.gamemode == protocol.MODE_TILES:
+            for p in self.game_players:
+                px, py = p.get("x"), p.get("y")
+                if isinstance(px, int) and isinstance(py, int) and (px, py) not in self.painted:
+                    if 0 <= py < self.grid_size and 0 <= px < self.grid_size:
+                        is_lot = int(p.get("slot", 0))
+                        self.painted[(px, py)] = is_lot
+                        self._painted_dirty_queue.append((px, py, is_lot))
+
+        if not initial:
+            new_coords = {(int(f["x"]), int(f["y"])) for f in self.fruits if "x" in f and "y" in f}
+            for coord in new_coords - prev_fruit_coords - spawned_this_tick:
+                self.fruit_spawn_anims[coord] = now
+            for coord in prev_fruit_coords - new_coords - collected_this_tick:
+                self.fruit_collect_anims.append((coord[0], coord[1], now, protocol.FRUIT_RGB))
+
+    def _local_game_player(self) -> dict[str, Any] | None:
+        if not self.local_player_id:
+            return None
+        for p in self.game_players:
+            if p.get("player_id") == self.local_player_id:
+                return p
+        return None
+
+    # ------------------------------------------------------------------
+    # Input & Event Processing
+    # ------------------------------------------------------------------
+
+    def _process_pygame_events(self, now: float) -> None:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                self.running = False
+                return
+            if event.type == pygame.VIDEORESIZE:
+                self.win_w = max(840, event.w)
+                self.win_h = max(640, event.h)
+                self.surface = pygame.display.set_mode((self.win_w, self.win_h), pygame.RESIZABLE)
+                self._apply_win32_hwnd_icon()
+                self._wall_cache_key = None
+            elif event.type == pygame.MOUSEMOTION:
+                self.mouse_pos = event.pos
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                self.mouse_pos = event.pos
+                self._handle_mouse_click(event.pos)
+            elif event.type == pygame.KEYDOWN:
+                self._handle_keydown(event, now)
+
+    def _handle_mouse_click(self, pos: tuple[int, int]) -> None:
+        for ctrl in self.controls:
+            if ctrl.rect.collidepoint(pos):
+                if not ctrl.enabled:
+                    return
+                self.focused_id = ctrl.cid
+                if ctrl.kind == "button" and ctrl.on_activate is not None:
+                    self.sfx.play("button")
+                    ctrl.on_activate()
+                return
+        # Clicking outside interactive controls clears text-input focus so DEVELOPER can be typed anywhere
+        if self._is_text_input_focused():
+            self.focused_id = None
+
+    def _cycle_focus(self, backwards: bool = False) -> None:
+        enabled_ctrls = [c for c in self.controls if c.enabled]
+        if not enabled_ctrls:
+            self.focused_id = None
+            return
+        ids = [c.cid for c in enabled_ctrls]
+        if self.focused_id not in ids:
+            self.focused_id = ids[-1 if backwards else 0]
+            return
+        idx = ids.index(self.focused_id)
+        step = -1 if backwards else 1
+        self.focused_id = ids[(idx + step) % len(ids)]
+
+    def _handle_keydown(self, event: pygame.event.Event, now: float) -> None:
+        mods = event.mod
+        ctrl_held = bool(mods & pygame.KMOD_CTRL)
+
+        if self.screen == "GAME":
+            if event.key == pygame.K_ESCAPE:
+                if now <= self._esc_confirm_until:
+                    self._esc_confirm_until = 0.0
+                    self._leave_room()
+                else:
+                    self._esc_confirm_until = now + ESC_CONFIRM_WINDOW_SEC
+                    self._show_toast("Press ESC again to leave match", 1.6)
+                return
+            if event.key in KEY_TO_DIRECTION:
+                self._send_move_key(event.key, now)
+            if not ctrl_held and event.unicode:
+                self._feed_secret_char(event.unicode)
+            return
+
+        if event.key == pygame.K_TAB:
+            self._cycle_focus(backwards=bool(mods & pygame.KMOD_SHIFT))
+            return
+
+        if event.key == pygame.K_ESCAPE:
+            if self._is_text_input_focused():
+                self.focused_id = None
+            return
+
+        if self.screen == "LOBBY" and ctrl_held and event.key == pygame.K_c:
+            self.sfx.play("button")
+            self._copy_code(self.room_code, "MAIN")
+            return
+
+        if self._is_text_input_focused():
+            self._handle_text_input_key(event, ctrl_held)
+            return
+
+        # Outside active text inputs: track DEVELOPER sequence + keyboard button activation
+        if not ctrl_held and event.unicode:
+            self._feed_secret_char(event.unicode)
+
+        if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+            for ctrl in self.controls:
+                if ctrl.cid == self.focused_id and ctrl.enabled and ctrl.kind == "button" and ctrl.on_activate:
+                    self.sfx.play("button")
+                    ctrl.on_activate()
+                    return
+
+    def _handle_text_input_key(self, event: pygame.event.Event, ctrl_held: bool) -> None:
+        is_user = self.focused_id == "input_username"
+        current = self.username_input if is_user else self.room_code_input
+        max_len = 16 if is_user else 96
+
+        if ctrl_held and event.key == pygame.K_v:
+            pasted = clipboard_get()
+            if is_user:
+                clean = "".join(c for c in pasted if c.isprintable() and c not in "\r\n\t")
+            else:
+                clean = "".join(c for c in pasted if c.isprintable() and not c.isspace())
+            updated = (current + clean)[:max_len]
+            if is_user:
+                self.username_input = updated
+            else:
+                self.room_code_input = updated
+            self.error_text = ""
+            return
+
+        if event.key == pygame.K_BACKSPACE:
+            updated = current[:-1] if not ctrl_held else ""
+            if is_user:
+                self.username_input = updated
+            else:
+                self.room_code_input = updated
+            return
+
+        if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self.sfx.play("button")
+            if is_user and not self.room_code_input.strip():
+                self._start_host_flow()
+            else:
+                self._start_join_flow()
+            return
+
+        ch = event.unicode
+        if ch and ch.isprintable() and ch not in "\r\n\t" and not ctrl_held:
+            if not is_user and ch.isspace():
+                return
+            if len(current) < max_len:
+                if is_user:
+                    self.username_input = current + ch
+                else:
+                    self.room_code_input = current + ch
+                self.error_text = ""
+
+    def _can_step_from(self, x0: int, y0: int, direction: str) -> bool:
+        delta = protocol.DIRECTIONS.get(direction)
+        bit = protocol.DIR_WALL_BITS.get(direction, 0)
+        if delta is None or not (0 <= x0 < self.grid_size and 0 <= y0 < self.grid_size):
+            return False
+        nx, ny = x0 + delta[0], y0 + delta[1]
+        if not (0 <= nx < self.grid_size and 0 <= ny < self.grid_size):
+            return False
+        if 0 <= y0 < len(self.walls) and 0 <= x0 < len(self.walls[y0]):
+            return (self.walls[y0][x0] & bit) == 0
+        return True
+
+    def _send_move_key(self, key: int, now: float | None = None) -> None:
+        if self.client is None or self.screen != "GAME":
+            return
+        ts = time.monotonic() if now is None else now
+        if ts < self._countdown_end_at:
+            return
+        me = self._local_game_player()
+        if me and me.get("escaped"):
+            return
+        direction = KEY_TO_DIRECTION.get(key)
+        if not direction:
+            return
+
+        if me is not None and len(self.walls) == self.grid_size:
+            sx, sy = int(me.get("x", 0)), int(me.get("y", 0))
+            px, py = self._pred_pos if (self._pred_pos is not None and ts < self._pred_until) else (sx, sy)
+            dx, dy = protocol.DIRECTIONS[direction]
+            if self._can_step_from(px, py, direction):
+                self._pred_pos = (px + dx, py + dy)
+                self._pred_until = ts + 0.30
+                self.sfx.play("move")
+            elif (px, py) != (sx, sy) and self._can_step_from(sx, sy, direction):
+                self._pred_pos = (sx + dx, sy + dy)
+                self._pred_until = ts + 0.30
+                self.sfx.play("move")
+            else:
+                self.sfx.play("move_fail")
+                return
+        else:
+            self.sfx.play("move")
+
+        try:
+            self.client.send_move(direction)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # Primitive Drawing Helpers
+    # ------------------------------------------------------------------
+
+    def _draw_text(
+        self,
+        text: str,
+        x: int,
+        y: int,
+        size: int = 16,
+        color: tuple[int, int, int] = TEXT_PRIMARY,
+        bold: bool = False,
+        align: str = "left",
+        max_width: int | None = None,
+        display: bool = False,
+        truncate_left: bool = False,
+    ) -> pygame.Rect:
+        font = self.fonts.get(size, bold=bold, display=display)
+        rendered_str = text
+        if max_width is not None and max_width > 20 and font.size(rendered_str)[0] > max_width:
+            if truncate_left:
+                while len(rendered_str) > 1 and font.size("..." + rendered_str)[0] > max_width:
+                    rendered_str = rendered_str[1:]
+                rendered_str = "..." + rendered_str
+            else:
+                while len(rendered_str) > 1 and font.size(rendered_str + "...")[0] > max_width:
+                    rendered_str = rendered_str[:-1]
+                rendered_str = rendered_str + "..."
+        surf = font.render(rendered_str, True, color)
+        rect = surf.get_rect()
+        if align == "center":
+            rect.midtop = (x, y)
+        elif align == "right":
+            rect.topright = (x, y)
+        elif align == "midleft":
+            rect.midleft = (x, y)
+        elif align == "midright":
+            rect.midright = (x, y)
+        elif align == "midcenter":
+            rect.center = (x, y)
+        else:
+            rect.topleft = (x, y)
+        self.surface.blit(surf, rect)
+        return rect
+
+    def _draw_panel(self, rect: pygame.Rect, title: str = "", border: tuple[int, int, int] = BORDER_DEFAULT) -> None:
+        pygame.draw.rect(self.surface, BG_PANEL, rect)
+        pygame.draw.rect(self.surface, border, rect, 1)
+        if title:
+            label = f"[ {title} ]"
+            font = self.fonts.get(15, bold=True)
+            tw, th = font.size(label)
+            tag_rect = pygame.Rect(rect.x + 12, rect.y - th // 2, tw + 8, th)
+            pygame.draw.rect(self.surface, BG_MAIN, tag_rect)
+            self._draw_text(label, rect.x + 16, rect.y - th // 2, size=15, color=TEXT_ACCENT, bold=True)
+
+    def _add_button(
+        self,
+        cid: str,
+        rect: pygame.Rect,
+        label: str,
+        on_click: Callable[[], None],
+        enabled: bool = True,
+        selected: bool = False,
+        accent: tuple[int, int, int] | None = None,
+        font_size: int = 15,
+    ) -> None:
+        self.controls.append(UIControl(cid=cid, rect=rect, kind="button", enabled=enabled, on_activate=on_click))
+        hovered = enabled and rect.collidepoint(self.mouse_pos)
+        focused = self.focused_id == cid and enabled
+
+        bg = BG_ACTIVE if selected else (BG_HOVER if (hovered or focused) else BG_INPUT)
+        if not enabled:
+            border = BORDER_DIM
+            fg = BORDER_DIM
+        elif focused:
+            border = BORDER_FOCUS
+            fg = TEXT_PRIMARY
+        elif selected:
+            border = accent or TEXT_ACCENT
+            fg = accent or TEXT_ACCENT
+        elif hovered:
+            border = BORDER_BRIGHT
+            fg = accent or TEXT_PRIMARY
+        else:
+            border = accent or BORDER_DEFAULT
+            fg = accent or TEXT_PRIMARY
+
+        pygame.draw.rect(self.surface, bg, rect)
+        pygame.draw.rect(self.surface, border, rect, 2 if (focused or selected) else 1)
+        text = f"> {label} <" if focused else label
+        self._draw_text(text, rect.centerx, rect.centery, size=font_size, color=fg, bold=selected or focused, align="midcenter", max_width=rect.width - 10)
+
+    def _add_input(
+        self,
+        cid: str,
+        rect: pygame.Rect,
+        value: str,
+        placeholder: str,
+        enabled: bool,
+        now: float,
+    ) -> None:
+        self.controls.append(UIControl(cid=cid, rect=rect, kind="input", enabled=enabled))
+        focused = self.focused_id == cid and enabled
+        hovered = enabled and rect.collidepoint(self.mouse_pos)
+
+        pygame.draw.rect(self.surface, BG_INPUT, rect)
+        border = BORDER_FOCUS if focused else (BORDER_BRIGHT if hovered else BORDER_DEFAULT)
+        pygame.draw.rect(self.surface, border, rect, 2 if focused else 1)
+
+        cursor = "_" if (focused and int(now * 2.5) % 2 == 0) else ""
+        if value or focused:
+            shown = value + cursor
+            self._draw_text(shown, rect.x + 12, rect.centery, size=18, color=TEXT_PRIMARY, align="midleft", max_width=rect.width - 24, truncate_left=True)
+        else:
+            self._draw_text(placeholder, rect.x + 12, rect.centery, size=16, color=BORDER_DIM, align="midleft", max_width=rect.width - 24)
+
+    def _draw_top_bar(self, subtitle: str) -> None:
+        bar_rect = pygame.Rect(16, 12, self.win_w - 32, 40)
+        pygame.draw.rect(self.surface, BG_PANEL, bar_rect)
+        pygame.draw.rect(self.surface, BORDER_DIM, bar_rect, 1)
+        self._draw_text(
+            f"MAZE BATTLE {protocol.APP_VERSION} // {subtitle}",
+            bar_rect.x + 14,
+            bar_rect.centery,
+            size=16,
+            color=TEXT_MUTED,
+            bold=True,
+            align="midleft",
+        )
+
+        if self.dev_mode or self.lobby_dev_mode:
+            badge_text = "[ DEV MODE ]"
+            font = self.fonts.get(14, bold=True)
+            bw, _ = font.size(badge_text)
+            b_rect = pygame.Rect(bar_rect.right - bw - 22, bar_rect.y + 6, bw + 14, 28)
+            pygame.draw.rect(self.surface, (36, 28, 10), b_rect)
+            pygame.draw.rect(self.surface, TEXT_WARN, b_rect, 1)
+            self._draw_text(badge_text, b_rect.centerx, b_rect.centery, size=14, color=TEXT_WARN, bold=True, align="midcenter")
+
+    # ------------------------------------------------------------------
+    # Master Render Dispatch
+    # ------------------------------------------------------------------
+
+    def render_frame(self, now: float | None = None) -> None:
+        if now is None:
+            now = time.monotonic()
+        self.surface.fill(BG_MAIN)
+        self.controls.clear()
+
+        if self.screen == "TITLE":
+            self._render_title(now)
+        elif self.screen == "LOBBY":
+            self._render_lobby(now)
+        elif self.screen == "GAME":
+            self._render_game(now)
+        elif self.screen == "LEADERBOARD":
+            self._render_leaderboard(now)
+
+        # Transient toast notification overlay (errors / settings messages)
+        if self.status_toast and now < self.status_toast_until:
+            font = self.fonts.get(14, bold=True)
+            msg = f"[!] {self.status_toast}"
+            tw, _ = font.size(msg)
+            t_rect = pygame.Rect((self.win_w - tw - 32) // 2, self.win_h - 46, tw + 32, 32)
+            pygame.draw.rect(self.surface, (28, 16, 20), t_rect)
+            pygame.draw.rect(self.surface, TEXT_WARN, t_rect, 1)
+            self._draw_text(msg, t_rect.centerx, t_rect.centery, size=14, color=TEXT_WARN, bold=True, align="midcenter")
+
+    # ------------------------------------------------------------------
+    # Screen 1: Title / Connect Screen
+    # ------------------------------------------------------------------
+
+    def _render_title(self, now: float) -> None:
+        self._draw_top_bar("TERMINAL CONNECT")
+        cx = self.win_w // 2
+        content_w = min(960, self.win_w - 48)
+        left_x = cx - content_w // 2
+
+        self._draw_text("MAZE BATTLE", cx, 68, size=30, color=TEXT_PRIMARY, bold=True, align="center", display=True)
+        self._draw_text("2-9 PLAYER TACTICAL MAZE ARENA // TLS 1.3 TUNNEL", cx, 112, size=15, color=TEXT_ACCENT, align="center", max_width=content_w)
+
+        # Username Panel
+        id_panel = pygame.Rect(left_x, 150, content_w, 104)
+        self._draw_panel(id_panel, "1. PLAYER CALLSIGN")
+        self._draw_text(f"USERNAME (1-16 CHARS) [{len(self.username_input)}/16]:", id_panel.x + 20, id_panel.y + 22, size=15, color=TEXT_MUTED)
+        self._add_input(
+            "input_username",
+            pygame.Rect(id_panel.x + 20, id_panel.y + 48, id_panel.width - 40, 40),
+            self.username_input,
+            "Enter username...",
+            enabled=not self.busy,
+            now=now,
+        )
+
+        # Side-by-side Host & Join panels
+        col_gap = 20
+        col_w = (content_w - col_gap) // 2
+        cards_y = 274
+        cards_h = 250
+
+        host_panel = pygame.Rect(left_x, cards_y, col_w, cards_h)
+        self._draw_panel(host_panel, "2A. HOST NEW ROOM")
+        self._draw_text("Spawns local server +", host_panel.x + 20, host_panel.y + 30, size=14, color=TEXT_MUTED, max_width=col_w - 40)
+        self._draw_text("Cloudflare Quick Tunnel code.", host_panel.x + 20, host_panel.y + 52, size=14, color=TEXT_MUTED, max_width=col_w - 40)
+        self._draw_text("* Zero port-forwarding", host_panel.x + 20, host_panel.y + 88, size=14, color=TEXT_SUCCESS, max_width=col_w - 40)
+        self._draw_text("* Overseas & LAN ready", host_panel.x + 20, host_panel.y + 112, size=14, color=TEXT_SUCCESS, max_width=col_w - 40)
+        self._add_button(
+            "btn_host",
+            pygame.Rect(host_panel.x + 20, host_panel.bottom - 64, host_panel.width - 40, 44),
+            "[ HOST NEW ROOM ]",
+            self._start_host_flow,
+            enabled=not self.busy,
+            accent=TEXT_ACCENT,
+            font_size=16,
+        )
+
+        join_panel = pygame.Rect(left_x + col_w + col_gap, cards_y, col_w, cards_h)
+        self._draw_panel(join_panel, "2B. JOIN WITH CODE")
+        self._draw_text("ROOM CODE (MB1- OR MBL-):", join_panel.x + 20, join_panel.y + 28, size=14, color=TEXT_MUTED, max_width=col_w - 40)
+        paste_w = 104
+        code_w = join_panel.width - 40 - paste_w - 8
+        self._add_input(
+            "input_room_code",
+            pygame.Rect(join_panel.x + 20, join_panel.y + 54, code_w, 40),
+            self.room_code_input,
+            "Paste MB1-... code",
+            enabled=not self.busy,
+            now=now,
+        )
+        self._add_button(
+            "btn_paste",
+            pygame.Rect(join_panel.x + 20 + code_w + 8, join_panel.y + 54, paste_w, 40),
+            "[PASTE]",
+            self._paste_room_code,
+            enabled=not self.busy,
+            font_size=14,
+        )
+        self._draw_text("Tip: CTRL+V inside code box.", join_panel.x + 20, join_panel.y + 110, size=13, color=TEXT_MUTED, max_width=col_w - 40)
+        self._add_button(
+            "btn_join",
+            pygame.Rect(join_panel.x + 20, join_panel.bottom - 64, join_panel.width - 40, 44),
+            "[ JOIN ROOM ]",
+            self._start_join_flow,
+            enabled=not self.busy,
+            accent=TEXT_SUCCESS,
+            font_size=16,
+        )
+
+        # Status / Loading / Error Banner
+        status_rect = pygame.Rect(left_x, cards_y + cards_h + 18, content_w, 54)
+        if self.busy:
+            spinner = ("|", "/", "-", "\\")[int(now * 8) % 4]
+            pygame.draw.rect(self.surface, (16, 28, 38), status_rect)
+            pygame.draw.rect(self.surface, TEXT_ACCENT, status_rect, 1)
+            self._draw_text(
+                f"[ {spinner} ] {self.busy_text}",
+                status_rect.centerx,
+                status_rect.centery,
+                size=16,
+                color=TEXT_ACCENT,
+                bold=True,
+                align="midcenter",
+            )
+        elif self.error_text:
+            pygame.draw.rect(self.surface, (36, 14, 18), status_rect)
+            pygame.draw.rect(self.surface, TEXT_ERROR, status_rect, 1)
+            self._draw_text(
+                f"[ERROR] {self.error_text}",
+                status_rect.centerx,
+                status_rect.centery,
+                size=15,
+                color=TEXT_ERROR,
+                bold=True,
+                align="midcenter",
+                max_width=status_rect.width - 24,
+            )
+
+        # 9-Player Shapes Legend (2 neat rows) + Keyboard Hint
+        legend_y1 = self.win_h - 102
+        legend_y2 = self.win_h - 72
+        row1_slots = protocol.PLAYER_SLOTS[:5]
+        row2_slots = protocol.PLAYER_SLOTS[5:]
+        col_step = min(186, (self.win_w - 80) // 5)
+        for row_idx, group in enumerate((row1_slots, row2_slots)):
+            ly = legend_y1 if row_idx == 0 else legend_y2
+            start_x = cx - (len(group) * col_step) // 2 + 16
+            for i, s in enumerate(group):
+                sx = start_x + i * col_step
+                draw_player_shape(self.surface, s["shape"], s["rgb"], sx, ly, 8, outline_rgb=BORDER_BRIGHT, outline_width=1)
+                self._draw_text(f"P{s['slot'] + 1} {s['color_name']}", sx + 16, ly, size=13, color=TEXT_MUTED, align="midleft")
+
+        self._draw_text(
+            "TAB: Cycle  |  ENTER: Confirm  |  CTRL+V: Paste  |  ESC: Clear Focus",
+            cx,
+            self.win_h - 34,
+            size=13,
+            color=BORDER_DIM,
+            align="center",
+        )
+
+    # ------------------------------------------------------------------
+    # Screen 2: Lobby Screen
+    # ------------------------------------------------------------------
+
+    def _render_lobby(self, now: float) -> None:
+        self._draw_top_bar("ROOM LOBBY")
+        margin = 20
+        content_w = self.win_w - margin * 2
+
+        # Top Room Code Panel
+        code_panel = pygame.Rect(margin, 60, content_w, 106)
+        self._draw_panel(code_panel, "SHAREABLE ROOM CODE")
+
+        pill_text = "[ ENCRYPTED TUNNEL READY ]" if self.tunnel_active else "[ LOCAL / LAN MODE ]"
+        pill_col = TEXT_SUCCESS if self.tunnel_active else TEXT_WARN
+        self._draw_text(pill_text, code_panel.right - 16, code_panel.y + 14, size=13, color=pill_col, bold=True, align="right")
+
+        display_code = self.room_code or self.local_room_code or "Waiting for code..."
+        self._draw_text("ROOM CODE:", code_panel.x + 18, code_panel.y + 22, size=13, color=TEXT_MUTED, bold=True)
+        code_max_w = code_panel.width - 420
+        self._draw_text(display_code, code_panel.x + 144, code_panel.y + 20, size=18, color=TEXT_PRIMARY, bold=True, max_width=code_max_w)
+
+        copied_main = self.copy_feedback_kind == "MAIN" and now < self.copy_feedback_until
+        self._add_button(
+            "btn_copy_code",
+            pygame.Rect(code_panel.right - 256, code_panel.y + 38, 240, 32),
+            "[ COPIED! ]" if copied_main else "[ COPY ROOM CODE ]",
+            lambda: self._copy_code(display_code, "MAIN"),
+            accent=TEXT_SUCCESS if copied_main else TEXT_ACCENT,
+            font_size=13,
+        )
+
+        # Secondary Local/LAN Code line for 2-window testing on same PC
+        if self.local_room_code and self.local_room_code != self.room_code:
+            local_line = f"LOCAL / SAME-PC CODE: {self.local_room_code}" if self.show_local_code else "Testing 2 windows on this PC?"
+            self._draw_text(local_line, code_panel.x + 18, code_panel.y + 68, size=12, color=TEXT_MUTED, max_width=code_panel.width - 460)
+            self._add_button(
+                "btn_toggle_local",
+                pygame.Rect(code_panel.right - 442, code_panel.y + 74, 178, 24),
+                "[ HIDE LOCAL ]" if self.show_local_code else "[ SHOW LOCAL ]",
+                lambda: setattr(self, "show_local_code", not self.show_local_code),
+                font_size=12,
+            )
+            if self.show_local_code:
+                copied_loc = self.copy_feedback_kind == "LOCAL" and now < self.copy_feedback_until
+                self._add_button(
+                    "btn_copy_local",
+                    pygame.Rect(code_panel.right - 256, code_panel.y + 74, 240, 24),
+                    "[ COPIED LOCAL! ]" if copied_loc else "[ COPY LOCAL CODE ]",
+                    accent=TEXT_SUCCESS if copied_loc else BORDER_DEFAULT,
+                    on_click=lambda: self._copy_code(self.local_room_code, "LOCAL"),
+                    font_size=12,
+                )
+        else:
+            self._draw_text("Share code with friends (up to 6 Tiles / 9 Escape; CTRL+C copies).", code_panel.x + 18, code_panel.y + 68, size=13, color=TEXT_MUTED)
+
+        # Two main columns: Players (left) and Settings (right)
+        body_y = 186
+        body_h = self.win_h - body_y - 80
+        left_w = max(410, int(content_w * 0.41))
+        right_w = content_w - left_w - 16
+
+        gm = self.lobby_settings.get("gamemode", protocol.MODE_TILES)
+        mode_cap = protocol.max_players_for_gamemode(gm)
+        max_occ_slot = max((int(p.get("slot", 0)) for p in self.lobby_players), default=-1)
+        total_slots = min(protocol.MAX_PLAYERS, max(mode_cap, len(self.lobby_players), max_occ_slot + 1))
+
+        players_panel = pygame.Rect(margin, body_y, left_w, body_h)
+        self._draw_panel(players_panel, f"PLAYERS ({len(self.lobby_players)}/{mode_cap})")
+
+        slot_map = {int(p.get("slot", idx)): p for idx, p in enumerate(self.lobby_players)}
+        use_two_cols = total_slots > 5
+        if use_two_cols:
+            cols = 2
+            rows_per_col = (total_slots + 1) // 2
+            card_gap_x = 8
+            card_gap_y = 6
+            card_w = (players_panel.width - 28 - card_gap_x) // cols
+            row_h = min(82, max(48, (body_h - 36 - card_gap_y * (rows_per_col - 1)) // rows_per_col))
+        else:
+            cols = 1
+            rows_per_col = total_slots
+            card_gap_x = 0
+            card_gap_y = 6
+            card_w = players_panel.width - 28
+            row_h = min(86, max(54, (body_h - 42 - card_gap_y * max(0, total_slots - 1)) // max(1, total_slots)))
+
+        for slot_idx in range(total_slots):
+            col_i = slot_idx // rows_per_col if use_two_cols else 0
+            row_i = slot_idx % rows_per_col if use_two_cols else slot_idx
+            rx = players_panel.x + 14 + col_i * (card_w + card_gap_x)
+            ry = players_panel.y + 24 + row_i * (row_h + card_gap_y)
+            row_rect = pygame.Rect(rx, ry, card_w, row_h)
+            s_meta = slot_info(slot_idx)
+            p_data = slot_map.get(slot_idx)
+            is_you = bool(p_data and p_data.get("player_id") == self.local_player_id)
+            over_cap = slot_idx >= mode_cap
+
+            bg_col = (34, 16, 20) if over_cap else ((20, 28, 38) if is_you else BG_INPUT)
+            bd_col = TEXT_ERROR if over_cap else (BORDER_BRIGHT if is_you else BORDER_DIM)
+            pygame.draw.rect(self.surface, bg_col, row_rect)
+            pygame.draw.rect(self.surface, bd_col, row_rect, 2 if (is_you or over_cap) else 1)
+
+            icon_r = 9 if use_two_cols else 11
+            icon_x = row_rect.x + (20 if use_two_cols else 24)
+            icon_y = row_rect.centery
+            text_x = row_rect.x + (38 if use_two_cols else 48)
+            if p_data:
+                draw_player_shape(
+                    self.surface,
+                    s_meta["shape"],
+                    s_meta["rgb"],
+                    icon_x,
+                    icon_y,
+                    icon_r,
+                    outline_rgb=BORDER_BRIGHT,
+                    outline_width=2 if is_you else 1,
+                )
+                uname = str(p_data.get("username", f"P{slot_idx + 1}"))
+                tags = []
+                if is_you:
+                    tags.append("YOU")
+                if p_data.get("is_host"):
+                    tags.append("H" if use_two_cols else "HOST")
+                title_line = f"{uname} ({'/'.join(tags)})" if tags else uname
+                self._draw_text(
+                    title_line,
+                    text_x,
+                    row_rect.y + (8 if use_two_cols else 14),
+                    size=13 if use_two_cols else 16,
+                    color=TEXT_PRIMARY,
+                    bold=is_you,
+                    max_width=row_rect.width - (44 if use_two_cols else 58),
+                )
+                self._draw_text(
+                    f"{s_meta['color_name']} {s_meta['shape']}",
+                    text_x,
+                    row_rect.y + (28 if use_two_cols else 40),
+                    size=11 if use_two_cols else 13,
+                    color=s_meta["rgb"],
+                    bold=True,
+                    max_width=row_rect.width - (44 if use_two_cols else 58),
+                )
+            else:
+                draw_player_shape(self.surface, s_meta["shape"], BORDER_DIM, icon_x, icon_y, max(6, icon_r - 2))
+                self._draw_text(
+                    f"P{slot_idx + 1}: OPEN" if use_two_cols else f"SLOT {slot_idx + 1}: [ OPEN ]",
+                    text_x,
+                    row_rect.centery,
+                    size=12 if use_two_cols else 14,
+                    color=BORDER_DIM,
+                    align="midleft",
+                )
+
+        # Settings Panel
+        settings_panel = pygame.Rect(margin + left_w + 16, body_y, right_w, body_h)
+        panel_label = "HOST MATCH SETTINGS" if self.is_host else "MATCH SETTINGS (READ-ONLY)"
+        self._draw_panel(settings_panel, panel_label)
+        self._render_lobby_settings(settings_panel)
+
+        # Bottom Bar
+        bar_y = self.win_h - 64
+        self._add_button(
+            "btn_leave_lobby",
+            pygame.Rect(margin, bar_y, 190, 44),
+            "[ LEAVE ROOM ]",
+            self._leave_room,
+            accent=TEXT_ERROR,
+            font_size=15,
+        )
+
+        player_count = len(self.lobby_players)
+        can_start = self.is_host and (protocol.MIN_PLAYERS <= player_count <= mode_cap)
+        if self.is_host:
+            if player_count > mode_cap:
+                start_label = f"[ MAX {mode_cap} FOR MODE ({player_count}/{mode_cap}) ]"
+            elif can_start:
+                start_label = "[ START MATCH ]"
+            else:
+                start_label = f"[ NEED 2+ PLAYERS ({player_count}/2) ]"
+            self._add_button(
+                "btn_start_match",
+                pygame.Rect(self.win_w - margin - 370, bar_y, 370, 44),
+                start_label,
+                self._on_click_start_match,
+                enabled=can_start,
+                accent=TEXT_SUCCESS if can_start else (TEXT_ERROR if player_count > mode_cap else BORDER_DIM),
+                font_size=16,
+            )
+        else:
+            wait_rect = pygame.Rect(self.win_w - margin - 360, bar_y, 360, 44)
+            pygame.draw.rect(self.surface, BG_PANEL, wait_rect)
+            pygame.draw.rect(self.surface, BORDER_DIM, wait_rect, 1)
+            self._draw_text("WAITING FOR HOST TO START...", wait_rect.centerx, wait_rect.centery, size=14, color=TEXT_MUTED, align="midcenter")
+
+    def _render_lobby_settings(self, rect: pygame.Rect) -> None:
+        s = self.lobby_settings
+        eff_dev = self.dev_mode or self.lobby_dev_mode
+        editable = self.is_host
+        x0 = rect.x + 18
+        ctrl_x = rect.x + 195
+        avail_w = rect.width - 213
+        y = rect.y + 26
+        row_step = 50
+
+        # 1. Gamemode
+        self._draw_text("GAMEMODE:", x0, y + 8, size=14, color=TEXT_MUTED, bold=True)
+        gm = s.get("gamemode", protocol.MODE_TILES)
+        over_tiles_cap = len(self.lobby_players) > protocol.TILES_MAX_PLAYERS
+        bw = (avail_w - 8) // 2
+        self._add_button(
+            "set_gm_tiles",
+            pygame.Rect(ctrl_x, y, bw, 34),
+            "TILES (MAX 6)" if over_tiles_cap else "TILES COLORING",
+            lambda: self._update_setting(gamemode=protocol.MODE_TILES),
+            enabled=editable,
+            selected=(gm == protocol.MODE_TILES),
+            accent=TEXT_WARN if (over_tiles_cap and gm == protocol.MODE_TILES) else None,
+            font_size=12 if over_tiles_cap else 13,
+        )
+        self._add_button(
+            "set_gm_escape",
+            pygame.Rect(ctrl_x + bw + 8, y, bw, 34),
+            "ESCAPE MASTER",
+            lambda: self._update_setting(gamemode=protocol.MODE_ESCAPE),
+            enabled=editable,
+            selected=(gm == protocol.MODE_ESCAPE),
+            font_size=13,
+        )
+        y += row_step
+
+        def _stepper(
+            prefix: str,
+            cy: int,
+            h: int,
+            val_text: str,
+            border_col: tuple[int, int, int],
+            text_col: tuple[int, int, int],
+            left_btns: list[tuple[str, str, bool, Callable[[], None]]],
+            right_btns: list[tuple[str, str, bool, Callable[[], None]]],
+            fsize: int = 13,
+        ) -> None:
+            lx = ctrl_x
+            for suffix, lbl, en, fn in left_btns:
+                bw = 48 if len(left_btns) > 1 else 54
+                self._add_button(f"{prefix}_{suffix}", pygame.Rect(lx, cy, bw, h), lbl, fn, enabled=editable and en, font_size=fsize)
+                lx += bw + 6
+            rw_total = sum((48 if len(right_btns) > 1 else 54) + 6 for _ in right_btns)
+            v_rect = pygame.Rect(lx, cy, max(76, ctrl_x + avail_w - lx - rw_total), h)
+            pygame.draw.rect(self.surface, BG_INPUT, v_rect)
+            pygame.draw.rect(self.surface, border_col, v_rect, 1)
+            self._draw_text(val_text, v_rect.centerx, v_rect.centery, size=fsize + 1, color=text_col, bold=True, align="midcenter")
+            rx = v_rect.right + 6
+            for suffix, lbl, en, fn in right_btns:
+                bw = 48 if len(right_btns) > 1 else 54
+                self._add_button(f"{prefix}_{suffix}", pygame.Rect(rx, cy, bw, h), lbl, fn, enabled=editable and en, font_size=fsize)
+                rx += bw + 6
+
+        # 2. Maze Size
+        min_g, max_g = (10, 100) if eff_dev else (20, 50)
+        g_val = int(s.get("grid_size", 25))
+        self._draw_text("MAZE SIZE:", x0, y + 8, size=13, color=TEXT_MUTED, bold=True)
+        if eff_dev:
+            _stepper(
+                "set_g", y, 32, f"{g_val} x {g_val}", BORDER_DIM, TEXT_PRIMARY,
+                [("m10", "-10", g_val > min_g, lambda: self._update_setting(grid_size=max(min_g, g_val - 10))),
+                 ("m5", "-5", g_val > min_g, lambda: self._update_setting(grid_size=max(min_g, g_val - 5)))],
+                [("p5", "+5", g_val < max_g, lambda: self._update_setting(grid_size=min(max_g, g_val + 5))),
+                 ("p10", "+10", g_val < max_g, lambda: self._update_setting(grid_size=min(max_g, g_val + 10)))],
+            )
+        else:
+            _stepper(
+                "set_g", y, 32, f"{g_val} x {g_val}", BORDER_DIM, TEXT_PRIMARY,
+                [("m5", "-5", g_val > min_g, lambda: self._update_setting(grid_size=max(min_g, g_val - 5)))],
+                [("p5", "+5", g_val < max_g, lambda: self._update_setting(grid_size=min(max_g, g_val + 5)))],
+                fsize=14,
+            )
+        y += row_step
+
+        # 3. Wall Density
+        d_mode = s.get("density_mode", protocol.DENSITY_SPARSE)
+        c_dens = int(s.get("custom_density", 35))
+        self._draw_text("WALL DENSITY:", x0, y + 8, size=13, color=TEXT_MUTED, bold=True)
+        if eff_dev or d_mode == protocol.DENSITY_CUSTOM:
+            dw = (avail_w - 12) // 3
+            self._add_button("set_d_sparse", pygame.Rect(ctrl_x, y, dw, 32), "SPARSE 30-35%", lambda: self._update_setting(density_mode=protocol.DENSITY_SPARSE), enabled=editable, selected=(d_mode == protocol.DENSITY_SPARSE), font_size=12)
+            self._add_button("set_d_dense", pygame.Rect(ctrl_x + dw + 6, y, dw, 32), "DENSE 50-70%", lambda: self._update_setting(density_mode=protocol.DENSITY_DENSE), enabled=editable, selected=(d_mode == protocol.DENSITY_DENSE), font_size=12)
+            self._add_button("set_d_custom", pygame.Rect(ctrl_x + (dw + 6) * 2, y, dw, 32), f"CUSTOM {c_dens}%", lambda: self._update_setting(density_mode=protocol.DENSITY_CUSTOM), enabled=editable and eff_dev, selected=(d_mode == protocol.DENSITY_CUSTOM), accent=TEXT_WARN if d_mode == protocol.DENSITY_CUSTOM else None, font_size=12)
+        else:
+            dw = (avail_w - 8) // 2
+            self._add_button("set_d_sparse", pygame.Rect(ctrl_x, y, dw, 32), "SPARSE (30-35%)", lambda: self._update_setting(density_mode=protocol.DENSITY_SPARSE), enabled=editable, selected=(d_mode == protocol.DENSITY_SPARSE), font_size=13)
+            self._add_button("set_d_dense", pygame.Rect(ctrl_x + dw + 8, y, dw, 32), "DENSE (50-70%)", lambda: self._update_setting(density_mode=protocol.DENSITY_DENSE), enabled=editable, selected=(d_mode == protocol.DENSITY_DENSE), font_size=13)
+        y += row_step
+
+        if (eff_dev or d_mode == protocol.DENSITY_CUSTOM) and d_mode == protocol.DENSITY_CUSTOM:
+            self._draw_text("CUSTOM % (<=85%):", x0, y + 8, size=12, color=TEXT_WARN, bold=True)
+            _stepper(
+                "set_cd", y, 30, f"{c_dens}% WALLS", TEXT_WARN, TEXT_WARN,
+                [("m5", "-5%", c_dens > 5, lambda: self._update_setting(custom_density=max(5, c_dens - 5))),
+                 ("m1", "-1%", c_dens > 5, lambda: self._update_setting(custom_density=max(5, c_dens - 1)))],
+                [("p1", "+1%", c_dens < 85, lambda: self._update_setting(custom_density=min(85, c_dens + 1))),
+                 ("p5", "+5%", c_dens < 85, lambda: self._update_setting(custom_density=min(85, c_dens + 5)))],
+                fsize=12,
+            )
+            y += 42
+
+        # 4. Match Timer (1m..5m)
+        dur = int(s.get("duration_sec", 120))
+        self._draw_text("MATCH TIMER:", x0, y + 8, size=13, color=TEXT_MUTED, bold=True)
+        tw = (avail_w - 24) // 5
+        for idx, mins in enumerate((1, 2, 3, 4, 5)):
+            sec_val = mins * 60
+            self._add_button(
+                f"set_t_{mins}",
+                pygame.Rect(ctrl_x + idx * (tw + 6), y, tw, 32),
+                f"{mins}m",
+                lambda v=sec_val: self._update_setting(duration_sec=v),
+                enabled=editable,
+                selected=(dur == sec_val),
+                font_size=13,
+            )
+        y += row_step
+
+        # 5. Respawnable Fruits (Tiles Coloring only)
+        if gm == protocol.MODE_TILES:
+            resp = bool(s.get("respawn_fruits", False))
+            self._draw_text("FRUIT WAVES:", x0, y + 8, size=13, color=TEXT_MUTED, bold=True)
+            chk_label = "[x] RESPAWNABLE FRUITS (5 WAVES)" if resp else "[ ] RESPAWNABLE FRUITS (OFF)"
+            self._add_button(
+                "set_respawn",
+                pygame.Rect(ctrl_x, y, avail_w, 32),
+                chk_label,
+                lambda: self._update_setting(respawn_fruits=not resp),
+                enabled=editable,
+                selected=resp,
+                font_size=13,
+            )
+            y += 44
+
+            if resp and eff_dev:
+                iv = int(s.get("respawn_interval_sec", 20))
+                self._draw_text("WAVE INTERVAL:", x0, y + 6, size=12, color=TEXT_WARN, bold=True)
+                _stepper(
+                    "set_iv", y, 28, format_interval_label(iv), TEXT_WARN, TEXT_WARN,
+                    [("m30", "-30s", iv > 10, lambda: self._update_setting(respawn_interval_sec=max(10, iv - 30))),
+                     ("m10", "-10s", iv > 10, lambda: self._update_setting(respawn_interval_sec=max(10, iv - 10)))],
+                    [("p10", "+10s", iv < 300, lambda: self._update_setting(respawn_interval_sec=min(300, iv + 10))),
+                     ("p30", "+30s", iv < 300, lambda: self._update_setting(respawn_interval_sec=min(300, iv + 30)))],
+                    fsize=12,
+                )
+                y += 38
+
+                fpw = int(s.get("fruits_per_wave", 1))
+                self._draw_text("FRUITS / WAVE:", x0, y + 6, size=12, color=TEXT_WARN, bold=True)
+                _stepper(
+                    "set_fpw", y, 28, f"{fpw} / WAVE", TEXT_WARN, TEXT_WARN,
+                    [("m1", "-1", fpw > 1, lambda: self._update_setting(fruits_per_wave=max(1, fpw - 1)))],
+                    [("p1", "+1", fpw < 10, lambda: self._update_setting(fruits_per_wave=min(10, fpw + 1)))],
+                    fsize=12,
+                )
+        else:
+            info_y = y + 8
+            self._draw_text("MODE BRIEF:", x0, info_y, size=13, color=TEXT_MUTED, bold=True)
+            self._draw_text("All players spawn on BLUE start tile.", ctrl_x, info_y, size=13, color=protocol.START_TILE_RGB, bold=True)
+            self._draw_text("Race to GREEN exit; fastest hidden time wins.", ctrl_x, info_y + 22, size=13, color=protocol.EXIT_TILE_RGB)
+
+    def _on_click_start_match(self) -> None:
+        if self.client is not None and self.is_host:
+            try:
+                self.client.send_start_game()
+            except Exception as exc:
+                self._show_toast(str(exc))
+
+    # ------------------------------------------------------------------
+    # Screen 3: In-Game Stationary Top-Down Maze View
+    # ------------------------------------------------------------------
+
+    def _render_game(self, now: float) -> None:
+        me = self._local_game_player()
+        local_escaped = bool(self.gamemode == protocol.MODE_ESCAPE and me and me.get("escaped"))
+
+        top_y = 8
+        # Escape Master requirement: bold green ESCAPED at very top + smaller yellow Waiting for other players directly below
+        if local_escaped:
+            banner_rect = pygame.Rect(16, top_y, self.win_w - 32, 54)
+            pygame.draw.rect(self.surface, (12, 28, 18), banner_rect)
+            pygame.draw.rect(self.surface, protocol.EXIT_TILE_RGB, banner_rect, 2)
+            self._draw_text("ESCAPED", self.win_w // 2, top_y + 5, size=24, color=protocol.EXIT_TILE_RGB, bold=True, align="center")
+            self._draw_text("Waiting for other players", self.win_w // 2, top_y + 32, size=14, color=TEXT_WARN, bold=True, align="center")
+            top_y += 60
+
+        # HUD Bar
+        hud_rect = pygame.Rect(16, top_y, self.win_w - 32, 54)
+        pygame.draw.rect(self.surface, BG_PANEL, hud_rect)
+        pygame.draw.rect(self.surface, BORDER_DEFAULT, hud_rect, 1)
+
+        if me:
+            my_meta = slot_info(int(me.get("slot", 0)))
+            draw_player_shape(self.surface, my_meta["shape"], my_meta["rgb"], hud_rect.x + 22, hud_rect.centery, 9, outline_rgb=BORDER_BRIGHT, outline_width=2)
+            self._draw_text(
+                f"YOU: {my_meta['color_name']} {my_meta['shape']}",
+                hud_rect.x + 40,
+                hud_rect.centery,
+                size=14,
+                color=my_meta["rgb"],
+                bold=True,
+                align="midleft",
+                max_width=hud_rect.width // 3 - 44,
+            )
+
+        # Countdown Timer (center)
+        timer_col = TEXT_ERROR if self.remaining_sec <= 10 else (TEXT_WARN if self.remaining_sec <= 30 else TEXT_PRIMARY)
+        self._draw_text(format_countdown(self.remaining_sec), hud_rect.centerx, hud_rect.y + 4, size=22, color=timer_col, bold=True, align="center")
+        if self.gamemode == protocol.MODE_TILES:
+            sub = f"TILES LEFT: {self.unpainted_left} | WAVES: {self.waves_left}"
+        else:
+            escaped_cnt = sum(1 for p in self.game_players if p.get("escaped"))
+            sub = f"ESCAPE MASTER | ESCAPED: {escaped_cnt}/{max(1, len(self.game_players))}"
+        self._draw_text(sub, hud_rect.centerx, hud_rect.y + 32, size=12, color=TEXT_MUTED, align="center")
+
+        # Right-side Live Score / Status Strip (2-row subbar for 6..9 players, 1-row for 3..5)
+        use_subbar = len(self.game_players) >= 3 or self.win_w < 1100
+        rx = hud_rect.right - 14
+        if self.dev_mode:
+            self._draw_text("[DEV]", rx, hud_rect.centery if use_subbar else hud_rect.y + 5, size=12, color=TEXT_WARN, bold=True, align="midright" if use_subbar else "right")
+            rx -= 56
+
+        hud_bottom = hud_rect.bottom
+        if use_subbar and self.game_players:
+            n_players = len(self.game_players)
+            two_rows = n_players > 5
+            per_row = (n_players + 1) // 2 if two_rows else n_players
+            row_h_sub = 24
+            sub_h = row_h_sub * (2 if two_rows else 1) + 6
+            sub_rect = pygame.Rect(16, hud_rect.bottom + 4, self.win_w - 32, sub_h)
+            pygame.draw.rect(self.surface, BG_PANEL, sub_rect)
+            pygame.draw.rect(self.surface, BORDER_DIM, sub_rect, 1)
+            hud_bottom = sub_rect.bottom
+            self._last_hud_right_strip_left = hud_rect.right - 60
+            slot_w = (sub_rect.width - 24) // max(1, per_row)
+            for idx_p, p in enumerate(self.game_players):
+                row_i = idx_p // per_row if two_rows else 0
+                col_i = idx_p % per_row if two_rows else idx_p
+                cy_sub = sub_rect.y + 3 + row_i * row_h_sub + row_h_sub // 2
+                px0 = sub_rect.x + 14 + col_i * slot_w
+                s_meta = slot_info(int(p.get("slot", 0)))
+                is_you = p.get("player_id") == self.local_player_id
+                uname = str(p.get("username", "P"))[:10]
+                tag = f"{uname}: {p.get('score', 0)}" if self.gamemode == protocol.MODE_TILES else f"{uname}: {'OUT' if p.get('escaped') else 'IN'}"
+                col = protocol.EXIT_TILE_RGB if (self.gamemode == protocol.MODE_ESCAPE and p.get("escaped")) else (TEXT_PRIMARY if is_you else TEXT_MUTED)
+                draw_player_shape(self.surface, s_meta["shape"], s_meta["rgb"], px0 + 6, cy_sub, 6, outline_rgb=BORDER_BRIGHT, outline_width=1)
+                self._draw_text(tag, px0 + 18, cy_sub, size=12, color=col, bold=is_you, align="midleft", max_width=slot_w - 22)
+        else:
+            min_rx = hud_rect.centerx + 115
+            for p in reversed(self.game_players):
+                if rx <= min_rx + 50:
+                    break
+                s_meta = slot_info(int(p.get("slot", 0)))
+                is_you = p.get("player_id") == self.local_player_id
+                uname = str(p.get("username", "P"))[:8]
+                tag = f"{uname}:{p.get('score', 0)}" if self.gamemode == protocol.MODE_TILES else f"{uname}:{'OK' if p.get('escaped') else '..'}"
+                col = protocol.EXIT_TILE_RGB if (self.gamemode == protocol.MODE_ESCAPE and p.get("escaped")) else (TEXT_PRIMARY if is_you else TEXT_MUTED)
+                t_rect = self._draw_text(tag, rx, hud_rect.centery, size=13, color=col, bold=is_you, align="midright")
+                rx = t_rect.left - 14
+                draw_player_shape(self.surface, s_meta["shape"], s_meta["rgb"], rx + 5, hud_rect.centery, 6, outline_rgb=BORDER_BRIGHT, outline_width=1)
+                rx -= 12
+            self._last_hud_right_strip_left = max(min_rx, rx)
+
+        # Stationary Top-Down Maze Board Viewport (leave >=28px headroom below HUD for red YOU callout above row 0)
+        top_headroom = 28
+        avail_w = self.win_w - 32
+        avail_h = self.win_h - hud_bottom - top_headroom - 14
+        board_px = max(120, min(avail_w, avail_h))
+        bx = (self.win_w - board_px) // 2
+        by = hud_bottom + top_headroom + max(0, (avail_h - board_px) // 2)
+        self._last_board_rect = (bx, by, board_px)
+
+        n = max(1, self.grid_size)
+        cell_px = board_px / n
+        edges = [round(i * board_px / n) for i in range(n + 1)]
+
+        # 1. Base Floor
+        pygame.draw.rect(self.surface, FLOOR_BG, pygame.Rect(bx, by, board_px, board_px))
+
+        # 2. Claimed Tiles (incremental cached surface for 100x100 60 FPS) or Start/Exit Tiles
+        if self.gamemode == protocol.MODE_TILES:
+            p_key = (n, board_px)
+            if self._painted_cache_key != p_key or self._painted_cache_surf is None:
+                psurf = pygame.Surface((board_px, board_px))
+                psurf.fill(FLOOR_BG)
+                for (tx, ty), slot in self.painted.items():
+                    if 0 <= tx < n and 0 <= ty < n:
+                        psurf.fill(
+                            DIM_SLOT_COLORS.get(slot, DIM_SLOT_COLORS[0]),
+                            pygame.Rect(edges[tx], edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]),
+                        )
+                self._painted_cache_surf = psurf
+                self._painted_cache_key = p_key
+                self._painted_dirty_queue.clear()
+            elif self._painted_dirty_queue:
+                for tx, ty, slot in self._painted_dirty_queue:
+                    if 0 <= tx < n and 0 <= ty < n:
+                        self._painted_cache_surf.fill(
+                            DIM_SLOT_COLORS.get(slot, DIM_SLOT_COLORS[0]),
+                            pygame.Rect(edges[tx], edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]),
+                        )
+                self._painted_dirty_queue.clear()
+            self.surface.blit(self._painted_cache_surf, (bx, by))
+
+            # 2b. Brightened Standing-Tile Highlight (blitted before walls so white walls stay razor-sharp)
+            for p in self.game_players:
+                px, py = int(p.get("x", -1)), int(p.get("y", -1))
+                if 0 <= px < n and 0 <= py < n and (px, py) in self.painted:
+                    painted_slot = self.painted[(px, py)]
+                    self.surface.fill(
+                        BRIGHT_SLOT_COLORS.get(painted_slot, BRIGHT_SLOT_COLORS[0]),
+                        pygame.Rect(bx + edges[px], by + edges[py], edges[px + 1] - edges[px], edges[py + 1] - edges[py]),
+                    )
+        else:
+            if self.start_tile is not None:
+                sx, sy = self.start_tile
+                if 0 <= sx < n and 0 <= sy < n:
+                    self.surface.fill(
+                        protocol.START_TILE_RGB,
+                        pygame.Rect(bx + edges[sx], by + edges[sy], edges[sx + 1] - edges[sx], edges[sy + 1] - edges[sy]),
+                    )
+            if self.exit_tile is not None:
+                ex, ey = self.exit_tile
+                if 0 <= ex < n and 0 <= ey < n:
+                    ex_rect = pygame.Rect(bx + edges[ex], by + edges[ey], edges[ex + 1] - edges[ex], edges[ey + 1] - edges[ey])
+                    self.surface.fill(protocol.EXIT_TILE_RGB, ex_rect)
+                    if cell_px >= 6 and int(now * 4) % 2 == 0:
+                        pygame.draw.rect(self.surface, BORDER_BRIGHT, ex_rect, 1)
+
+        # 3. Connected White-Line Walls (cached static surface)
+        cache_key = (id(self.walls), n, board_px)
+        if self._wall_cache_key != cache_key or self._wall_cache_surf is None:
+            self._wall_cache_surf = build_wall_surface(self.walls, n, board_px)
+            self._wall_cache_key = cache_key
+        self.surface.blit(self._wall_cache_surf, (bx, by))
+
+        # 4. Fruits + Spawn Pop (1.5x -> 1.0x over 0.28s) + Collect Expanding Ring (0.25s)
+        base_fruit_r = max(2.0, cell_px * 0.28)
+        for f in self.fruits:
+            fx, fy = int(f.get("x", -1)), int(f.get("y", -1))
+            if not (0 <= fx < n and 0 <= fy < n):
+                continue
+            cx = bx + (edges[fx] + edges[fx + 1]) // 2
+            cy = by + (edges[fy] + edges[fy + 1]) // 2
+            scale = 1.0
+            spawn_t = self.fruit_spawn_anims.get((fx, fy))
+            if spawn_t is not None:
+                dt = now - spawn_t
+                if dt < SPAWN_ANIM_SEC:
+                    t = max(0.0, dt / SPAWN_ANIM_SEC)
+                    ease = 1.0 - (1.0 - t) ** 3
+                    scale = 1.5 - 0.5 * ease
+                else:
+                    self.fruit_spawn_anims.pop((fx, fy), None)
+
+            fr = max(2, int(round(base_fruit_r * scale)))
+            pygame.draw.circle(self.surface, protocol.FRUIT_RGB, (cx, cy), fr)
+            if fr >= 4:
+                pygame.draw.circle(self.surface, (255, 210, 220), (cx - fr // 3, cy - fr // 3), max(1, fr // 3))
+
+        alive_collect: list[tuple[int, int, float, tuple[int, int, int]]] = []
+        for fx, fy, start_t, ring_rgb in self.fruit_collect_anims:
+            dt = now - start_t
+            if dt < COLLECT_ANIM_SEC and 0 <= fx < n and 0 <= fy < n:
+                alive_collect.append((fx, fy, start_t, ring_rgb))
+                t = max(0.0, dt / COLLECT_ANIM_SEC)
+                cx = bx + (edges[fx] + edges[fx + 1]) // 2
+                cy = by + (edges[fy] + edges[fy + 1]) // 2
+                ring_r = max(3, int(round(max(4.0, cell_px * 0.35) + t * max(6.0, cell_px * 0.85))))
+                pygame.draw.circle(self.surface, ring_rgb, (cx, cy), ring_r, max(1, 2 - int(t * 1.5)))
+        self.fruit_collect_anims = alive_collect
+
+        # 5. Active Players (ALL players use their team color fill + crisp white outline)
+        wall_lw = max(1, min(4, round(cell_px * 0.11)))
+        outline_w = 1 if cell_px < 11 else max(2, min(4, round(cell_px * 0.085)))
+        player_r = max(2, int((cell_px - wall_lw) * 0.42) - (1 if outline_w >= 2 else 0))
+        coord_counts: dict[tuple[int, int], int] = {}
+        ordered_players = sorted(self.game_players, key=lambda p: 1 if p.get("player_id") == self.local_player_id else 0)
+
+        for p in ordered_players:
+            if self.gamemode == protocol.MODE_ESCAPE and p.get("escaped"):
+                continue
+            px, py = int(p.get("x", -1)), int(p.get("y", -1))
+            if not (0 <= px < n and 0 <= py < n):
+                continue
+            idx_on_tile = coord_counts.get((px, py), 0)
+            coord_counts[(px, py)] = idx_on_tile + 1
+
+            cx = bx + (edges[px] + edges[px + 1]) // 2
+            cy = by + (edges[py] + edges[py + 1]) // 2
+            is_you = p.get("player_id") == self.local_player_id
+            if not is_you and idx_on_tile > 0 and cell_px >= 12:
+                offsets = ((-2, -2), (2, -2), (-2, 2), (2, 2))
+                ox, oy = offsets[idx_on_tile % len(offsets)]
+                cx += ox
+                cy += oy
+
+            s_meta = slot_info(int(p.get("slot", 0)))
+            draw_player_shape(
+                self.surface,
+                s_meta["shape"],
+                s_meta["rgb"],
+                cx,
+                cy,
+                player_r,
+                outline_rgb=BORDER_BRIGHT,
+                outline_width=outline_w + (1 if is_you and cell_px >= 12 else 0),
+            )
+            if is_you and n >= 60:
+                pygame.draw.circle(self.surface, BORDER_BRIGHT, (cx, cy), player_r + 3, 1)
+
+        # 6. Red YOU Spawn Highlight Frame + Text (full brightness during countdown, fades out over 1.6s after)
+        if me and not local_escaped and now < self._you_callout_fade_end:
+            mx, my = int(me.get("x", -1)), int(me.get("y", -1))
+            if 0 <= mx < n and 0 <= my < n:
+                if now <= self._countdown_end_at:
+                    you_alpha = 255
+                else:
+                    fade_rem = max(0.0, (self._you_callout_fade_end - now) / 1.6)
+                    you_alpha = int(round(255 * fade_rem))
+                if you_alpha > 0:
+                    tw = max(4, edges[mx + 1] - edges[mx])
+                    th = max(4, edges[my + 1] - edges[my])
+                    tx = bx + edges[mx]
+                    ty = by + edges[my]
+                    frame_bw = max(3, round(cell_px * 0.14))
+                    tile_ov = pygame.Surface((tw, th), pygame.SRCALPHA)
+                    tile_ov.fill((239, 68, 68, you_alpha // 5))
+                    pygame.draw.rect(tile_ov, (239, 68, 68, you_alpha), tile_ov.get_rect(), frame_bw)
+                    self.surface.blit(tile_ov, (tx, ty))
+
+                    you_font = self.fonts.get(20, bold=True)
+                    you_surf = you_font.render("YOU", True, (244, 48, 48)).convert_alpha()
+                    you_surf.set_alpha(you_alpha)
+                    you_rect = you_surf.get_rect()
+                    you_rect.midbottom = (tx + tw // 2, max(hud_bottom + you_rect.height + 2, ty - 4))
+                    you_rect.x = max(16, min(self.win_w - 16 - you_rect.width, you_rect.x))
+                    shadow_surf = you_font.render("YOU", True, (10, 10, 12)).convert_alpha()
+                    shadow_surf.set_alpha(you_alpha)
+                    self.surface.blit(shadow_surf, (you_rect.x + 2, you_rect.y + 2))
+                    self.surface.blit(you_surf, you_rect)
+
+        # 7. Center 3, 2, 1 (+ brief GO!) Countdown Overlay with Zoom + Fade
+        if self._countdown_end_at > 0.0:
+            rem = self._countdown_end_at - now
+            board_cx = bx + board_px // 2
+            board_cy = by + board_px // 2
+            if rem > 0.0:
+                num = max(1, int(math.ceil(rem)))
+                if num != self._last_countdown_int:
+                    self._last_countdown_int = num
+                    self.sfx.play("countdown_tick")
+                beat_t = max(0.0, min(1.0, num - rem))
+                scale = 1.45 - 0.55 * beat_t
+                if beat_t < 0.18:
+                    alpha = int(round(255 * (beat_t / 0.18)))
+                elif beat_t > 0.75:
+                    alpha = int(round(255 * max(0.0, (1.0 - beat_t) / 0.25)))
+                else:
+                    alpha = 255
+                self._blit_countdown_text(str(num), board_cx, board_cy, scale, alpha, TEXT_WARN if num == 1 else TEXT_PRIMARY)
+            elif now < self._go_flash_until:
+                if not self._countdown_go_played:
+                    self._countdown_go_played = True
+                    self.sfx.play("countdown_go")
+                go_t = max(0.0, min(1.0, (now - self._countdown_end_at) / 0.45))
+                scale = 1.25 - 0.25 * go_t
+                alpha = int(round(255 * (1.0 - go_t)))
+                self._blit_countdown_text("GO!", board_cx, board_cy, scale, alpha, TEXT_SUCCESS)
+
+    def _blit_countdown_text(
+        self,
+        text: str,
+        cx: int,
+        cy: int,
+        scale: float,
+        alpha: int,
+        color: tuple[int, int, int],
+    ) -> None:
+        if alpha <= 0:
+            return
+        font = self.fonts.get(72, display=True)
+        fg = font.render(text, True, color)
+        bg = font.render(text, True, (10, 10, 12))
+        base = pygame.Surface((fg.get_width() + 8, fg.get_height() + 8), pygame.SRCALPHA)
+        for ox, oy in ((-3, 0), (3, 0), (0, -3), (0, 3), (4, 4)):
+            base.blit(bg, (4 + ox, 4 + oy))
+        base.blit(fg, (4, 4))
+        w = max(8, int(round(base.get_width() * scale)))
+        h = max(8, int(round(base.get_height() * scale)))
+        scaled = pygame.transform.smoothscale(base, (w, h))
+        scaled.set_alpha(max(0, min(255, alpha)))
+        self.surface.blit(scaled, scaled.get_rect(center=(cx, cy)))
+
+    # ------------------------------------------------------------------
+    # Screen 4: End-Game Leaderboard Screen
+    # ------------------------------------------------------------------
+
+    def _render_leaderboard(self, now: float) -> None:
+        self._draw_top_bar("MATCH RESULTS")
+        data = self.game_over_data or {}
+        gm = data.get("gamemode", self.gamemode)
+        reason = str(data.get("reason", ""))
+        board = list(data.get("leaderboard", []))
+
+        cx = self.win_w // 2
+        header = format_gameover_header(reason, gm)
+        header_col = TEXT_SUCCESS if "!" in header and "TIME" not in header else TEXT_WARN
+        self._draw_text(header, cx, 72, size=24, color=header_col, bold=True, align="center", display=True)
+        mode_name = "TILES COLORING" if gm == protocol.MODE_TILES else "ESCAPE MASTER"
+        self._draw_text(f"GAMEMODE: {mode_name}", cx, 114, size=15, color=TEXT_ACCENT, bold=True, align="center")
+
+        table_w = min(920, self.win_w - 64)
+        table_x = cx - table_w // 2
+        table_h = max(320, self.win_h - 238)
+        table_rect = pygame.Rect(table_x, 150, table_w, table_h)
+        self._draw_panel(table_rect, "FINAL LEADERBOARD")
+
+        entries = board[:protocol.MAX_PLAYERS]
+        if not entries:
+            self._draw_text("No player results recorded.", cx, table_rect.centery, size=16, color=TEXT_MUTED, align="midcenter")
+        elif len(entries) > 5 and table_rect.height < len(entries) * 46 + 64:
+            # Compact 2-column grid for small window heights with 6..9 players
+            cols = 2
+            rows_per_col = (len(entries) + 1) // 2
+            gap_x, gap_y = 12, 8
+            col_w = (table_rect.width - 36 - gap_x) // cols
+            row_h = min(62, max(42, (table_rect.height - 36 - gap_y * (rows_per_col - 1)) // rows_per_col))
+            for idx, entry in enumerate(entries):
+                col_i = idx // rows_per_col
+                row_i = idx % rows_per_col
+                rx = table_rect.x + 18 + col_i * (col_w + gap_x)
+                ry = table_rect.y + 22 + row_i * (row_h + gap_y)
+                r_rect = pygame.Rect(rx, ry, col_w, row_h)
+                self._draw_leaderboard_row(r_rect, entry, idx, gm, compact=True)
+        else:
+            hy = table_rect.y + 22
+            self._draw_text("RANK", table_rect.x + 24, hy, size=14, color=TEXT_MUTED, bold=True)
+            self._draw_text("PLAYER", table_rect.x + 116, hy, size=14, color=TEXT_MUTED, bold=True)
+            self._draw_text("ICON / COLOR", table_rect.x + 440, hy, size=14, color=TEXT_MUTED, bold=True)
+            metric_title = "TOTAL POINTS" if gm == protocol.MODE_TILES else "ESCAPE TIME"
+            self._draw_text(metric_title, table_rect.right - 24, hy, size=14, color=TEXT_MUTED, bold=True, align="right")
+            pygame.draw.line(self.surface, BORDER_DIM, (table_rect.x + 18, hy + 24), (table_rect.right - 18, hy + 24), 1)
+
+            avail_rows_h = table_rect.height - 62
+            gap = 6 if len(entries) > 5 else 10
+            row_h = min(66, max(40, (avail_rows_h - gap * max(0, len(entries) - 1)) // max(1, len(entries))))
+            for idx, entry in enumerate(entries):
+                ry = hy + 34 + idx * (row_h + gap)
+                r_rect = pygame.Rect(table_rect.x + 18, ry, table_rect.width - 36, row_h)
+                self._draw_leaderboard_row(r_rect, entry, idx, gm, compact=False)
+
+        # Bottom Actions
+        by = self.win_h - 68
+        self._add_button(
+            "btn_leave_end",
+            pygame.Rect(table_x, by, 210, 46),
+            "[ LEAVE ROOM ]",
+            self._leave_room,
+            accent=TEXT_ERROR,
+            font_size=15,
+        )
+        if self.is_host:
+            self._add_button(
+                "btn_back_lobby",
+                pygame.Rect(table_x + table_w - 260, by, 260, 46),
+                "[ BACK TO LOBBY ]",
+                self._on_click_return_lobby,
+                accent=TEXT_SUCCESS,
+                font_size=16,
+            )
+        else:
+            wait_r = pygame.Rect(table_x + table_w - 300, by, 300, 46)
+            pygame.draw.rect(self.surface, BG_PANEL, wait_r)
+            pygame.draw.rect(self.surface, BORDER_DIM, wait_r, 1)
+            self._draw_text("WAITING FOR HOST...", wait_r.centerx, wait_r.centery, size=14, color=TEXT_MUTED, align="midcenter")
+
+    def _draw_leaderboard_row(
+        self,
+        r_rect: pygame.Rect,
+        entry: dict[str, Any],
+        idx: int,
+        gm: str,
+        compact: bool,
+    ) -> None:
+        rank = int(entry.get("rank", idx + 1))
+        is_you = entry.get("player_id") == self.local_player_id
+        escaped = bool(entry.get("escaped", False))
+        is_winner = rank == 1 and (gm == protocol.MODE_TILES or escaped)
+
+        bg = (32, 28, 12) if is_winner else ((18, 28, 38) if is_you else BG_INPUT)
+        border = TEXT_WARN if is_winner else (BORDER_BRIGHT if is_you else BORDER_DIM)
+        pygame.draw.rect(self.surface, bg, r_rect)
+        pygame.draw.rect(self.surface, border, r_rect, 2 if (is_winner or is_you) else 1)
+
+        s_meta = slot_info(int(entry.get("slot", 0)))
+        uname = str(entry.get("username", f"Player {idx + 1}"))
+        badges = []
+        if is_you:
+            badges.append("YOU")
+        if is_winner:
+            badges.append("WIN")
+        name_text = f"{uname} ({'/'.join(badges)})" if badges else uname
+
+        if gm == protocol.MODE_TILES:
+            val_str = f"{int(entry.get('score', 0))} PTS"
+            val_col = TEXT_WARN if is_winner else TEXT_PRIMARY
+        else:
+            val_str = format_escape_ms(entry.get("escape_ms"), escaped=escaped)
+            val_col = protocol.EXIT_TILE_RGB if escaped else TEXT_ERROR
+
+        if compact:
+            self._draw_text(f"#{rank}", r_rect.x + 12, r_rect.centery, size=16, color=TEXT_WARN if is_winner else TEXT_PRIMARY, bold=True, align="midleft")
+            draw_player_shape(self.surface, s_meta["shape"], s_meta["rgb"], r_rect.x + 56, r_rect.centery, 8, outline_rgb=BORDER_BRIGHT, outline_width=1)
+            self._draw_text(name_text, r_rect.x + 74, r_rect.centery, size=14, color=TEXT_PRIMARY, bold=(is_winner or is_you), align="midleft", max_width=r_rect.width - 180)
+            self._draw_text(val_str, r_rect.right - 12, r_rect.centery, size=14, color=val_col, bold=True, align="midright")
+        else:
+            self._draw_text(f"#{rank}", r_rect.x + 16, r_rect.centery, size=19, color=TEXT_WARN if is_winner else TEXT_PRIMARY, bold=True, align="midleft")
+            self._draw_text(name_text, r_rect.x + 98, r_rect.centery, size=16, color=TEXT_PRIMARY, bold=(is_winner or is_you), align="midleft", max_width=305)
+            draw_player_shape(self.surface, s_meta["shape"], s_meta["rgb"], r_rect.x + 428, r_rect.centery, 10, outline_rgb=BORDER_BRIGHT, outline_width=2 if is_you else 1)
+            self._draw_text(f"{s_meta['color_name']} {s_meta['shape']}", r_rect.x + 448, r_rect.centery, size=13, color=s_meta["rgb"], bold=True, align="midleft")
+            self._draw_text(val_str, r_rect.right - 16, r_rect.centery, size=17, color=val_col, bold=True, align="midright")
+
+    def _on_click_return_lobby(self) -> None:
+        if self.client is not None and self.is_host:
+            try:
+                self.client.send_return_lobby()
+            except Exception as exc:
+                self._show_toast(str(exc))
