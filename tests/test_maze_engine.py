@@ -1,0 +1,700 @@
+from collections import deque
+import unittest
+
+import maze_engine
+import protocol
+
+
+def _make_players(count: int = 4) -> list[dict]:
+    names = ["Alice", "Bob", "Charlie", "Dana", "Eve", "Frank", "Grace", "Heidi", "Ivan", "Judy"]
+    return [
+        {"player_id": f"p{i}", "username": names[i], "slot": i}
+        for i in range(count)
+    ]
+
+
+def _bfs_from(walls: list[list[int]], start: tuple[int, int]) -> dict[tuple[int, int], int]:
+    h = len(walls)
+    w = len(walls[0])
+    sx, sy = start
+    if not (0 <= sx < w and 0 <= sy < h):
+        return {}
+    dist = {start: 0}
+    q = deque([start])
+    while q:
+        x, y = q.popleft()
+        cell_mask = walls[y][x]
+        for dir_name, (dx, dy) in protocol.DIRECTIONS.items():
+            if cell_mask & protocol.DIR_WALL_BITS[dir_name]:
+                continue
+            nx, ny = x + dx, y + dy
+            if 0 <= nx < w and 0 <= ny < h and (nx, ny) not in dist:
+                dist[(nx, ny)] = dist[(x, y)] + 1
+                q.append((nx, ny))
+    return dist
+
+
+def _shortest_direction_path(
+    walls: list[list[int]],
+    start: tuple[int, int],
+    goal: tuple[int, int],
+) -> list[str]:
+    if start == goal:
+        return []
+    h = len(walls)
+    w = len(walls[0])
+    parent: dict[tuple[int, int], tuple[tuple[int, int], str] | None] = {start: None}
+    q = deque([start])
+    while q:
+        x, y = q.popleft()
+        if (x, y) == goal:
+            break
+        cell_mask = walls[y][x]
+        for dir_name, (dx, dy) in protocol.DIRECTIONS.items():
+            if cell_mask & protocol.DIR_WALL_BITS[dir_name]:
+                continue
+            nx, ny = x + dx, y + dy
+            if 0 <= nx < w and 0 <= ny < h and (nx, ny) not in parent:
+                parent[(nx, ny)] = ((x, y), dir_name)
+                q.append((nx, ny))
+    if goal not in parent:
+        raise AssertionError(f"Goal {goal} is unreachable from {start}")
+    steps: list[str] = []
+    cur = goal
+    while parent[cur] is not None:
+        prev, dir_name = parent[cur]  # type: ignore[misc]
+        steps.append(dir_name)
+        cur = prev
+    steps.reverse()
+    return steps
+
+
+def _count_interior_wall_edges(walls: list[list[int]]) -> int:
+    n = len(walls)
+    cnt = 0
+    for y in range(n):
+        for x in range(n):
+            if y > 0 and (walls[y][x] & protocol.WALL_UP):
+                cnt += 1
+            if x > 0 and (walls[y][x] & protocol.WALL_LEFT):
+                cnt += 1
+    return cnt
+
+
+class MazeGenerationAndReachabilityTests(unittest.TestCase):
+    def test_bfs_reachability_across_grid_sizes_and_densities_up_to_85_percent(self):
+        cases = [
+            (10, protocol.DENSITY_CUSTOM, 5, 0.04, 0.06),
+            (10, protocol.DENSITY_CUSTOM, 85, 0.42, 0.46),
+            (20, protocol.DENSITY_SPARSE, 35, 0.29, 0.36),
+            (20, protocol.DENSITY_DENSE, 60, 0.43, 0.48),
+            (25, protocol.DENSITY_SPARSE, 35, 0.29, 0.36),
+            (25, protocol.DENSITY_DENSE, 60, 0.44, 0.49),
+            (50, protocol.DENSITY_SPARSE, 35, 0.29, 0.36),
+            (50, protocol.DENSITY_DENSE, 60, 0.45, 0.50),
+            (50, protocol.DENSITY_CUSTOM, 85, 0.48, 0.50),
+            (100, protocol.DENSITY_CUSTOM, 32, 0.31, 0.33),
+            (100, protocol.DENSITY_CUSTOM, 70, 0.47, 0.50),
+            (100, protocol.DENSITY_CUSTOM, 85, 0.49, 0.50),
+        ]
+        for idx, (size, density_mode, custom_pct, min_ratio, max_ratio) in enumerate(cases):
+            with self.subTest(size=size, density_mode=density_mode, custom_pct=custom_pct):
+                settings = {
+                    "gamemode": protocol.MODE_TILES,
+                    "grid_size": size,
+                    "density_mode": density_mode,
+                    "custom_density": custom_pct,
+                    "duration_sec": 120,
+                    "respawn_fruits": False,
+                }
+                match = maze_engine.MazeMatch(settings, _make_players(4), seed=100 + idx)
+                self.assertEqual(match.width, size)
+                self.assertEqual(match.height, size)
+                self.assertEqual(match.total_floor_tiles, size * size)
+
+                # Symmetry invariant across shared cell borders
+                for y in range(size):
+                    for x in range(size):
+                        if x + 1 < size:
+                            self.assertEqual(
+                                bool(match.walls[y][x] & protocol.WALL_RIGHT),
+                                bool(match.walls[y][x + 1] & protocol.WALL_LEFT),
+                            )
+                        if y + 1 < size:
+                            self.assertEqual(
+                                bool(match.walls[y][x] & protocol.WALL_DOWN),
+                                bool(match.walls[y + 1][x] & protocol.WALL_UP),
+                            )
+
+                # Every single one of the N*N table tiles must be 100% reachable (zero blocked-off tiles!)
+                all_tiles = {(x, y) for y in range(size) for x in range(size)}
+                reachable = _bfs_from(match.walls, (0, 0))
+                self.assertEqual(set(reachable.keys()), all_tiles)
+
+                e_total = 2 * size * (size - 1)
+                e_max = (size - 1) * (size - 1)
+                wall_edges = _count_interior_wall_edges(match.walls)
+                self.assertLessEqual(wall_edges, e_max)
+                edge_ratio = wall_edges / e_total
+                self.assertGreaterEqual(edge_ratio, min_ratio - 0.015)
+                self.assertLessEqual(edge_ratio, max_ratio + 0.015)
+
+                state = match.get_state_payload()
+                for fruit in state["fruits"]:
+                    self.assertIn((fruit["x"], fruit["y"]), reachable)
+
+    def test_every_interior_wall_segment_connects_physically_to_outer_border_frame(self):
+        cases = [
+            (10, protocol.DENSITY_SPARSE, 32),
+            (10, protocol.DENSITY_DENSE, 65),
+            (25, protocol.DENSITY_SPARSE, 32),
+            (25, protocol.DENSITY_DENSE, 65),
+            (50, protocol.DENSITY_SPARSE, 32),
+            (50, protocol.DENSITY_DENSE, 65),
+            (30, protocol.DENSITY_CUSTOM, 15),
+            (30, protocol.DENSITY_CUSTOM, 70),
+            (30, protocol.DENSITY_CUSTOM, 85),
+        ]
+        for idx, (size, mode, custom_pct) in enumerate(cases):
+            with self.subTest(size=size, mode=mode, custom_pct=custom_pct):
+                settings = {
+                    "gamemode": protocol.MODE_TILES,
+                    "grid_size": size,
+                    "density_mode": mode,
+                    "custom_density": custom_pct,
+                    "duration_sec": 120,
+                    "respawn_fruits": False,
+                }
+                match = maze_engine.MazeMatch(settings, _make_players(2), seed=600 + idx)
+                adj: dict[tuple[int, int], list[tuple[int, int]]] = {}
+                segments: list[tuple[tuple[int, int], tuple[int, int]]] = []
+                for y in range(size):
+                    for x in range(size):
+                        if y > 0 and (match.walls[y][x] & protocol.WALL_UP):
+                            u, v = (x, y), (x + 1, y)
+                            segments.append((u, v))
+                            adj.setdefault(u, []).append(v)
+                            adj.setdefault(v, []).append(u)
+                        if x > 0 and (match.walls[y][x] & protocol.WALL_LEFT):
+                            u, v = (x, y), (x, y + 1)
+                            segments.append((u, v))
+                            adj.setdefault(u, []).append(v)
+                            adj.setdefault(v, []).append(u)
+
+                self.assertGreater(len(segments), 0)
+                border_Queue = deque(
+                    v for v in adj if v[0] in (0, size) or v[1] in (0, size)
+                )
+                connected_vertices = set(border_Queue)
+                while border_Queue:
+                    cur = border_Queue.popleft()
+                    for nxt in adj.get(cur, ()):
+                        if nxt not in connected_vertices:
+                            connected_vertices.add(nxt)
+                            border_Queue.append(nxt)
+
+                detached = [seg for seg in segments if seg[0] not in connected_vertices or seg[1] not in connected_vertices]
+                self.assertEqual(
+                    len(detached),
+                    0,
+                    f"Found {len(detached)} detached floating wall segments on {size}x{size} ({mode})",
+                )
+
+
+class TilesColoringModeTests(unittest.TestCase):
+    def test_initial_corners_permanent_painting_and_non_blocking_overlap(self):
+        settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": 12,
+            "density_mode": protocol.DENSITY_CUSTOM,
+            "custom_density": 5,
+            "duration_sec": 120,
+            "respawn_fruits": False,
+        }
+        players = _make_players(4)
+        match = maze_engine.MazeMatch(settings, players, seed=7)
+        init_pkt = match.get_initial_payload()
+
+        self.assertEqual(init_pkt["type"], "GAME_START")
+        self.assertEqual(init_pkt["gamemode"], protocol.MODE_TILES)
+        self.assertEqual(init_pkt["grid_size"], 12)
+        self.assertIsNone(init_pkt["start_tile"])
+        self.assertIsNone(init_pkt["exit_tile"])
+        self.assertEqual(len(init_pkt["initial_painted"]), 4)
+
+        p_states = {p["player_id"]: p for p in init_pkt["state"]["players"]}
+        self.assertEqual((p_states["p0"]["x"], p_states["p0"]["y"]), (0, 0))
+        self.assertEqual((p_states["p1"]["x"], p_states["p1"]["y"]), (11, 11))
+        self.assertEqual((p_states["p2"]["x"], p_states["p2"]["y"]), (11, 0))
+        self.assertEqual((p_states["p3"]["x"], p_states["p3"]["y"]), (0, 11))
+        for pid in ("p0", "p1", "p2", "p3"):
+            self.assertEqual(p_states[pid]["score"], 1)
+
+        # Out-of-bounds move from (0, 0) is rejected cleanly
+        self.assertEqual(match.apply_move("p0", "UP"), [])
+        self.assertEqual(match.apply_move("p0", "LEFT"), [])
+
+        # Walk p2 from (11, 0) onto p0's starting corner (0, 0): non-blocking overlap AND permanent color
+        path_p2_to_origin = _shortest_direction_path(match.walls, (11, 0), (0, 0))
+        for step in path_p2_to_origin[:-1]:
+            match.apply_move("p2", step)
+        score_before_last = {p["player_id"]: p["score"] for p in match.get_state_payload()["players"]}
+        last_events = match.apply_move("p2", path_p2_to_origin[-1])
+
+        # (0, 0) was already painted by p0 (slot 0) and corners have no initial fruits
+        self.assertFalse(any(e["kind"] == "TILE_PAINTED" for e in last_events))
+        after_states = {p["player_id"]: p for p in match.get_state_payload()["players"]}
+        self.assertEqual((after_states["p2"]["x"], after_states["p2"]["y"]), (0, 0))
+        self.assertEqual((after_states["p0"]["x"], after_states["p0"]["y"]), (0, 0))
+        self.assertEqual(after_states["p2"]["score"], score_before_last["p2"])
+        self.assertEqual(after_states["p0"]["score"], score_before_last["p0"])
+
+    def test_fruit_area_scaling_and_player_count_points(self):
+        # Verify points per fruit by player count: 2 -> 10, 3 -> 7, 4..6 -> 5
+        expected_points = {2: 10, 3: 7, 4: 5, 5: 5, 6: 5}
+        for p_count, pts in expected_points.items():
+            with self.subTest(player_count=p_count):
+                settings = {
+                    "gamemode": protocol.MODE_TILES,
+                    "grid_size": 20,
+                    "density_mode": protocol.DENSITY_SPARSE,
+                    "duration_sec": 120,
+                    "respawn_fruits": False,
+                }
+                match = maze_engine.MazeMatch(settings, _make_players(p_count), seed=55)
+                state = match.get_state_payload()
+                # On 20x20 (area=400), initial_count == base == p_count
+                self.assertEqual(len(state["fruits"]), p_count)
+
+                target_fruit = state["fruits"][0]
+                fx, fy, fid = target_fruit["x"], target_fruit["y"], target_fruit["id"]
+                path = _shortest_direction_path(match.walls, (0, 0), (fx, fy))
+                collected_evt = None
+                for step in path:
+                    evts = match.apply_move("p0", step)
+                    for e in evts:
+                        if e["kind"] == "FRUIT_COLLECTED" and e["fruit_id"] == fid:
+                            collected_evt = e
+                self.assertIsNotNone(collected_evt)
+                self.assertEqual(collected_evt["points"], pts)
+                self.assertEqual(collected_evt["slot"], 0)
+
+        # Area scaling checks: 50x50 with 4 players -> round(4 * 2500 / 400) = 25; 100x100 -> capped at 50
+        m50 = maze_engine.MazeMatch(
+            {"gamemode": protocol.MODE_TILES, "grid_size": 50, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120},
+            _make_players(4),
+            seed=12,
+        )
+        self.assertEqual(len(m50.get_state_payload()["fruits"]), 25)
+
+        m100 = maze_engine.MazeMatch(
+            {"gamemode": protocol.MODE_TILES, "grid_size": 100, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120},
+            _make_players(4),
+            seed=12,
+        )
+        self.assertEqual(len(m100.get_state_payload()["fruits"]), 50)
+
+    def test_tiles_dice_pattern_spawns_1_to_6_and_rejects_7(self):
+        size = 25
+        r = b = size - 1
+        mx = my = size // 2
+        expected = {
+            1: [(mx, my)],
+            2: [(0, 0), (r, b)],
+            3: [(0, 0), (mx, my), (r, b)],
+            4: [(0, 0), (r, b), (r, 0), (0, b)],
+            5: [(0, 0), (r, b), (r, 0), (0, b), (mx, my)],
+            6: [(0, 0), (0, my), (0, b), (r, 0), (r, my), (r, b)],
+        }
+        settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": size,
+            "density_mode": protocol.DENSITY_SPARSE,
+            "duration_sec": 120,
+            "respawn_fruits": False,
+        }
+        for count, coords in expected.items():
+            with self.subTest(player_count=count):
+                match = maze_engine.MazeMatch(settings, _make_players(count), seed=200 + count)
+                state = match.get_state_payload()
+                actual = [(p["x"], p["y"]) for p in state["players"]]
+                self.assertEqual(actual, coords)
+                fruit_coords = {(f["x"], f["y"]) for f in state["fruits"]}
+                for spawn in coords:
+                    self.assertNotIn(spawn, fruit_coords)
+
+        with self.assertRaises(ValueError):
+            maze_engine.MazeMatch(settings, _make_players(7), seed=207)
+
+    def test_pre_match_countdown_freezes_moves_and_offsets_timers_and_waves(self):
+        tiles_settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": 12,
+            "density_mode": protocol.DENSITY_CUSTOM,
+            "custom_density": 5,
+            "duration_sec": 60,
+            "respawn_fruits": True,
+            "respawn_interval_sec": 20,
+            "fruits_per_wave": 1,
+            "max_waves": 5,
+        }
+        match = maze_engine.MazeMatch(tiles_settings, _make_players(2), seed=42, countdown_sec=3.0)
+        match.walls = [[0] * 12 for _ in range(12)]
+        t0 = match.start_time
+
+        init_pkt = match.get_initial_payload()
+        self.assertEqual(init_pkt["countdown_sec"], 3.0)
+        self.assertEqual(init_pkt["state"]["countdown_sec"], 3.0)
+        self.assertEqual(init_pkt["state"]["remaining_sec"], 60.0)
+        self.assertEqual(init_pkt["state"]["elapsed_ms"], 0)
+
+        # Frozen during countdown
+        self.assertEqual(match.apply_move("p0", "RIGHT", now=t0 + 1.5), [])
+        st_mid = match.get_state_payload()
+        self.assertEqual(st_mid["countdown_sec"], 1.5)
+        self.assertEqual(st_mid["remaining_sec"], 60.0)
+        self.assertEqual(st_mid["elapsed_ms"], 0)
+        p0 = next(p for p in st_mid["players"] if p["player_id"] == "p0")
+        self.assertEqual((p0["x"], p0["y"]), (0, 0))
+
+        # Still frozen at 2.95s
+        self.assertEqual(match.apply_move("p0", "RIGHT", now=t0 + 2.95), [])
+
+        # Unlocked at t0 + 3.0s
+        evts = match.apply_move("p0", "RIGHT", now=t0 + 3.0)
+        self.assertTrue(any(e["kind"] == "TILE_PAINTED" for e in evts))
+        st_go = match.get_state_payload()
+        self.assertEqual(st_go["countdown_sec"], 0.0)
+        self.assertEqual(st_go["remaining_sec"], 60.0)
+        self.assertEqual(st_go["elapsed_ms"], 0)
+
+        # At t0 + 20.0s (17s of play), wave 1 must NOT have spawned yet
+        self.assertEqual(match.tick(now=t0 + 20.0), [])
+        self.assertEqual(match.get_state_payload()["waves_left"], 5)
+        self.assertEqual(match.get_state_payload()["remaining_sec"], 43.0)
+        self.assertEqual(match.get_state_payload()["elapsed_ms"], 17000)
+
+        # At t0 + 23.0s (20s of play), wave 1 spawns
+        wave_evts = match.tick(now=t0 + 23.0)
+        self.assertTrue(any(e["kind"] == "FRUIT_SPAWNED" for e in wave_evts))
+        self.assertEqual(match.get_state_payload()["waves_left"], 4)
+
+        # Escape Master: escape_ms excludes 3.0s countdown
+        esc_settings = {
+            "gamemode": protocol.MODE_ESCAPE,
+            "grid_size": 12,
+            "density_mode": protocol.DENSITY_SPARSE,
+            "duration_sec": 60,
+        }
+        esc = maze_engine.MazeMatch(esc_settings, _make_players(2), seed=43, countdown_sec=3.0)
+        et0 = esc.start_time
+        init_esc = esc.get_initial_payload()
+        path = _shortest_direction_path(esc.walls, tuple(init_esc["start_tile"]), tuple(init_esc["exit_tile"]))
+        self.assertEqual(esc.apply_move("p0", path[0], now=et0 + 2.0), [])
+        for step in path[:-1]:
+            esc.apply_move("p0", step, now=et0 + 3.5)
+        finish_evts = esc.apply_move("p0", path[-1], now=et0 + 5.25)
+        self.assertEqual(finish_evts[0]["kind"], "PLAYER_ESCAPED")
+        self.assertEqual(finish_evts[0]["escape_ms"], 2250)
+
+    def test_early_end_board_cleared_without_respawn(self):
+        settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": 10,
+            "density_mode": protocol.DENSITY_CUSTOM,
+            "custom_density": 75,
+            "duration_sec": 180,
+            "respawn_fruits": False,
+        }
+        match = maze_engine.MazeMatch(settings, _make_players(2), seed=99)
+        t0 = match.start_time
+
+        # Tour every reachable floor cell with p0 so all tiles are painted and all initial fruits collected
+        reachable = list(_bfs_from(match.walls, (0, 0)).keys())
+        cur = (0, 0)
+        for target in reachable:
+            if match.finished:
+                break
+            for step in _shortest_direction_path(match.walls, cur, target):
+                match.apply_move("p0", step, now=t0 + 5.0)
+                if match.finished:
+                    break
+            st = {p["player_id"]: p for p in match.get_state_payload()["players"]}
+            cur = (st["p0"]["x"], st["p0"]["y"])
+
+        state = match.get_state_payload()
+        self.assertTrue(state["finished"])
+        self.assertEqual(state["finish_reason"], "BOARD_CLEARED")
+        self.assertEqual(state["unpainted_left"], 0)
+        self.assertEqual(state["fruits"], [])
+
+        game_over = match.get_game_over_payload()
+        self.assertEqual(game_over["type"], "GAME_OVER")
+        self.assertEqual(game_over["reason"], "BOARD_CLEARED")
+        self.assertEqual(game_over["leaderboard"][0]["player_id"], "p0")
+        self.assertEqual(game_over["leaderboard"][0]["rank"], 1)
+        self.assertGreater(game_over["leaderboard"][0]["score"], game_over["leaderboard"][1]["score"])
+
+    def test_five_wave_fruit_respawn_blocks_early_end_until_final_wave_cleared(self):
+        settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": 10,
+            "density_mode": protocol.DENSITY_CUSTOM,
+            "custom_density": 75,
+            "duration_sec": 180,
+            "respawn_fruits": True,
+            "respawn_interval_sec": 20,
+            "fruits_per_wave": 2,
+            "max_waves": 5,
+        }
+        match = maze_engine.MazeMatch(settings, _make_players(2), seed=123)
+        t0 = match.start_time
+        self.assertEqual(match.get_state_payload()["waves_left"], 5)
+
+        # Paint every floor tile and eat every initial fruit at t0 + 5s (before wave 1)
+        reachable = list(_bfs_from(match.walls, (0, 0)).keys())
+        cur = (0, 0)
+        for target in reachable:
+            for step in _shortest_direction_path(match.walls, cur, target):
+                match.apply_move("p0", step, now=t0 + 5.0)
+            st = {p["player_id"]: p for p in match.get_state_payload()["players"]}
+            cur = (st["p0"]["x"], st["p0"]["y"])
+
+        # All tiles painted and 0 active fruits, MUST NOT end early because 5 waves remain
+        mid_state = match.get_state_payload()
+        self.assertEqual(mid_state["unpainted_left"], 0)
+        self.assertEqual(mid_state["fruits"], [])
+        self.assertEqual(mid_state["waves_left"], 5)
+        self.assertFalse(mid_state["finished"])
+
+        # Spawn and collect all 5 waves (even on already-painted floor tiles)
+        for wave_idx in range(1, 6):
+            wave_time = t0 + wave_idx * 20.0
+            evts = match.tick(now=wave_time)
+            spawned = [e for e in evts if e["kind"] == "FRUIT_SPAWNED"]
+            self.assertEqual(len(spawned), 2)
+            self.assertEqual(match.get_state_payload()["waves_left"], 5 - wave_idx)
+            self.assertFalse(match.finished)
+
+            for sf in spawned:
+                goal = (sf["x"], sf["y"])
+                for step in _shortest_direction_path(match.walls, cur, goal):
+                    match.apply_move("p0", step, now=wave_time + 1.0)
+                st = {p["player_id"]: p for p in match.get_state_payload()["players"]}
+                cur = (st["p0"]["x"], st["p0"]["y"])
+
+        # Immediately after the last fruit of wave 5 is collected, match ends with BOARD_CLEARED
+        final_state = match.get_state_payload()
+        self.assertTrue(final_state["finished"])
+        self.assertEqual(final_state["finish_reason"], "BOARD_CLEARED")
+        self.assertEqual(final_state["waves_left"], 0)
+        self.assertEqual(final_state["fruits"], [])
+
+
+class EscapeMasterModeTests(unittest.TestCase):
+    def test_escape_master_opposite_quadrant_exit_timer_ranking_and_all_escaped(self):
+        settings = {
+            "gamemode": protocol.MODE_ESCAPE,
+            "grid_size": 20,
+            "density_mode": protocol.DENSITY_DENSE,
+            "duration_sec": 120,
+        }
+        players = _make_players(3)
+        match = maze_engine.MazeMatch(settings, players, seed=321)
+        t0 = match.start_time
+        init_pkt = match.get_initial_payload()
+
+        start_tile = tuple(init_pkt["start_tile"])
+        exit_tile = tuple(init_pkt["exit_tile"])
+        corners = {(0, 0), (19, 0), (0, 19), (19, 19)}
+        self.assertIn(start_tile, corners)
+        self.assertNotEqual(start_tile, exit_tile)
+        self.assertTrue(0 <= exit_tile[0] < 20 and 0 <= exit_tile[1] < 20)
+
+        # Verify exit_tile is in the opposite quadrant and maximizes BFS shortest-path distance there
+        sx, sy = start_tile
+        ex, ey = exit_tile
+        if sx == 0:
+            self.assertGreaterEqual(ex, 10)
+        else:
+            self.assertLess(ex, 10)
+        if sy == 0:
+            self.assertGreaterEqual(ey, 10)
+        else:
+            self.assertLess(ey, 10)
+
+        dists = _bfs_from(match.walls, start_tile)
+        opp_quadrant_dists = [
+            d
+            for (x, y), d in dists.items()
+            if ((x >= 10) if sx == 0 else (x < 10))
+            and ((y >= 10) if sy == 0 else (y < 10))
+        ]
+        self.assertEqual(dists[exit_tile], max(opp_quadrant_dists))
+
+        # All 3 players spawn together on start_tile
+        for p in init_pkt["state"]["players"]:
+            self.assertEqual((p["x"], p["y"]), start_tile)
+            self.assertFalse(p["escaped"])
+            self.assertIsNone(p["escape_ms"])
+
+        path = _shortest_direction_path(match.walls, start_tile, exit_tile)
+
+        # Bob (p1) escapes fastest at 3.450s
+        for step in path[:-1]:
+            match.apply_move("p1", step, now=t0 + 2.0)
+        evts_p1 = match.apply_move("p1", path[-1], now=t0 + 3.45)
+        self.assertEqual(len(evts_p1), 1)
+        self.assertEqual(evts_p1[0]["kind"], "PLAYER_ESCAPED")
+        self.assertEqual(evts_p1[0]["player_id"], "p1")
+        self.assertEqual(evts_p1[0]["escape_ms"], 3450)
+        self.assertFalse(match.finished)
+
+        # Escaped player ignores all further move commands
+        for dir_name in protocol.DIRECTIONS:
+            self.assertEqual(match.apply_move("p1", dir_name, now=t0 + 4.0), [])
+        p1_after = next(p for p in match.get_state_payload()["players"] if p["player_id"] == "p1")
+        self.assertEqual((p1_after["x"], p1_after["y"]), exit_tile)
+
+        # Alice (p0) escapes second at 6.100s
+        for step in path:
+            match.apply_move("p0", step, now=t0 + 6.1)
+        self.assertFalse(match.finished)
+
+        # Charlie (p2) escapes third at 8.900s -> triggers ALL_ESCAPED immediately
+        for step in path:
+            match.apply_move("p2", step, now=t0 + 8.9)
+        self.assertTrue(match.finished)
+        self.assertEqual(match.finish_reason, "ALL_ESCAPED")
+
+        board = match.get_game_over_payload()["leaderboard"]
+        self.assertEqual([row["player_id"] for row in board], ["p1", "p0", "p2"])
+        self.assertEqual([row["escape_ms"] for row in board], [3450, 6100, 8900])
+        self.assertEqual([row["rank"] for row in board], [1, 2, 3])
+
+    def test_escape_master_time_up_places_dnf_players_after_escaped_players(self):
+        settings = {
+            "gamemode": protocol.MODE_ESCAPE,
+            "grid_size": 20,
+            "density_mode": protocol.DENSITY_SPARSE,
+            "duration_sec": 60,
+        }
+        match = maze_engine.MazeMatch(settings, _make_players(3), seed=777)
+        t0 = match.start_time
+        init_pkt = match.get_initial_payload()
+        path = _shortest_direction_path(
+            match.walls,
+            tuple(init_pkt["start_tile"]),
+            tuple(init_pkt["exit_tile"]),
+        )
+
+        # Only Charlie (p2) escapes before time runs out
+        for step in path:
+            match.apply_move("p2", step, now=t0 + 12.25)
+        self.assertFalse(match.finished)
+
+        # Countdown hits 0
+        match.tick(now=t0 + 60.0)
+        state = match.get_state_payload()
+        self.assertTrue(state["finished"])
+        self.assertEqual(state["finish_reason"], "TIME_UP")
+        self.assertEqual(state["remaining_sec"], 0.0)
+
+        game_over = match.get_game_over_payload()
+        self.assertEqual(game_over["reason"], "TIME_UP")
+        board = game_over["leaderboard"]
+        self.assertEqual(board[0]["player_id"], "p2")
+        self.assertTrue(board[0]["escaped"])
+        self.assertEqual(board[0]["escape_ms"], 12250)
+        for dnf_row in board[1:]:
+            self.assertFalse(dnf_row["escaped"])
+            self.assertIsNone(dnf_row["escape_ms"])
+
+    def test_escape_master_remove_player_allows_remaining_player_to_finish_match(self):
+        settings = protocol.validate_lobby_settings(
+            {"gamemode": protocol.MODE_ESCAPE, "grid_size": 20, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120}
+        )
+        match = maze_engine.MazeMatch(settings, _make_players(2), seed=77)
+        init_pkt = match.get_initial_payload()
+        path = _shortest_direction_path(match.walls, tuple(init_pkt["start_tile"]), tuple(init_pkt["exit_tile"]))
+
+        # Player 1 ("p1") disconnects BEFORE Player 0 ("p0") reaches the exit (Finding 1 regression test)
+        self.assertTrue(match.remove_player("p1"))
+        self.assertFalse(match.finished)
+
+        # Player 0 ("p0") now reaches the exit -> match MUST finish immediately with ALL_ESCAPED
+        t0 = match.start_time
+        for step in path:
+            match.apply_move("p0", step, now=t0 + 4.5)
+        self.assertTrue(match.finished)
+        self.assertEqual(match.finish_reason, "ALL_ESCAPED")
+
+    def test_remove_player_preserves_already_escaped_player_on_final_leaderboard(self):
+        settings = protocol.validate_lobby_settings(
+            {"gamemode": protocol.MODE_ESCAPE, "grid_size": 20, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120}
+        )
+        match = maze_engine.MazeMatch(settings, _make_players(3), seed=88)
+        t0 = match.start_time
+        init_pkt = match.get_initial_payload()
+        path = _shortest_direction_path(match.walls, tuple(init_pkt["start_tile"]), tuple(init_pkt["exit_tile"]))
+
+        for step_idx, step in enumerate(path):
+            match.apply_move("p1", step, now=t0 + 1.0 + step_idx * 0.1)
+        self.assertFalse(match.finished)
+
+        # Escaped p1 disconnects while spectating p0 and p2
+        self.assertTrue(match.remove_player("p1"))
+
+        for step_idx, step in enumerate(path):
+            match.apply_move("p0", step, now=t0 + 10.0 + step_idx * 0.1)
+            match.apply_move("p2", step, now=t0 + 15.0 + step_idx * 0.1)
+        self.assertTrue(match.finished)
+        board = match.get_game_over_payload()["leaderboard"]
+        self.assertEqual(board[0]["player_id"], "p1")
+        self.assertTrue(board[0]["escaped"])
+
+    def test_per_player_move_rate_cap_allows_corner_burst_but_blocks_macro_flood(self):
+        settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": 30,
+            "density_mode": protocol.DENSITY_CUSTOM,
+            "custom_density": 5,
+            "duration_sec": 120,
+            "respawn_fruits": False,
+        }
+        match = maze_engine.MazeMatch(settings, _make_players(2), seed=19)
+        match.walls = [[0] * 30 for _ in range(30)]
+        t0 = match.start_time
+
+        # Fast human 2-key corner tap (15ms apart) is NOT dropped
+        match.apply_move("p0", "RIGHT", now=t0 + 0.010, enforce_cooldown=True)
+        match.apply_move("p0", "DOWN", now=t0 + 0.025, enforce_cooldown=True)
+        p0 = next(p for p in match.get_state_payload()["players"] if p["player_id"] == "p0")
+        self.assertEqual((p0["x"], p0["y"]), (1, 1))
+
+        # Macro flooding 25 RIGHT commands within 0.10s is capped instead of teleporting across board
+        for i in range(25):
+            match.apply_move("p0", "RIGHT", now=t0 + 0.030 + i * 0.004, enforce_cooldown=True)
+        p0_after = next(p for p in match.get_state_payload()["players"] if p["player_id"] == "p0")
+        self.assertLessEqual(p0_after["x"], 6)
+
+    def test_escape_master_supports_9_players_and_rejects_10(self):
+        settings = {
+            "gamemode": protocol.MODE_ESCAPE,
+            "grid_size": 20,
+            "density_mode": protocol.DENSITY_SPARSE,
+            "duration_sec": 120,
+        }
+        match = maze_engine.MazeMatch(settings, _make_players(9), seed=909)
+        init_pkt = match.get_initial_payload()
+        self.assertEqual(len(init_pkt["state"]["players"]), 9)
+        start_tile = tuple(init_pkt["start_tile"])
+        for p in init_pkt["state"]["players"]:
+            self.assertEqual((p["x"], p["y"]), start_tile)
+
+        with self.assertRaises(ValueError):
+            maze_engine.MazeMatch(settings, _make_players(10), seed=910)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,127 @@
+import json
+import unittest
+
+import protocol
+
+
+class ProtocolContractTests(unittest.TestCase):
+    def test_tunnel_room_code_roundtrip(self):
+        token = protocol.generate_room_token()
+        code = protocol.encode_tunnel_room_code("https://calm-river-fox-moon.trycloudflare.com", token)
+        self.assertEqual(code, f"MB1-calm-river-fox-moon-{token}")
+        parsed = protocol.decode_room_code(code)
+        self.assertEqual(parsed["kind"], "tunnel")
+        self.assertEqual(parsed["ws_url"], "wss://calm-river-fox-moon.trycloudflare.com")
+        self.assertTrue(protocol.verify_room_token(token, parsed["token"]))
+        self.assertFalse(protocol.verify_room_token(token, "WRONGTOKEN"))
+
+    def test_local_room_code_roundtrip(self):
+        code = protocol.encode_local_room_code("127.0.0.1", 8765, "ABCDEF1234")
+        parsed = protocol.decode_room_code(code)
+        self.assertEqual(parsed["kind"], "local")
+        self.assertEqual(parsed["ws_url"], "ws://127.0.0.1:8765")
+        self.assertEqual(parsed["token"], "ABCDEF1234")
+
+    def test_invalid_room_codes_raise_consistent_protocol_error(self):
+        for bad in ("", "RANDOM", "MB1-bad_slug!-TOKEN12345", "MBL-127.0.0.1:99999-TOK", "MB1--TOK"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(protocol.ProtocolError) as ctx:
+                    protocol.decode_room_code(bad)
+                self.assertEqual(ctx.exception.code, "INVALID_ROOM_CODE")
+
+    def test_sanitize_username_enforces_bounds(self):
+        self.assertEqual(protocol.sanitize_username("  Alice_01  "), "Alice_01")
+        self.assertEqual(len(protocol.sanitize_username("X" * 30)), 16)
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.sanitize_username("   \n\t  ")
+
+    def test_lobby_settings_normal_vs_developer_caps(self):
+        # Normal mode rejects >50 grid or custom density
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_lobby_settings(
+                {"gamemode": protocol.MODE_TILES, "grid_size": 80, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120},
+                dev_mode=False,
+            )
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_lobby_settings(
+                {"gamemode": protocol.MODE_TILES, "grid_size": 30, "density_mode": protocol.DENSITY_CUSTOM, "custom_density": 70, "duration_sec": 120},
+                dev_mode=False,
+            )
+
+        # Developer mode allows up to 100x100, custom density capped at 85%, custom fruit wave interval & count
+        cfg = protocol.validate_lobby_settings(
+            {
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 100,
+                "density_mode": protocol.DENSITY_CUSTOM,
+                "custom_density": 85,
+                "duration_sec": 180,
+                "respawn_fruits": True,
+                "respawn_interval_sec": 15,
+                "fruits_per_wave": 4,
+            },
+            dev_mode=True,
+        )
+        self.assertEqual(cfg["grid_size"], 100)
+        self.assertEqual(cfg["custom_density"], 85)
+        self.assertEqual(cfg["respawn_interval_sec"], 15)
+        self.assertEqual(cfg["fruits_per_wave"], 4)
+        self.assertEqual(cfg["max_waves"], 5)
+
+        # Even developer mode enforces hard cap <=85% density and >100 grid rejection
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_lobby_settings(
+                {"gamemode": protocol.MODE_ESCAPE, "grid_size": 101, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 60},
+                dev_mode=True,
+            )
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_lobby_settings(
+                {"gamemode": protocol.MODE_ESCAPE, "grid_size": 40, "density_mode": protocol.DENSITY_CUSTOM, "custom_density": 95, "duration_sec": 60},
+                dev_mode=True,
+            )
+
+    def test_packet_boundary_validation_and_size_cap(self):
+        valid_move = json.dumps({"type": "MOVE", "direction": "UP", "seq": 1})
+        pkt = protocol.parse_packet(valid_move, protocol.ALLOWED_CLIENT_TYPES)
+        self.assertEqual(pkt["direction"], "UP")
+
+        # Reject >4KB packet
+        huge = json.dumps({"type": "PING", "pad": "A" * 5000})
+        with self.assertRaises(protocol.ProtocolError) as ctx:
+            protocol.parse_packet(huge, protocol.ALLOWED_CLIENT_TYPES)
+        self.assertEqual(ctx.exception.code, "PAYLOAD_TOO_LARGE")
+
+        # Reject invalid move direction
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.parse_packet(json.dumps({"type": "MOVE", "direction": "TELEPORT"}), protocol.ALLOWED_CLIENT_TYPES)
+
+        # Reject NaN / Infinity JSON constants cleanly as ProtocolError (Security M1)
+        for non_finite in ('{"type":"UPDATE_SETTINGS","settings":{"custom_density":NaN}}', '{"type":"PING","ts":Infinity}'):
+            with self.assertRaises(protocol.ProtocolError):
+                protocol.parse_packet(non_finite, protocol.ALLOWED_CLIENT_TYPES)
+
+    def test_player_slots_do_not_clash_with_escape_blue_or_green(self):
+        self.assertEqual(protocol.TILES_MAX_PLAYERS, 6)
+        self.assertEqual(protocol.MAX_PLAYERS, 9)
+        self.assertEqual(protocol.COUNTDOWN_SEC, 3.0)
+        self.assertEqual(protocol.max_players_for_gamemode(protocol.MODE_TILES), 6)
+        self.assertEqual(protocol.max_players_for_gamemode(protocol.MODE_ESCAPE), 9)
+        self.assertEqual(len(protocol.PLAYER_SLOTS), 9)
+        shapes = {s["shape"] for s in protocol.PLAYER_SLOTS}
+        colors = {s["color_name"] for s in protocol.PLAYER_SLOTS}
+        rgbs = {s["rgb"] for s in protocol.PLAYER_SLOTS}
+        self.assertEqual(len(shapes), 9)
+        self.assertEqual(len(colors), 9)
+        self.assertEqual(len(rgbs), 9)
+        for s in protocol.PLAYER_SLOTS:
+            self.assertNotEqual(s["rgb"], protocol.START_TILE_RGB)
+            self.assertNotEqual(s["rgb"], protocol.EXIT_TILE_RGB)
+        self.assertEqual(protocol.DIR_WALL_BITS["UP"], protocol.WALL_UP)
+        self.assertEqual(protocol.DIR_WALL_BITS["RIGHT"], protocol.WALL_RIGHT)
+        self.assertEqual(protocol.DIR_WALL_BITS["DOWN"], protocol.WALL_DOWN)
+        self.assertEqual(protocol.DIR_WALL_BITS["LEFT"], protocol.WALL_LEFT)
+        self.assertEqual(protocol.default_lobby_settings()["custom_density"], 35)
+
+
+if __name__ == "__main__":
+    unittest.main()
