@@ -1,0 +1,644 @@
+"""Authoritative Maze Battle game engine: BFS-guaranteed maze generation, Tiles Coloring, and Escape Master."""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+import random
+import time
+from typing import Any
+
+import protocol
+
+_CARDINAL_STEPS = ((0, -1), (0, 1), (-1, 0), (1, 0))
+_STEP_BITS = (
+    (0, -1, protocol.WALL_UP, protocol.WALL_DOWN),
+    (1, 0, protocol.WALL_RIGHT, protocol.WALL_LEFT),
+    (0, 1, protocol.WALL_DOWN, protocol.WALL_UP),
+    (-1, 0, protocol.WALL_LEFT, protocol.WALL_RIGHT),
+)
+
+
+@dataclass
+class PlayerState:
+    player_id: str
+    username: str
+    slot: int
+    x: int
+    y: int
+    score: int = 0
+    escaped: bool = False
+    escape_ms: int | None = None
+    move_tokens: float = 3.0
+    last_move_at: float | None = None
+
+
+def bfs_distances(walls: list[list[int]], start: tuple[int, int]) -> dict[tuple[int, int], int]:
+    """Return 4-directional shortest-path distances across open cell borders on an N x N edge-wall table."""
+    h = len(walls)
+    w = len(walls[0]) if h else 0
+    sx, sy = start
+    if not (0 <= sx < w and 0 <= sy < h):
+        return {}
+    dist: dict[tuple[int, int], int] = {start: 0}
+    queue = deque([start])
+    while queue:
+        x, y = queue.popleft()
+        next_d = dist[(x, y)] + 1
+        mask = walls[y][x]
+        for dx, dy, bit, _ in _STEP_BITS:
+            if mask & bit:
+                continue
+            nx, ny = x + dx, y + dy
+            if 0 <= nx < w and 0 <= ny < h and (nx, ny) not in dist:
+                dist[(nx, ny)] = next_d
+                queue.append((nx, ny))
+    return dist
+
+
+def fruit_points_for_players(num_players: int) -> int:
+    """Points per collected fruit scaled by player count (2->10, 3->7, 4->5)."""
+    return {2: 10, 3: 7, 4: 5}.get(num_players, max(5, 12 - 2 * num_players))
+
+
+def initial_fruit_count(width: int, height: int, num_players: int) -> int:
+    """Area-scaled initial fruit count clamped to [base, 50]."""
+    base = max(2, min(6, num_players))
+    return max(base, min(50, round(base * (width * height) / 400)))
+
+
+def _tiles_spawn_coords(w: int, h: int, count: int) -> list[tuple[int, int]]:
+    """Dice-face spawn coordinates across a w x h grid for 1..6 players."""
+    r, b = w - 1, h - 1
+    mx, my = w // 2, h // 2
+    patterns = {
+        1: [(mx, my)],
+        2: [(0, 0), (r, b)],
+        3: [(0, 0), (mx, my), (r, b)],
+        4: [(0, 0), (r, b), (r, 0), (0, b)],
+        5: [(0, 0), (r, b), (r, 0), (0, b), (mx, my)],
+        6: [(0, 0), (0, my), (0, b), (r, 0), (r, my), (r, b)],
+    }
+    return patterns[count]
+
+
+def resolve_target_wall_ratio(settings: dict[str, Any], rng: random.Random) -> float:
+    """Determine target interior edge-wall ratio from Sparse (30-35%), Dense (50-70% capped), or Custom."""
+    mode = settings.get("density_mode", protocol.DENSITY_SPARSE)
+    if mode == protocol.DENSITY_SPARSE:
+        return rng.uniform(0.30, 0.35)
+    if mode == protocol.DENSITY_DENSE:
+        return rng.uniform(0.50, 0.70)
+    if mode == protocol.DENSITY_CUSTOM:
+        custom_pct = float(settings.get("custom_density", 35))
+        return min(0.85, max(0.05, custom_pct / 100.0))
+    raise ValueError(f"Unsupported density_mode: {mode!r}")
+
+
+def generate_maze(grid_size: int, target_wall_ratio: float, rng: random.Random) -> list[list[int]]:
+    """Generate an N x N edge-wall bitmask maze where 100% of N^2 tiles are reachable and 100% of walls connect to the outer frame."""
+    n = int(grid_size)
+    if not (10 <= n <= 100):
+        raise ValueError(f"grid_size must be 10..100, got {n}")
+
+    clamped_ratio = min(0.85, max(0.05, float(target_wall_ratio)))
+    e_total = 2 * n * (n - 1)
+    e_max = (n - 1) * (n - 1)  # Exact maximum interior wall edges before any tile gets boxed off
+    max_ratio = e_max / e_total
+
+    if clamped_ratio <= max_ratio * 0.92:
+        target_walls = round(e_total * clamped_ratio)
+    else:
+        # Smoothly map high densities (e.g. Dense 50-70% and Custom up to 85%) to 92%..100% of e_max (zero blocked-off tiles)
+        span = max(1e-6, 0.85 - max_ratio * 0.92)
+        t = min(1.0, max(0.0, (clamped_ratio - max_ratio * 0.92) / span))
+        target_walls = round(e_max * (0.92 + 0.08 * t))
+    target_walls = max(1, min(e_max, target_walls))
+
+    # Start with every interior cell border closed
+    walls = [[0] * n for _ in range(n)]
+    for y in range(n):
+        mask_row = walls[y]
+        for x in range(n):
+            m = 0
+            if y > 0:
+                m |= protocol.WALL_UP
+            if x + 1 < n:
+                m |= protocol.WALL_RIGHT
+            if y + 1 < n:
+                m |= protocol.WALL_DOWN
+            if x > 0:
+                m |= protocol.WALL_LEFT
+            mask_row[x] = m
+
+    def open_border(x1: int, y1: int, x2: int, y2: int) -> None:
+        if x2 == x1 + 1:
+            walls[y1][x1] &= ~protocol.WALL_RIGHT
+            walls[y2][x2] &= ~protocol.WALL_LEFT
+        elif x2 == x1 - 1:
+            walls[y1][x1] &= ~protocol.WALL_LEFT
+            walls[y2][x2] &= ~protocol.WALL_RIGHT
+        elif y2 == y1 + 1:
+            walls[y1][x1] &= ~protocol.WALL_DOWN
+            walls[y2][x2] &= ~protocol.WALL_UP
+        elif y2 == y1 - 1:
+            walls[y1][x1] &= ~protocol.WALL_UP
+            walls[y2][x2] &= ~protocol.WALL_DOWN
+
+    # Phase A: Carve a winding spanning-tree floor labyrinth across all N^2 tiles (leaves exact e_max interior walls).
+    visited = [[False] * n for _ in range(n)]
+    sx0, sy0 = rng.randrange(n), rng.randrange(n)
+    visited[sy0][sx0] = True
+    active = [(sx0, sy0)]
+    while active:
+        idx = len(active) - 1 if rng.random() < 0.80 else rng.randrange(len(active))
+        cx, cy = active[idx]
+        cands = [
+            (cx + dx, cy + dy)
+            for dx, dy in _CARDINAL_STEPS
+            if 0 <= cx + dx < n and 0 <= cy + dy < n and not visited[cy + dy][cx + dx]
+        ]
+        if cands:
+            nx, ny = cands[0] if len(cands) == 1 else rng.choice(cands)
+            visited[ny][nx] = True
+            open_border(cx, cy, nx, ny)
+            active.append((nx, ny))
+        else:
+            active[idx] = active[-1]
+            active.pop()
+
+    wall_edges = e_max
+    if wall_edges <= target_walls:
+        return walls
+
+    # Phase B: Planar dual-tree leaf peeling from interior grid vertices (1..n-1, 1..n-1).
+    # Because the floor graph is a spanning tree, the dual wall graph is an exact tree rooted at the outer frame (0/n).
+    # Peeling leaf tips opens extra loop routes while keeping 100% of remaining walls physically attached to the outer border!
+    def has_vertex_wall(vx1: int, vy1: int, vx2: int, vy2: int) -> bool:
+        if vy1 == vy2:
+            lo_x = vx1 if vx1 < vx2 else vx2
+            return 0 <= lo_x < n and 0 < vy1 < n and bool(walls[vy1][lo_x] & protocol.WALL_UP)
+        lo_y = vy1 if vy1 < vy2 else vy2
+        return 0 < vx1 < n and 0 <= lo_y < n and bool(walls[lo_y][vx1] & protocol.WALL_LEFT)
+
+    def erase_vertex_wall(vx1: int, vy1: int, vx2: int, vy2: int) -> None:
+        if vy1 == vy2:
+            lo_x = vx1 if vx1 < vx2 else vx2
+            open_border(lo_x, vy1 - 1, lo_x, vy1)
+        else:
+            lo_y = vy1 if vy1 < vy2 else vy2
+            open_border(vx1 - 1, lo_y, vx1, lo_y)
+
+    seen_v = [[False] * (n + 1) for _ in range(n + 1)]
+    parent_v: list[list[tuple[int, int] | None]] = [[None] * (n + 1) for _ in range(n + 1)]
+    child_cnt = [[0] * (n + 1) for _ in range(n + 1)]
+    dq: deque[tuple[int, int]] = deque()
+
+    for i in range(n + 1):
+        for bx, by in ((i, 0), (i, n), (0, i), (n, i)):
+            if not seen_v[by][bx]:
+                seen_v[by][bx] = True
+                dq.append((bx, by))
+
+    while dq:
+        vx, vy = dq.popleft()
+        for dx, dy in _CARDINAL_STEPS:
+            ux, uy = vx + dx, vy + dy
+            if 0 < ux < n and 0 < uy < n and not seen_v[uy][ux] and has_vertex_wall(vx, vy, ux, uy):
+                seen_v[uy][ux] = True
+                parent_v[uy][ux] = (vx, vy)
+                child_cnt[vy][vx] += 1
+                dq.append((ux, uy))
+
+    # Protect 5 arterial wall spines reaching from outer borders into the 4 quadrants & center so Sparse keeps interior walls
+    protected = [[False] * (n + 1) for _ in range(n + 1)]
+    anchors = (
+        (max(1, n // 3), max(1, n // 3)),
+        (min(n - 1, (2 * n) // 3), max(1, n // 3)),
+        (max(1, n // 3), min(n - 1, (2 * n) // 3)),
+        (min(n - 1, (2 * n) // 3), min(n - 1, (2 * n) // 3)),
+        (n // 2, n // 2),
+    )
+    for ax, ay in anchors:
+        cur: tuple[int, int] | None = (ax, ay)
+        while cur is not None:
+            cx, cy = cur
+            if not (0 < cx < n and 0 < cy < n) or protected[cy][cx]:
+                break
+            protected[cy][cx] = True
+            cur = parent_v[cy][cx]
+
+    free_leaves: list[tuple[int, int]] = []
+    spine_leaves: list[tuple[int, int]] = []
+    for vy in range(1, n):
+        for vx in range(1, n):
+            if parent_v[vy][vx] is not None and child_cnt[vy][vx] == 0:
+                if protected[vy][vx]:
+                    spine_leaves.append((vx, vy))
+                else:
+                    free_leaves.append((vx, vy))
+
+    while wall_edges > target_walls and (free_leaves or spine_leaves):
+        pool = free_leaves if free_leaves else spine_leaves
+        idx = rng.randrange(len(pool))
+        lx, ly = pool[idx]
+        pool[idx] = pool[-1]
+        pool.pop()
+        par = parent_v[ly][lx]
+        if par is None:
+            continue
+        parent_v[ly][lx] = None
+        px, py = par
+        erase_vertex_wall(lx, ly, px, py)
+        wall_edges -= 1
+        if 0 < px < n and 0 < py < n:
+            child_cnt[py][px] -= 1
+            if child_cnt[py][px] == 0 and parent_v[py][px] is not None:
+                if protected[py][px]:
+                    spine_leaves.append((px, py))
+                else:
+                    free_leaves.append((px, py))
+
+    return walls
+
+
+class MazeMatch:
+    """Authoritative state machine for one Maze Battle match (MODE_TILES or MODE_ESCAPE)."""
+
+    def __init__(
+        self,
+        settings: dict[str, Any],
+        players: list[dict[str, Any]],
+        seed: int | None = None,
+        countdown_sec: float | None = None,
+    ) -> None:
+        self.rng = random.Random(seed)
+        self.settings = dict(settings)
+        self.gamemode: str = self.settings.get("gamemode", protocol.MODE_TILES)
+        if self.gamemode not in protocol.VALID_GAMEMODES:
+            raise ValueError(f"Unsupported gamemode: {self.gamemode!r}")
+
+        max_players = protocol.max_players_for_gamemode(self.gamemode)
+        if not (1 <= len(players) <= max_players):
+            raise ValueError(f"MazeMatch requires 1..{max_players} players for {self.gamemode}.")
+
+        self.width = self.height = int(self.settings["grid_size"])
+        self.duration_sec = int(self.settings.get("duration_sec", 120))
+        target_ratio = resolve_target_wall_ratio(self.settings, self.rng)
+        self.walls = generate_maze(self.width, target_ratio, self.rng)
+
+        reachable = bfs_distances(self.walls, (0, 0))
+        self.floor_tiles: list[tuple[int, int]] = sorted(reachable.keys())
+        self.total_floor_tiles = len(self.floor_tiles)
+
+        self.start_time = time.monotonic()
+        self.countdown_total = max(
+            0.0,
+            float(countdown_sec if countdown_sec is not None else self.settings.get("countdown_sec", 0.0)),
+        )
+        self.play_start_time = self.start_time + self.countdown_total
+        self._last_now = self.start_time
+        self.finished = False
+        self.finish_reason: str | None = None
+
+        self.painted: dict[tuple[int, int], int] = {}
+        self.fruits: dict[tuple[int, int], int] = {}
+        self._next_fruit_id = 1
+        self.fruit_points = fruit_points_for_players(len(players))
+
+        self.start_tile: tuple[int, int] | None = None
+        self.exit_tile: tuple[int, int] | None = None
+        self.waves_spawned = 0
+        self.max_waves = 0
+        self.respawn_interval_sec = float(
+            self.settings.get("respawn_interval_sec", max(10, self.duration_sec // 6))
+        )
+        self.fruits_per_wave = int(self.settings.get("fruits_per_wave", 1))
+
+        w, h = self.width, self.height
+        corners = [(0, 0), (w - 1, h - 1), (w - 1, 0), (0, h - 1)]
+
+        if self.gamemode == protocol.MODE_TILES:
+            if bool(self.settings.get("respawn_fruits", False)):
+                raw_waves = self.settings.get("max_waves", 5)
+                self.max_waves = int(raw_waves) if isinstance(raw_waves, int) and raw_waves > 0 else 5
+
+            spawns = _tiles_spawn_coords(w, h, len(players))
+            self.players: list[PlayerState] = []
+            for idx, p_info in enumerate(players):
+                sx, sy = spawns[idx]
+                slot = int(p_info["slot"])
+                self.painted[(sx, sy)] = slot
+                self.players.append(
+                    PlayerState(
+                        player_id=str(p_info["player_id"]),
+                        username=str(p_info["username"]),
+                        slot=slot,
+                        x=sx,
+                        y=sy,
+                        score=1,
+                    )
+                )
+
+            spawn_set = set(spawns)
+            candidates = [
+                pos for pos in self.floor_tiles if pos not in spawn_set and pos not in self.painted
+            ]
+            count = min(initial_fruit_count(w, h, len(self.players)), len(candidates))
+            for pos in self.rng.sample(candidates, count):
+                self.fruits[pos] = self._next_fruit_id
+                self._next_fruit_id += 1
+        else:
+            self.start_tile = self.rng.choice(corners)
+            self.exit_tile = self._pick_escape_exit(self.start_tile)
+            sx, sy = self.start_tile
+            self.players = [
+                PlayerState(
+                    player_id=str(p_info["player_id"]),
+                    username=str(p_info["username"]),
+                    slot=int(p_info["slot"]),
+                    x=sx,
+                    y=sy,
+                    score=0,
+                )
+                for p_info in players
+            ]
+
+        self._players_by_id = {p.player_id: p for p in self.players}
+        self._escaped_disconnected: list[PlayerState] = []
+
+    def _pick_escape_exit(self, start: tuple[int, int]) -> tuple[int, int]:
+        dists = bfs_distances(self.walls, start)
+        sx, sy = start
+        half_x = self.width // 2
+        half_y = self.height // 2
+        in_opp_x = (lambda x: x >= half_x) if sx == 0 else (lambda x: x < half_x)
+        in_opp_y = (lambda y: y >= half_y) if sy == 0 else (lambda y: y < half_y)
+
+        opp_quadrant = [
+            pos for pos in dists if pos != start and in_opp_x(pos[0]) and in_opp_y(pos[1])
+        ]
+        pool = opp_quadrant or [pos for pos in dists if pos != start]
+        max_d = max(dists[pos] for pos in pool)
+        best = [pos for pos in pool if dists[pos] == max_d]
+        return self.rng.choice(best)
+
+    def _sync_clock(self, now: float | None) -> float:
+        current = time.monotonic() if now is None else float(now)
+        if current > self._last_now:
+            self._last_now = current
+        return self._last_now
+
+    def _countdown_remaining(self) -> float:
+        return max(0.0, self.play_start_time - self._last_now)
+
+    def _elapsed_ms(self) -> int:
+        if self._countdown_remaining() > 0.0:
+            return 0
+        return max(0, int((self._last_now - self.play_start_time) * 1000 + 1e-6))
+
+    def _remaining_sec(self) -> float:
+        if self.finish_reason == "TIME_UP":
+            return 0.0
+        if self._countdown_remaining() > 0.0:
+            return float(self.duration_sec)
+        return max(0.0, self.duration_sec - max(0.0, self._last_now - self.play_start_time))
+
+    def _unpainted_count(self) -> int:
+        if self.gamemode != protocol.MODE_TILES:
+            return 0
+        return max(0, self.total_floor_tiles - len(self.painted))
+
+    def _check_end_conditions(self) -> None:
+        if self.finished:
+            return
+        if self._remaining_sec() <= 0.0:
+            self.finished = True
+            self.finish_reason = "TIME_UP"
+            return
+        if self.gamemode == protocol.MODE_TILES:
+            if (
+                self._unpainted_count() == 0
+                and len(self.fruits) == 0
+                and self.waves_spawned >= self.max_waves
+            ):
+                self.finished = True
+                self.finish_reason = "BOARD_CLEARED"
+        elif self.gamemode == protocol.MODE_ESCAPE:
+            if self.players and all(p.escaped for p in self.players):
+                self.finished = True
+                self.finish_reason = "ALL_ESCAPED"
+
+    def remove_player(self, player_id: str) -> bool:
+        """Remove a disconnected player and immediately re-evaluate match completion."""
+        removed = self._players_by_id.pop(player_id, None)
+        if removed is None:
+            return False
+        if self.gamemode == protocol.MODE_ESCAPE and removed.escaped:
+            self._escaped_disconnected.append(removed)
+        self.players = [p for p in self.players if p.player_id != player_id]
+        if self.players:
+            self._check_end_conditions()
+        return True
+
+    def _spawn_fruit_wave(self) -> list[dict[str, Any]]:
+        occupied = {(p.x, p.y) for p in self.players} | set(self.fruits.keys())
+        unpainted_pool = [
+            pos for pos in self.floor_tiles if pos not in occupied and pos not in self.painted
+        ]
+        painted_pool = [
+            pos for pos in self.floor_tiles if pos not in occupied and pos in self.painted
+        ]
+        self.rng.shuffle(unpainted_pool)
+        self.rng.shuffle(painted_pool)
+
+        events: list[dict[str, Any]] = []
+        for _ in range(self.fruits_per_wave):
+            if unpainted_pool:
+                pos = unpainted_pool.pop()
+            elif painted_pool:
+                pos = painted_pool.pop()
+            else:
+                break
+            fid = self._next_fruit_id
+            self._next_fruit_id += 1
+            self.fruits[pos] = fid
+            events.append({"kind": "FRUIT_SPAWNED", "x": pos[0], "y": pos[1], "fruit_id": fid})
+
+        self.waves_spawned += 1
+        return events
+
+    def apply_move(
+        self,
+        player_id: str,
+        direction: str,
+        now: float | None = None,
+        enforce_cooldown: bool = False,
+    ) -> list[dict[str, Any]]:
+        if self.finished:
+            return []
+        self._sync_clock(now)
+        if self._countdown_remaining() > 0.0:
+            return []
+        if self._remaining_sec() <= 0.0:
+            self.finished = True
+            self.finish_reason = "TIME_UP"
+            return []
+
+        player = self._players_by_id.get(player_id)
+        delta = protocol.DIRECTIONS.get(direction)
+        if player is None or delta is None or player.escaped:
+            return []
+
+        if enforce_cooldown:
+            if player.last_move_at is not None:
+                dt = max(0.0, self._last_now - player.last_move_at)
+                player.move_tokens = min(3.0, player.move_tokens + dt * 15.0)
+            player.last_move_at = self._last_now
+            if player.move_tokens < 1.0:
+                return []
+            player.move_tokens -= 1.0
+
+        nx = player.x + delta[0]
+        ny = player.y + delta[1]
+        wall_bit = protocol.DIR_WALL_BITS.get(direction, 0)
+        if not (0 <= nx < self.width and 0 <= ny < self.height) or (self.walls[player.y][player.x] & wall_bit) != 0:
+            return []
+
+        player.x = nx
+        player.y = ny
+        events: list[dict[str, Any]] = []
+
+        if self.gamemode == protocol.MODE_TILES:
+            if (nx, ny) not in self.painted:
+                self.painted[(nx, ny)] = player.slot
+                player.score += 1
+                events.append({"kind": "TILE_PAINTED", "x": nx, "y": ny, "slot": player.slot})
+
+            fid = self.fruits.pop((nx, ny), None)
+            if fid is not None:
+                player.score += self.fruit_points
+                events.append(
+                    {
+                        "kind": "FRUIT_COLLECTED",
+                        "x": nx,
+                        "y": ny,
+                        "slot": player.slot,
+                        "points": self.fruit_points,
+                        "fruit_id": fid,
+                    }
+                )
+        elif self.gamemode == protocol.MODE_ESCAPE:
+            if self.exit_tile is not None and (nx, ny) == self.exit_tile:
+                elapsed_ms = max(1, self._elapsed_ms())
+                player.escaped = True
+                player.escape_ms = elapsed_ms
+                events.append(
+                    {
+                        "kind": "PLAYER_ESCAPED",
+                        "player_id": player.player_id,
+                        "slot": player.slot,
+                        "escape_ms": elapsed_ms,
+                    }
+                )
+
+        self._check_end_conditions()
+        return events
+
+    def tick(self, now: float | None = None) -> list[dict[str, Any]]:
+        if self.finished:
+            return []
+        self._sync_clock(now)
+        if self._remaining_sec() <= 0.0:
+            self.finished = True
+            self.finish_reason = "TIME_UP"
+            return []
+
+        events: list[dict[str, Any]] = []
+        if self.gamemode == protocol.MODE_TILES and self.max_waves > 0:
+            elapsed = max(0.0, self._last_now - self.play_start_time)
+            while (
+                not self.finished
+                and self.waves_spawned < self.max_waves
+                and elapsed + 1e-9 >= (self.waves_spawned + 1) * self.respawn_interval_sec
+            ):
+                events.extend(self._spawn_fruit_wave())
+
+        self._check_end_conditions()
+        return events
+
+    def get_initial_payload(self) -> dict[str, Any]:
+        return {
+            "type": "GAME_START",
+            "gamemode": self.gamemode,
+            "grid_size": self.width,
+            "walls": self.walls,
+            "start_tile": list(self.start_tile) if self.start_tile is not None else None,
+            "exit_tile": list(self.exit_tile) if self.exit_tile is not None else None,
+            "duration_sec": self.duration_sec,
+            "countdown_sec": round(self._countdown_remaining(), 2),
+            "initial_painted": [[x, y, slot] for (x, y), slot in self.painted.items()],
+            "state": self.get_state_payload(),
+        }
+
+    def get_state_payload(self, events: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        elapsed_ms = self._elapsed_ms()
+        return {
+            "type": "STATE_UPDATE",
+            "remaining_sec": round(self._remaining_sec(), 2),
+            "countdown_sec": round(self._countdown_remaining(), 2),
+            "elapsed_ms": elapsed_ms,
+            "players": [
+                {
+                    "player_id": p.player_id,
+                    "username": p.username,
+                    "slot": p.slot,
+                    "x": p.x,
+                    "y": p.y,
+                    "score": p.score,
+                    "escaped": p.escaped,
+                    "escape_ms": p.escape_ms,
+                }
+                for p in self.players
+            ],
+            "fruits": [
+                {"id": fid, "x": fx, "y": fy}
+                for (fx, fy), fid in sorted(self.fruits.items(), key=lambda kv: kv[1])
+            ],
+            "waves_left": max(0, self.max_waves - self.waves_spawned),
+            "unpainted_left": self._unpainted_count(),
+            "finished": self.finished,
+            "finish_reason": self.finish_reason,
+            "events": list(events or []),
+        }
+
+    def get_game_over_payload(self) -> dict[str, Any]:
+        all_entries = list(self.players) + self._escaped_disconnected
+        if self.gamemode == protocol.MODE_TILES:
+            ordered = sorted(all_entries, key=lambda p: (-p.score, p.username, p.slot))
+        else:
+            ordered = sorted(
+                all_entries,
+                key=lambda p: (
+                    0 if p.escaped else 1,
+                    p.escape_ms if p.escaped and p.escape_ms is not None else float("inf"),
+                    p.username,
+                    p.slot,
+                ),
+            )
+        return {
+            "type": "GAME_OVER",
+            "gamemode": self.gamemode,
+            "reason": self.finish_reason,
+            "leaderboard": [
+                {
+                    "rank": idx,
+                    "player_id": p.player_id,
+                    "username": p.username,
+                    "slot": p.slot,
+                    "score": p.score,
+                    "escaped": p.escaped,
+                    "escape_ms": p.escape_ms,
+                }
+                for idx, p in enumerate(ordered, start=1)
+            ],
+        }

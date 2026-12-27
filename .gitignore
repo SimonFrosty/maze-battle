@@ -1,0 +1,14 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+tools/
+.pytest_cache/
+*.log
+*.tmp
+cookies.txt
+*.env
+*.lnk
+tasks/
+SPEC.md

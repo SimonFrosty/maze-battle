@@ -1,0 +1,311 @@
+"""Shared wire contract, Room Code codec, and strict boundary validators for Maze Battle."""
+from __future__ import annotations
+
+import hmac
+import json
+import math
+from pathlib import Path
+import re
+import secrets
+from typing import Any
+
+PROTOCOL_VERSION = 1
+MAX_PACKET_BYTES = 4096
+MIN_PLAYERS = 2
+TILES_MAX_PLAYERS = 6
+MAX_PLAYERS = 9
+COUNTDOWN_SEC = 3.0
+
+
+def _read_app_version() -> str:
+    try:
+        raw = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip()
+        if raw:
+            return raw if raw.lower().startswith("v") else f"v{raw}"
+    except Exception:
+        pass
+    return "v1.1.0"
+
+
+APP_VERSION = _read_app_version()
+
+MODE_TILES = "TILES_COLORING"
+MODE_ESCAPE = "ESCAPE_MASTER"
+VALID_GAMEMODES = {MODE_TILES, MODE_ESCAPE}
+GAMEMODE_MAX_PLAYERS = {
+    MODE_TILES: TILES_MAX_PLAYERS,
+    MODE_ESCAPE: MAX_PLAYERS,
+}
+
+
+def max_players_for_gamemode(gamemode: str) -> int:
+    """Return per-gamemode player cap (6 for Tiles Coloring, 9 for Escape Master / others)."""
+    return GAMEMODE_MAX_PLAYERS.get(gamemode, MAX_PLAYERS)
+
+
+DENSITY_SPARSE = "SPARSE"
+DENSITY_DENSE = "DENSE"
+DENSITY_CUSTOM = "CUSTOM"
+VALID_DENSITY_MODES = {DENSITY_SPARSE, DENSITY_DENSE, DENSITY_CUSTOM}
+
+# 9 distinct player shapes & colors (Blue & Bright Green remain reserved for Escape Master start/exit tiles)
+PLAYER_SLOTS = (
+    {"slot": 0, "shape": "CIRCLE", "color_name": "CYAN", "rgb": (56, 189, 248)},
+    {"slot": 1, "shape": "TRIANGLE", "color_name": "YELLOW", "rgb": (250, 204, 21)},
+    {"slot": 2, "shape": "SQUARE", "color_name": "MAGENTA", "rgb": (232, 121, 249)},
+    {"slot": 3, "shape": "DIAMOND", "color_name": "ORANGE", "rgb": (251, 146, 60)},
+    {"slot": 4, "shape": "PENTAGON", "color_name": "LIME", "rgb": (163, 230, 53)},
+    {"slot": 5, "shape": "HEXAGON", "color_name": "VIOLET", "rgb": (167, 139, 250)},
+    {"slot": 6, "shape": "STAR", "color_name": "CORAL", "rgb": (251, 113, 133)},
+    {"slot": 7, "shape": "CROSS", "color_name": "TEAL", "rgb": (45, 212, 191)},
+    {"slot": 8, "shape": "OCTAGON", "color_name": "SILVER", "rgb": (226, 232, 240)},
+)
+
+START_TILE_RGB = (37, 99, 235)   # Reserved BLUE start tile (Escape Master)
+EXIT_TILE_RGB = (34, 197, 94)    # Reserved GREEN exit tile (Escape Master)
+FRUIT_RGB = (244, 63, 94)        # Fruit accent color
+
+DIRECTIONS = {
+    "UP": (0, -1),
+    "DOWN": (0, 1),
+    "LEFT": (-1, 0),
+    "RIGHT": (1, 0),
+}
+
+# Per-cell 4-bit edge-wall bitmask flags (walls live on tile borders, every N x N cell is walkable)
+WALL_UP = 1
+WALL_RIGHT = 2
+WALL_DOWN = 4
+WALL_LEFT = 8
+
+DIR_WALL_BITS = {
+    "UP": WALL_UP,
+    "RIGHT": WALL_RIGHT,
+    "DOWN": WALL_DOWN,
+    "LEFT": WALL_LEFT,
+}
+
+ALLOWED_CLIENT_TYPES = {"JOIN", "MOVE", "UPDATE_SETTINGS", "START_GAME", "RETURN_LOBBY", "PING"}
+ALLOWED_SERVER_TYPES = {"WELCOME", "LOBBY_STATE", "GAME_START", "STATE_UPDATE", "GAME_OVER", "ERROR", "PONG"}
+
+_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_TOKEN_RE = re.compile(r"^[A-Z0-9]{6,32}$")
+_HOST_RE = re.compile(r"^[A-Za-z0-9.\-]+$")
+_TRYCF_URL_RE = re.compile(r"(?:https?|wss?)://([a-z0-9\-]+)\.trycloudflare\.com", re.IGNORECASE)
+
+
+class ProtocolError(ValueError):
+    """Consistent structured error raised at protocol and input boundaries."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def make_error_packet(code: str, message: str) -> dict[str, Any]:
+    return {"type": "ERROR", "error": {"code": code, "message": message}}
+
+
+def generate_room_token() -> str:
+    return secrets.token_hex(8).upper()
+
+
+def verify_room_token(expected: str, provided: str) -> bool:
+    if not isinstance(expected, str) or not isinstance(provided, str):
+        return False
+    return hmac.compare_digest(expected.strip().upper().encode("utf-8"), provided.strip().upper().encode("utf-8"))
+
+
+def encode_tunnel_room_code(tunnel_url_or_slug: str, token: str) -> str:
+    raw = (tunnel_url_or_slug or "").strip()
+    m = _TRYCF_URL_RE.search(raw)
+    slug = m.group(1).lower() if m else raw.lower()
+    clean_token = (token or "").strip().upper()
+    if not _SLUG_RE.match(slug) or not _TOKEN_RE.match(clean_token):
+        raise ProtocolError("INVALID_ROOM_CODE", "Invalid tunnel slug or room token.")
+    return f"MB1-{slug}-{clean_token}"
+
+
+def encode_local_room_code(host: str, port: int, token: str) -> str:
+    clean_host = (host or "").strip()
+    clean_token = (token or "").strip().upper()
+    if not _HOST_RE.match(clean_host) or not isinstance(port, int) or not (1 <= port <= 65535) or not _TOKEN_RE.match(clean_token):
+        raise ProtocolError("INVALID_ROOM_CODE", "Invalid local host, port, or room token.")
+    return f"MBL-{clean_host}:{port}-{clean_token}"
+
+
+def decode_room_code(code: str) -> dict[str, Any]:
+    raw = (code or "").strip()
+    if raw.upper().startswith("MB1-"):
+        body = raw[4:]
+        if "-" not in body:
+            raise ProtocolError("INVALID_ROOM_CODE", "Malformed tunnel Room Code.")
+        slug_part, token_part = body.rsplit("-", 1)
+        slug = slug_part.lower()
+        token = token_part.upper()
+        if not slug or not _SLUG_RE.match(slug) or not _TOKEN_RE.match(token):
+            raise ProtocolError("INVALID_ROOM_CODE", "Invalid tunnel Room Code format.")
+        return {
+            "kind": "tunnel",
+            "slug": slug,
+            "ws_url": f"wss://{slug}.trycloudflare.com",
+            "token": token,
+        }
+
+    if raw.upper().startswith("MBL-"):
+        body = raw[4:]
+        if "-" not in body or ":" not in body:
+            raise ProtocolError("INVALID_ROOM_CODE", "Malformed local Room Code.")
+        addr_part, token_part = body.rsplit("-", 1)
+        if ":" not in addr_part:
+            raise ProtocolError("INVALID_ROOM_CODE", "Missing port in local Room Code.")
+        host_part, port_str = addr_part.rsplit(":", 1)
+        token = token_part.upper()
+        try:
+            port = int(port_str)
+        except ValueError as exc:
+            raise ProtocolError("INVALID_ROOM_CODE", "Port must be an integer.") from exc
+        if not host_part or not _HOST_RE.match(host_part) or not (1 <= port <= 65535) or not _TOKEN_RE.match(token):
+            raise ProtocolError("INVALID_ROOM_CODE", "Invalid local Room Code host, port, or token.")
+        return {
+            "kind": "local",
+            "host": host_part,
+            "port": port,
+            "ws_url": f"ws://{host_part}:{port}",
+            "token": token,
+        }
+
+    raise ProtocolError("INVALID_ROOM_CODE", "Room Code must start with MB1- or MBL-.")
+
+
+def sanitize_username(name: str) -> str:
+    if not isinstance(name, str):
+        raise ProtocolError("VALIDATION_ERROR", "Username must be text.")
+    cleaned = "".join(ch for ch in name.strip() if ch.isprintable() and ch not in "\r\n\t")[:16].strip()
+    if not cleaned:
+        raise ProtocolError("VALIDATION_ERROR", "Username cannot be empty.")
+    return cleaned
+
+
+def default_lobby_settings() -> dict[str, Any]:
+    return {
+        "gamemode": MODE_TILES,
+        "grid_size": 25,
+        "density_mode": DENSITY_SPARSE,
+        "custom_density": 35,
+        "duration_sec": 120,
+        "respawn_fruits": False,
+        "respawn_interval_sec": 20,
+        "fruits_per_wave": 1,
+        "max_waves": 0,
+    }
+
+
+def validate_lobby_settings(raw: dict[str, Any], dev_mode: bool = False) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ProtocolError("VALIDATION_ERROR", "Settings must be a JSON object.")
+
+    base = default_lobby_settings()
+    gamemode = raw.get("gamemode", base["gamemode"])
+    if gamemode not in VALID_GAMEMODES:
+        raise ProtocolError("VALIDATION_ERROR", f"Unsupported gamemode: {gamemode}")
+
+    grid_size = raw.get("grid_size", base["grid_size"])
+    if not isinstance(grid_size, int) or isinstance(grid_size, bool):
+        raise ProtocolError("VALIDATION_ERROR", "grid_size must be an integer.")
+    min_grid, max_grid = (10, 100) if dev_mode else (20, 50)
+    if not (min_grid <= grid_size <= max_grid):
+        raise ProtocolError("VALIDATION_ERROR", f"grid_size must be between {min_grid} and {max_grid}.")
+
+    density_mode = raw.get("density_mode", base["density_mode"])
+    if density_mode not in VALID_DENSITY_MODES:
+        raise ProtocolError("VALIDATION_ERROR", f"Invalid density_mode: {density_mode}")
+    if density_mode == DENSITY_CUSTOM and not dev_mode:
+        raise ProtocolError("VALIDATION_ERROR", "Custom wall density requires DEVELOPER mode.")
+
+    custom_density = raw.get("custom_density", base["custom_density"])
+    if not isinstance(custom_density, (int, float)) or isinstance(custom_density, bool) or not math.isfinite(custom_density):
+        raise ProtocolError("VALIDATION_ERROR", "custom_density must be a finite number.")
+    custom_density_int = int(round(custom_density))
+    if density_mode == DENSITY_CUSTOM and not (5 <= custom_density_int <= 85):
+        raise ProtocolError("VALIDATION_ERROR", "Custom wall density must be between 5% and 85%.")
+
+    duration_sec = raw.get("duration_sec", base["duration_sec"])
+    if not isinstance(duration_sec, int) or isinstance(duration_sec, bool) or not (60 <= duration_sec <= 300):
+        raise ProtocolError("VALIDATION_ERROR", "duration_sec must be between 60 and 300 seconds (1-5 minutes).")
+
+    respawn_fruits = bool(raw.get("respawn_fruits", False))
+    if dev_mode and "respawn_interval_sec" in raw:
+        interval = raw["respawn_interval_sec"]
+        if not isinstance(interval, int) or isinstance(interval, bool) or not (10 <= interval <= 300):
+            raise ProtocolError("VALIDATION_ERROR", "Developer respawn_interval_sec must be 10..300 seconds.")
+    else:
+        interval = max(10, duration_sec // 6)
+
+    if dev_mode and "fruits_per_wave" in raw:
+        per_wave = raw["fruits_per_wave"]
+        if not isinstance(per_wave, int) or isinstance(per_wave, bool) or not (1 <= per_wave <= 10):
+            raise ProtocolError("VALIDATION_ERROR", "Developer fruits_per_wave must be 1..10.")
+    else:
+        per_wave = 1
+
+    return {
+        "gamemode": gamemode,
+        "grid_size": grid_size,
+        "density_mode": density_mode,
+        "custom_density": max(5, min(85, custom_density_int)),
+        "duration_sec": duration_sec,
+        "respawn_fruits": respawn_fruits,
+        "respawn_interval_sec": interval,
+        "fruits_per_wave": per_wave,
+        "max_waves": 5 if respawn_fruits else 0,
+    }
+
+
+def encode_packet(packet: dict[str, Any]) -> str:
+    return json.dumps(packet, separators=(",", ":"))
+
+
+def _reject_json_constant(constant: str) -> Any:
+    raise ProtocolError("VALIDATION_ERROR", f"Non-finite JSON constant {constant!r} is disallowed.")
+
+
+def parse_packet(raw: str | bytes, allowed_types: set[str]) -> dict[str, Any]:
+    if isinstance(raw, str):
+        raw_bytes = raw.encode("utf-8", errors="strict")
+    elif isinstance(raw, (bytes, bytearray)):
+        raw_bytes = bytes(raw)
+    else:
+        raise ProtocolError("VALIDATION_ERROR", "Packet must be str or bytes.")
+
+    if len(raw_bytes) > MAX_PACKET_BYTES:
+        raise ProtocolError("PAYLOAD_TOO_LARGE", f"Packet exceeds {MAX_PACKET_BYTES} byte limit.")
+
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"), parse_constant=_reject_json_constant)
+    except ProtocolError:
+        raise
+    except Exception as exc:
+        raise ProtocolError("VALIDATION_ERROR", "Invalid JSON payload.") from exc
+
+    if not isinstance(data, dict):
+        raise ProtocolError("VALIDATION_ERROR", "Packet root must be a JSON object.")
+
+    pkt_type = data.get("type")
+    if not isinstance(pkt_type, str) or pkt_type not in allowed_types:
+        raise ProtocolError("VALIDATION_ERROR", f"Disallowed packet type: {pkt_type!r}")
+
+    if pkt_type == "JOIN":
+        sanitize_username(data.get("username", ""))
+        token = data.get("token", "")
+        if not isinstance(token, str) or not _TOKEN_RE.match(token.strip().upper()):
+            raise ProtocolError("AUTH_FAILED", "Missing or malformed room token.")
+    elif pkt_type == "MOVE":
+        if data.get("direction") not in DIRECTIONS:
+            raise ProtocolError("VALIDATION_ERROR", "Invalid move direction.")
+    elif pkt_type == "UPDATE_SETTINGS":
+        if not isinstance(data.get("settings"), dict):
+            raise ProtocolError("VALIDATION_ERROR", "UPDATE_SETTINGS requires a settings object.")
+
+    return data
