@@ -38,6 +38,19 @@ TEXT_WARN = (250, 204, 21)
 TEXT_ERROR = (248, 113, 113)
 WALL_WHITE = (238, 242, 246)
 
+RANK_GOLD = (250, 204, 21)
+RANK_SILVER = (192, 202, 216)
+RANK_BRONZE = (234, 136, 58)
+DIM_TILE_WEIGHT = 0.42
+
+_GAMEMODE_CIDS = {
+    protocol.MODE_TILES: "set_gm_tiles",
+    protocol.MODE_ESCAPE: "set_gm_escape",
+    protocol.MODE_BULLET: "set_gm_bullet",
+    protocol.MODE_HIDE: "set_gm_hide",
+    protocol.MODE_GROUND: "set_gm_ground",
+}
+
 SPAWN_ANIM_SEC = 0.28
 COLLECT_ANIM_SEC = 0.25
 ESC_CONFIRM_WINDOW_SEC = 1.5
@@ -141,7 +154,7 @@ def slot_info(slot: int) -> dict[str, Any]:
     return protocol.PLAYER_SLOTS[idx]
 
 
-def dim_tile_rgb(rgb: tuple[int, int, int], weight: float = 0.56) -> tuple[int, int, int]:
+def dim_tile_rgb(rgb: tuple[int, int, int], weight: float = DIM_TILE_WEIGHT) -> tuple[int, int, int]:
     return (
         int(FLOOR_BG[0] * (1.0 - weight) + rgb[0] * weight),
         int(FLOOR_BG[1] * (1.0 - weight) + rgb[1] * weight),
@@ -157,8 +170,57 @@ def bright_tile_rgb(rgb: tuple[int, int, int], lift: float = 0.18) -> tuple[int,
     )
 
 
-DIM_SLOT_COLORS = {s["slot"]: dim_tile_rgb(s["rgb"], weight=0.56) for s in protocol.PLAYER_SLOTS}
+DIM_SLOT_COLORS = {s["slot"]: dim_tile_rgb(s["rgb"], weight=DIM_TILE_WEIGHT) for s in protocol.PLAYER_SLOTS}
 BRIGHT_SLOT_COLORS = {s["slot"]: bright_tile_rgb(s["rgb"], lift=0.18) for s in protocol.PLAYER_SLOTS}
+
+
+def format_ordinal(rank: int) -> str:
+    n = max(1, int(rank))
+    if 11 <= (n % 100) <= 13:
+        return f"{n}th"
+    suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def medal_color_for_rank(rank: int) -> tuple[int, int, int]:
+    if rank == 1:
+        return RANK_GOLD
+    if rank == 2:
+        return RANK_SILVER
+    if rank == 3:
+        return RANK_BRONZE
+    return TEXT_PRIMARY
+
+
+def compute_live_rankings(players: list[dict[str, Any]], gamemode: str) -> list[dict[str, Any]]:
+    """Sort active players and assign competition ranks (1, 1, 3 on ties) matching maze_engine."""
+    if gamemode == protocol.MODE_TILES:
+        ordered = sorted(
+            players,
+            key=lambda p: (-int(p.get("score", 0)), str(p.get("username", "")), int(p.get("slot", 0))),
+        )
+        tie_key = lambda p: (int(p.get("score", 0)),)
+    else:
+        ordered = sorted(
+            players,
+            key=lambda p: (
+                0 if p.get("escaped") else 1,
+                float(p["escape_ms"]) if (p.get("escaped") and p.get("escape_ms") is not None) else float("inf"),
+                str(p.get("username", "")),
+                int(p.get("slot", 0)),
+            ),
+        )
+        tie_key = lambda p: (0, p.get("escape_ms")) if (p.get("escaped") and p.get("escape_ms") is not None) else (1, None)
+
+    ranked: list[dict[str, Any]] = []
+    current_rank = 1
+    for idx, p in enumerate(ordered, start=1):
+        if idx > 1 and tie_key(p) != tie_key(ordered[idx - 2]):
+            current_rank = idx
+        row = dict(p)
+        row["rank"] = current_rank
+        ranked.append(row)
+    return ranked
 
 
 def format_countdown(seconds: float) -> str:
@@ -460,8 +522,10 @@ class MazeBattleApp:
         self._painted_cache_key: tuple[int, int] | None = None
         self._painted_cache_surf: pygame.Surface | None = None
         self._painted_dirty_queue: list[tuple[int, int, int]] = []
-        self._last_hud_right_strip_left: int = 0
+        self._last_leaderboard_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
         self._last_board_rect: tuple[int, int, int] = (0, 0, 0)
+        self._lb_anim_state: dict[str, dict[str, float]] = {}
+        self._lb_last_render_t: float | None = None
 
         # Pre-match 3-second countdown + red YOU callout fade state
         self._countdown_end_at: float = 0.0
@@ -555,6 +619,8 @@ class MazeBattleApp:
         self.lobby_players = []
         self.room_code = ""
         self.local_room_code = ""
+        self._lb_anim_state.clear()
+        self._lb_last_render_t = None
 
     def shutdown(self) -> None:
         if self._shutting_down:
@@ -917,6 +983,8 @@ class MazeBattleApp:
         self._painted_dirty_queue.clear()
         self._esc_confirm_until = 0.0
         self._pred_chain.clear()
+        self._lb_anim_state.clear()
+        self._lb_last_render_t = None
 
         cd = float(pkt.get("countdown_sec", protocol.COUNTDOWN_SEC))
         if cd > 0.0:
@@ -1302,8 +1370,8 @@ class MazeBattleApp:
 
         bg = BG_ACTIVE if selected else (BG_HOVER if (hovered or focused) else BG_INPUT)
         if not enabled:
-            border = BORDER_DIM
-            fg = BORDER_DIM
+            border = accent if accent in (TEXT_WARN, TEXT_ERROR) else BORDER_DIM
+            fg = accent if accent in (TEXT_WARN, TEXT_ERROR) else BORDER_DIM
         elif focused:
             border = BORDER_FOCUS
             fg = TEXT_PRIMARY
@@ -1702,23 +1770,30 @@ class MazeBattleApp:
             font_size=15,
         )
 
+        is_playable = protocol.is_playable_gamemode(gm)
         player_count = len(self.lobby_players)
-        can_start = self.is_host and (protocol.MIN_PLAYERS <= player_count <= mode_cap)
+        can_start = self.is_host and is_playable and (protocol.MIN_PLAYERS <= player_count <= mode_cap)
         if self.is_host:
-            if player_count > mode_cap:
+            if not is_playable:
+                start_label = "[ COMING SOON — UNPLAYABLE ]"
+                start_accent = TEXT_WARN
+            elif player_count > mode_cap:
                 start_label = f"[ MAX {mode_cap} FOR MODE ({player_count}/{mode_cap}) ]"
+                start_accent = TEXT_ERROR
             elif can_start:
                 start_label = "[ START MATCH ]"
+                start_accent = TEXT_SUCCESS
             else:
                 start_label = f"[ NEED 2+ PLAYERS ({player_count}/2) ]"
+                start_accent = BORDER_DIM
             self._add_button(
                 "btn_start_match",
                 pygame.Rect(self.win_w - margin - 370, bar_y, 370, 44),
                 start_label,
                 self._on_click_start_match,
                 enabled=can_start,
-                accent=TEXT_SUCCESS if can_start else (TEXT_ERROR if player_count > mode_cap else BORDER_DIM),
-                font_size=16,
+                accent=start_accent,
+                font_size=15 if not is_playable else 16,
             )
         else:
             wait_rect = pygame.Rect(self.win_w - margin - 360, bar_y, 360, 44)
@@ -1730,37 +1805,103 @@ class MazeBattleApp:
         s = self.lobby_settings
         eff_dev = self.dev_mode or self.lobby_dev_mode
         editable = self.is_host
+        compact_v = rect.height < 460
         x0 = rect.x + 18
-        ctrl_x = rect.x + 195
-        avail_w = rect.width - 213
-        y = rect.y + 26
-        row_step = 50
+        full_w = rect.width - 36
+        label_col_w = min(172, max(116, int(rect.width * 0.30)))
+        ctrl_x = x0 + label_col_w
+        avail_w = max(140, rect.right - 18 - ctrl_x)
+        y = rect.y + (16 if compact_v else 22)
+        row_step = 32 if compact_v else 44
+        ctrl_h = 24 if compact_v else 30
+        dev_h = 22 if compact_v else 26
+        dev_step = 28 if compact_v else 34
 
-        # 1. Gamemode
-        self._draw_text("GAMEMODE:", x0, y + 8, size=14, color=TEXT_MUTED, bold=True)
+        # 1. Scalable 5-Gamemode Grid (2 columns x 3 rows, full settings panel width)
+        self._draw_text("GAMEMODE:", x0, y, size=12 if compact_v else 13, color=TEXT_MUTED, bold=True)
+        y += 16 if compact_v else 19
         gm = s.get("gamemode", protocol.MODE_TILES)
         over_tiles_cap = len(self.lobby_players) > protocol.TILES_MAX_PLAYERS
-        bw = (avail_w - 8) // 2
-        self._add_button(
-            "set_gm_tiles",
-            pygame.Rect(ctrl_x, y, bw, 34),
-            "TILES (MAX 6)" if over_tiles_cap else "TILES COLORING",
-            lambda: self._update_setting(gamemode=protocol.MODE_TILES),
-            enabled=editable,
-            selected=(gm == protocol.MODE_TILES),
-            accent=TEXT_WARN if (over_tiles_cap and gm == protocol.MODE_TILES) else None,
-            font_size=12 if over_tiles_cap else 13,
-        )
-        self._add_button(
-            "set_gm_escape",
-            pygame.Rect(ctrl_x + bw + 8, y, bw, 34),
-            "ESCAPE MASTER",
-            lambda: self._update_setting(gamemode=protocol.MODE_ESCAPE),
-            enabled=editable,
-            selected=(gm == protocol.MODE_ESCAPE),
-            font_size=13,
-        )
-        y += row_step
+        gm_gap_x = 8
+        gm_gap_y = 4 if compact_v else 6
+        gm_col_w = (full_w - gm_gap_x) // 2
+        gm_row_h = 22 if compact_v else 28
+        for idx, meta in enumerate(protocol.GAMEMODE_CATALOG):
+            col_i = idx % 2
+            row_i = idx // 2
+            bx_gm = x0 + col_i * (gm_col_w + gm_gap_x)
+            by_gm = y + row_i * (gm_row_h + gm_gap_y)
+            mid = meta["id"]
+            playable = bool(meta["playable"])
+            selected = gm == mid
+            if mid == protocol.MODE_TILES and over_tiles_cap:
+                lbl = "TILES (MAX 6)"
+            elif playable:
+                lbl = meta["name"]
+            else:
+                lbl = f"{meta['name']} [SOON]"
+            accent: tuple[int, int, int] | None = None
+            if mid == protocol.MODE_TILES and over_tiles_cap and selected:
+                accent = TEXT_WARN
+            elif not playable:
+                accent = TEXT_WARN if selected else TEXT_MUTED
+            self._add_button(
+                _GAMEMODE_CIDS.get(mid, f"set_gm_{mid.lower()}"),
+                pygame.Rect(bx_gm, by_gm, gm_col_w, gm_row_h),
+                lbl,
+                lambda target_id=mid: self._update_setting(gamemode=target_id),
+                enabled=editable,
+                selected=selected,
+                accent=accent,
+                font_size=10 if compact_v else (11 if not playable else 12),
+            )
+        gm_rows = (len(protocol.GAMEMODE_CATALOG) + 1) // 2
+        y += gm_rows * (gm_row_h + gm_gap_y) + (4 if compact_v else 8)
+
+        # Unplayable mode -> show clean Coming Soon brief instead of inapplicable settings
+        if not protocol.is_playable_gamemode(gm):
+            gm_meta = next((m for m in protocol.GAMEMODE_CATALOG if m["id"] == gm), None)
+            mode_title = gm_meta["name"] if gm_meta else str(gm)
+            mode_summary = gm_meta["summary"] if gm_meta else "Coming soon."
+            card_h = min(148, max(96, rect.bottom - y - 16))
+            card_rect = pygame.Rect(x0, y + 6, full_w, card_h)
+            pygame.draw.rect(self.surface, (28, 24, 12), card_rect)
+            pygame.draw.rect(self.surface, TEXT_WARN, card_rect, 1)
+            self._draw_text(
+                f"[ COMING SOON ]  {mode_title}",
+                card_rect.x + 14,
+                card_rect.y + 14,
+                size=14,
+                color=TEXT_WARN,
+                bold=True,
+                max_width=card_rect.width - 28,
+            )
+            self._draw_text(
+                mode_summary,
+                card_rect.x + 14,
+                card_rect.y + 42,
+                size=13,
+                color=TEXT_PRIMARY,
+                max_width=card_rect.width - 28,
+            )
+            self._draw_text(
+                "Unplayable in this build — gameplay rules coming soon.",
+                card_rect.x + 14,
+                card_rect.y + 68,
+                size=12,
+                color=TEXT_MUTED,
+                max_width=card_rect.width - 28,
+            )
+            if card_h >= 112:
+                self._draw_text(
+                    "Select Tiles Coloring or Escape Master to start a match.",
+                    card_rect.x + 14,
+                    card_rect.y + 96,
+                    size=12,
+                    color=TEXT_ACCENT,
+                    max_width=card_rect.width - 28,
+                )
+            return
 
         def _stepper(
             prefix: str,
@@ -1771,136 +1912,146 @@ class MazeBattleApp:
             text_col: tuple[int, int, int],
             left_btns: list[tuple[str, str, bool, Callable[[], None]]],
             right_btns: list[tuple[str, str, bool, Callable[[], None]]],
-            fsize: int = 13,
+            fsize: int = 12,
         ) -> None:
+            btn_w = (36 if compact_v else 46) if len(left_btns) > 1 or len(right_btns) > 1 else (44 if compact_v else 52)
+            gap = 4 if compact_v else 6
             lx = ctrl_x
             for suffix, lbl, en, fn in left_btns:
-                bw = 48 if len(left_btns) > 1 else 54
-                self._add_button(f"{prefix}_{suffix}", pygame.Rect(lx, cy, bw, h), lbl, fn, enabled=editable and en, font_size=fsize)
-                lx += bw + 6
-            rw_total = sum((48 if len(right_btns) > 1 else 54) + 6 for _ in right_btns)
-            v_rect = pygame.Rect(lx, cy, max(76, ctrl_x + avail_w - lx - rw_total), h)
+                self._add_button(f"{prefix}_{suffix}", pygame.Rect(lx, cy, btn_w, h), lbl, fn, enabled=editable and en, font_size=fsize)
+                lx += btn_w + gap
+            rw_total = sum(btn_w + gap for _ in right_btns)
+            v_rect = pygame.Rect(lx, cy, max(64, ctrl_x + avail_w - lx - rw_total), h)
             pygame.draw.rect(self.surface, BG_INPUT, v_rect)
             pygame.draw.rect(self.surface, border_col, v_rect, 1)
-            self._draw_text(val_text, v_rect.centerx, v_rect.centery, size=fsize + 1, color=text_col, bold=True, align="midcenter")
-            rx = v_rect.right + 6
+            self._draw_text(val_text, v_rect.centerx, v_rect.centery, size=fsize + 1, color=text_col, bold=True, align="midcenter", max_width=v_rect.width - 6)
+            rx = v_rect.right + gap
             for suffix, lbl, en, fn in right_btns:
-                bw = 48 if len(right_btns) > 1 else 54
-                self._add_button(f"{prefix}_{suffix}", pygame.Rect(rx, cy, bw, h), lbl, fn, enabled=editable and en, font_size=fsize)
-                rx += bw + 6
+                self._add_button(f"{prefix}_{suffix}", pygame.Rect(rx, cy, btn_w, h), lbl, fn, enabled=editable and en, font_size=fsize)
+                rx += btn_w + gap
 
         # 2. Maze Size
         min_g, max_g = (10, 100) if eff_dev else (20, 50)
         g_val = int(s.get("grid_size", 25))
-        self._draw_text("MAZE SIZE:", x0, y + 8, size=13, color=TEXT_MUTED, bold=True)
+        self._draw_text("MAZE SIZE:", x0, y + 5, size=12 if compact_v else 13, color=TEXT_MUTED, bold=True)
         if eff_dev:
             _stepper(
-                "set_g", y, 32, f"{g_val} x {g_val}", BORDER_DIM, TEXT_PRIMARY,
+                "set_g", y, ctrl_h, f"{g_val} x {g_val}", BORDER_DIM, TEXT_PRIMARY,
                 [("m10", "-10", g_val > min_g, lambda: self._update_setting(grid_size=max(min_g, g_val - 10))),
                  ("m5", "-5", g_val > min_g, lambda: self._update_setting(grid_size=max(min_g, g_val - 5)))],
                 [("p5", "+5", g_val < max_g, lambda: self._update_setting(grid_size=min(max_g, g_val + 5))),
                  ("p10", "+10", g_val < max_g, lambda: self._update_setting(grid_size=min(max_g, g_val + 10)))],
+                fsize=11 if compact_v else 12,
             )
         else:
             _stepper(
-                "set_g", y, 32, f"{g_val} x {g_val}", BORDER_DIM, TEXT_PRIMARY,
+                "set_g", y, ctrl_h, f"{g_val} x {g_val}", BORDER_DIM, TEXT_PRIMARY,
                 [("m5", "-5", g_val > min_g, lambda: self._update_setting(grid_size=max(min_g, g_val - 5)))],
                 [("p5", "+5", g_val < max_g, lambda: self._update_setting(grid_size=min(max_g, g_val + 5)))],
-                fsize=14,
+                fsize=12 if compact_v else 13,
             )
         y += row_step
 
         # 3. Wall Density
         d_mode = s.get("density_mode", protocol.DENSITY_SPARSE)
         c_dens = int(s.get("custom_density", 35))
-        self._draw_text("WALL DENSITY:", x0, y + 8, size=13, color=TEXT_MUTED, bold=True)
+        self._draw_text("WALL DENSITY:", x0, y + 5, size=12 if compact_v else 13, color=TEXT_MUTED, bold=True)
         if eff_dev or d_mode == protocol.DENSITY_CUSTOM:
             dw = (avail_w - 12) // 3
-            self._add_button("set_d_sparse", pygame.Rect(ctrl_x, y, dw, 32), "SPARSE 30-35%", lambda: self._update_setting(density_mode=protocol.DENSITY_SPARSE), enabled=editable, selected=(d_mode == protocol.DENSITY_SPARSE), font_size=12)
-            self._add_button("set_d_dense", pygame.Rect(ctrl_x + dw + 6, y, dw, 32), "DENSE 50-70%", lambda: self._update_setting(density_mode=protocol.DENSITY_DENSE), enabled=editable, selected=(d_mode == protocol.DENSITY_DENSE), font_size=12)
-            self._add_button("set_d_custom", pygame.Rect(ctrl_x + (dw + 6) * 2, y, dw, 32), f"CUSTOM {c_dens}%", lambda: self._update_setting(density_mode=protocol.DENSITY_CUSTOM), enabled=editable and eff_dev, selected=(d_mode == protocol.DENSITY_CUSTOM), accent=TEXT_WARN if d_mode == protocol.DENSITY_CUSTOM else None, font_size=12)
+            self._add_button("set_d_sparse", pygame.Rect(ctrl_x, y, dw, ctrl_h), "SPARSE" if compact_v else "SPARSE 30-35%", lambda: self._update_setting(density_mode=protocol.DENSITY_SPARSE), enabled=editable, selected=(d_mode == protocol.DENSITY_SPARSE), font_size=11 if compact_v else 12)
+            self._add_button("set_d_dense", pygame.Rect(ctrl_x + dw + 6, y, dw, ctrl_h), "DENSE" if compact_v else "DENSE 50-70%", lambda: self._update_setting(density_mode=protocol.DENSITY_DENSE), enabled=editable, selected=(d_mode == protocol.DENSITY_DENSE), font_size=11 if compact_v else 12)
+            self._add_button("set_d_custom", pygame.Rect(ctrl_x + (dw + 6) * 2, y, dw, ctrl_h), f"CUSTOM {c_dens}%", lambda: self._update_setting(density_mode=protocol.DENSITY_CUSTOM), enabled=editable and eff_dev, selected=(d_mode == protocol.DENSITY_CUSTOM), accent=TEXT_WARN if d_mode == protocol.DENSITY_CUSTOM else None, font_size=11 if compact_v else 12)
         else:
             dw = (avail_w - 8) // 2
-            self._add_button("set_d_sparse", pygame.Rect(ctrl_x, y, dw, 32), "SPARSE (30-35%)", lambda: self._update_setting(density_mode=protocol.DENSITY_SPARSE), enabled=editable, selected=(d_mode == protocol.DENSITY_SPARSE), font_size=13)
-            self._add_button("set_d_dense", pygame.Rect(ctrl_x + dw + 8, y, dw, 32), "DENSE (50-70%)", lambda: self._update_setting(density_mode=protocol.DENSITY_DENSE), enabled=editable, selected=(d_mode == protocol.DENSITY_DENSE), font_size=13)
+            self._add_button("set_d_sparse", pygame.Rect(ctrl_x, y, dw, ctrl_h), "SPARSE (30-35%)", lambda: self._update_setting(density_mode=protocol.DENSITY_SPARSE), enabled=editable, selected=(d_mode == protocol.DENSITY_SPARSE), font_size=12)
+            self._add_button("set_d_dense", pygame.Rect(ctrl_x + dw + 8, y, dw, ctrl_h), "DENSE (50-70%)", lambda: self._update_setting(density_mode=protocol.DENSITY_DENSE), enabled=editable, selected=(d_mode == protocol.DENSITY_DENSE), font_size=12)
         y += row_step
 
         if (eff_dev or d_mode == protocol.DENSITY_CUSTOM) and d_mode == protocol.DENSITY_CUSTOM:
-            self._draw_text("CUSTOM % (<=85%):", x0, y + 8, size=12, color=TEXT_WARN, bold=True)
+            self._draw_text("CUSTOM %:", x0, y + 4, size=11 if compact_v else 12, color=TEXT_WARN, bold=True)
             _stepper(
-                "set_cd", y, 30, f"{c_dens}% WALLS", TEXT_WARN, TEXT_WARN,
+                "set_cd", y, dev_h, f"{c_dens}% WALLS", TEXT_WARN, TEXT_WARN,
                 [("m5", "-5%", c_dens > 5, lambda: self._update_setting(custom_density=max(5, c_dens - 5))),
                  ("m1", "-1%", c_dens > 5, lambda: self._update_setting(custom_density=max(5, c_dens - 1)))],
                 [("p1", "+1%", c_dens < 85, lambda: self._update_setting(custom_density=min(85, c_dens + 1))),
                  ("p5", "+5%", c_dens < 85, lambda: self._update_setting(custom_density=min(85, c_dens + 5)))],
-                fsize=12,
+                fsize=11,
             )
-            y += 42
+            y += dev_step
 
         # 4. Match Timer (1m..5m)
         dur = int(s.get("duration_sec", 120))
-        self._draw_text("MATCH TIMER:", x0, y + 8, size=13, color=TEXT_MUTED, bold=True)
+        self._draw_text("MATCH TIMER:", x0, y + 5, size=12 if compact_v else 13, color=TEXT_MUTED, bold=True)
         tw = (avail_w - 24) // 5
         for idx, mins in enumerate((1, 2, 3, 4, 5)):
             sec_val = mins * 60
             self._add_button(
                 f"set_t_{mins}",
-                pygame.Rect(ctrl_x + idx * (tw + 6), y, tw, 32),
+                pygame.Rect(ctrl_x + idx * (tw + 6), y, tw, ctrl_h),
                 f"{mins}m",
                 lambda v=sec_val: self._update_setting(duration_sec=v),
                 enabled=editable,
                 selected=(dur == sec_val),
-                font_size=13,
+                font_size=12,
             )
         y += row_step
 
         # 5. Respawnable Fruits (Tiles Coloring only)
         if gm == protocol.MODE_TILES:
             resp = bool(s.get("respawn_fruits", False))
-            self._draw_text("FRUIT WAVES:", x0, y + 8, size=13, color=TEXT_MUTED, bold=True)
+            self._draw_text("FRUIT WAVES:", x0, y + 5, size=12 if compact_v else 13, color=TEXT_MUTED, bold=True)
             chk_label = "[x] RESPAWNABLE FRUITS (5 WAVES)" if resp else "[ ] RESPAWNABLE FRUITS (OFF)"
             self._add_button(
                 "set_respawn",
-                pygame.Rect(ctrl_x, y, avail_w, 32),
+                pygame.Rect(ctrl_x, y, avail_w, ctrl_h),
                 chk_label,
                 lambda: self._update_setting(respawn_fruits=not resp),
                 enabled=editable,
                 selected=resp,
-                font_size=13,
+                font_size=11 if compact_v else 12,
             )
-            y += 44
+            y += row_step
 
             if resp and eff_dev:
                 iv = int(s.get("respawn_interval_sec", 20))
-                self._draw_text("WAVE INTERVAL:", x0, y + 6, size=12, color=TEXT_WARN, bold=True)
+                self._draw_text("WAVE INTERVAL:", x0, y + 4, size=11 if compact_v else 12, color=TEXT_WARN, bold=True)
                 _stepper(
-                    "set_iv", y, 28, format_interval_label(iv), TEXT_WARN, TEXT_WARN,
+                    "set_iv", y, dev_h, format_interval_label(iv), TEXT_WARN, TEXT_WARN,
                     [("m30", "-30s", iv > 10, lambda: self._update_setting(respawn_interval_sec=max(10, iv - 30))),
                      ("m10", "-10s", iv > 10, lambda: self._update_setting(respawn_interval_sec=max(10, iv - 10)))],
                     [("p10", "+10s", iv < 300, lambda: self._update_setting(respawn_interval_sec=min(300, iv + 10))),
                      ("p30", "+30s", iv < 300, lambda: self._update_setting(respawn_interval_sec=min(300, iv + 30)))],
-                    fsize=12,
+                    fsize=11,
                 )
-                y += 38
+                y += dev_step
 
                 fpw = int(s.get("fruits_per_wave", 1))
-                self._draw_text("FRUITS / WAVE:", x0, y + 6, size=12, color=TEXT_WARN, bold=True)
+                self._draw_text("FRUITS / WAVE:", x0, y + 4, size=11 if compact_v else 12, color=TEXT_WARN, bold=True)
                 _stepper(
-                    "set_fpw", y, 28, f"{fpw} / WAVE", TEXT_WARN, TEXT_WARN,
+                    "set_fpw", y, dev_h, f"{fpw} / WAVE", TEXT_WARN, TEXT_WARN,
                     [("m1", "-1", fpw > 1, lambda: self._update_setting(fruits_per_wave=max(1, fpw - 1)))],
                     [("p1", "+1", fpw < 10, lambda: self._update_setting(fruits_per_wave=min(10, fpw + 1)))],
-                    fsize=12,
+                    fsize=11,
                 )
         else:
-            info_y = y + 8
-            self._draw_text("MODE BRIEF:", x0, info_y, size=13, color=TEXT_MUTED, bold=True)
-            self._draw_text("All players spawn on BLUE start tile.", ctrl_x, info_y, size=13, color=protocol.START_TILE_RGB, bold=True)
-            self._draw_text("Race to GREEN exit; fastest hidden time wins.", ctrl_x, info_y + 22, size=13, color=protocol.EXIT_TILE_RGB)
+            info_y = y + 4
+            self._draw_text("MODE BRIEF:", x0, info_y, size=12 if compact_v else 13, color=TEXT_MUTED, bold=True)
+            self._draw_text("All players spawn on BLUE start tile.", ctrl_x, info_y, size=12 if compact_v else 13, color=protocol.START_TILE_RGB, bold=True, max_width=avail_w)
+            self._draw_text("Race to GREEN exit; fastest hidden time wins.", ctrl_x, info_y + 20, size=12 if compact_v else 13, color=protocol.EXIT_TILE_RGB, max_width=avail_w)
 
     def _on_click_start_match(self) -> None:
         if self.client is not None and self.is_host:
+            if not protocol.is_playable_gamemode(self.lobby_settings.get("gamemode", "")):
+                return
             try:
                 self.client.send_start_game()
+            except Exception as exc:
+                self._show_toast(str(exc))
+
+    def _on_click_abort_game(self) -> None:
+        if self.client is not None and self.is_host:
+            try:
+                self.client.send_abort_game()
             except Exception as exc:
                 self._show_toast(str(exc))
 
@@ -1951,60 +2102,29 @@ class MazeBattleApp:
             sub = f"ESCAPE MASTER | ESCAPED: {escaped_cnt}/{max(1, len(self.game_players))}"
         self._draw_text(sub, hud_rect.centerx, hud_rect.y + 32, size=12, color=TEXT_MUTED, align="center")
 
-        # Right-side Live Score / Status Strip (2-row subbar for 6..9 players, 1-row for 3..5)
-        use_subbar = len(self.game_players) >= 3 or self.win_w < 1100
-        rx = hud_rect.right - 14
+        # Right-side DEV badge in HUD bar (live player rankings move to dedicated right-hand osu! column)
         if self.dev_mode:
-            self._draw_text("[DEV]", rx, hud_rect.centery if use_subbar else hud_rect.y + 5, size=12, color=TEXT_WARN, bold=True, align="midright" if use_subbar else "right")
-            rx -= 56
+            self._draw_text("[DEV]", hud_rect.right - 14, hud_rect.centery, size=12, color=TEXT_WARN, bold=True, align="midright")
 
         hud_bottom = hud_rect.bottom
-        if use_subbar and self.game_players:
-            n_players = len(self.game_players)
-            two_rows = n_players > 5
-            per_row = (n_players + 1) // 2 if two_rows else n_players
-            row_h_sub = 24
-            sub_h = row_h_sub * (2 if two_rows else 1) + 6
-            sub_rect = pygame.Rect(16, hud_rect.bottom + 4, self.win_w - 32, sub_h)
-            pygame.draw.rect(self.surface, BG_PANEL, sub_rect)
-            pygame.draw.rect(self.surface, BORDER_DIM, sub_rect, 1)
-            hud_bottom = sub_rect.bottom
-            self._last_hud_right_strip_left = hud_rect.right - 60
-            slot_w = (sub_rect.width - 24) // max(1, per_row)
-            for idx_p, p in enumerate(self.game_players):
-                row_i = idx_p // per_row if two_rows else 0
-                col_i = idx_p % per_row if two_rows else idx_p
-                cy_sub = sub_rect.y + 3 + row_i * row_h_sub + row_h_sub // 2
-                px0 = sub_rect.x + 14 + col_i * slot_w
-                s_meta = slot_info(int(p.get("slot", 0)))
-                is_you = p.get("player_id") == self.local_player_id
-                uname = str(p.get("username", "P"))[:10]
-                tag = f"{uname}: {p.get('score', 0)}" if self.gamemode == protocol.MODE_TILES else f"{uname}: {'OUT' if p.get('escaped') else 'IN'}"
-                col = protocol.EXIT_TILE_RGB if (self.gamemode == protocol.MODE_ESCAPE and p.get("escaped")) else (TEXT_PRIMARY if is_you else TEXT_MUTED)
-                draw_player_shape(self.surface, s_meta["shape"], s_meta["rgb"], px0 + 6, cy_sub, 6, outline_rgb=BORDER_BRIGHT, outline_width=1)
-                self._draw_text(tag, px0 + 18, cy_sub, size=12, color=col, bold=is_you, align="midleft", max_width=slot_w - 22)
-        else:
-            min_rx = hud_rect.centerx + 115
-            for p in reversed(self.game_players):
-                if rx <= min_rx + 50:
-                    break
-                s_meta = slot_info(int(p.get("slot", 0)))
-                is_you = p.get("player_id") == self.local_player_id
-                uname = str(p.get("username", "P"))[:8]
-                tag = f"{uname}:{p.get('score', 0)}" if self.gamemode == protocol.MODE_TILES else f"{uname}:{'OK' if p.get('escaped') else '..'}"
-                col = protocol.EXIT_TILE_RGB if (self.gamemode == protocol.MODE_ESCAPE and p.get("escaped")) else (TEXT_PRIMARY if is_you else TEXT_MUTED)
-                t_rect = self._draw_text(tag, rx, hud_rect.centery, size=13, color=col, bold=is_you, align="midright")
-                rx = t_rect.left - 14
-                draw_player_shape(self.surface, s_meta["shape"], s_meta["rgb"], rx + 5, hud_rect.centery, 6, outline_rgb=BORDER_BRIGHT, outline_width=1)
-                rx -= 12
-            self._last_hud_right_strip_left = max(min_rx, rx)
 
-        # Stationary Top-Down Maze Board Viewport (leave >=28px headroom below HUD for red YOU callout above row 0)
+        # Right-hand vertical osu!-style live leaderboard column
+        lb_w = 228 if self.win_w >= 920 else 216
+        lb_x = self.win_w - 16 - lb_w
+        lb_y = hud_bottom + 12
+        lb_h = max(140, self.win_h - lb_y - 14)
+        lb_rect = pygame.Rect(lb_x, lb_y, lb_w, lb_h)
+        self._last_leaderboard_rect = lb_rect
+
+        # Stationary Top-Down Maze Board Viewport centered in remaining left/center area
+        # Leave >=28px headroom below HUD for red YOU callout and bottom reserve for host ABORT button
         top_headroom = 28
-        avail_w = self.win_w - 32
-        avail_h = self.win_h - hud_bottom - top_headroom - 14
-        board_px = max(120, min(avail_w, avail_h))
-        bx = (self.win_w - board_px) // 2
+        bottom_reserve = 54 if self.is_host else 14
+        arena_left = 16
+        arena_w = max(120, lb_x - 14 - arena_left)
+        avail_h = max(120, self.win_h - hud_bottom - top_headroom - bottom_reserve)
+        board_px = max(120, min(arena_w, avail_h))
+        bx = arena_left + (arena_w - board_px) // 2
         by = hud_bottom + top_headroom + max(0, (avail_h - board_px) // 2)
         self._last_board_rect = (bx, by, board_px)
 
@@ -2172,13 +2292,27 @@ class MazeBattleApp:
                     you_surf.set_alpha(you_alpha)
                     you_rect = you_surf.get_rect()
                     you_rect.midbottom = (tx + tw // 2, max(hud_bottom + you_rect.height + 2, ty - 4))
-                    you_rect.x = max(16, min(self.win_w - 16 - you_rect.width, you_rect.x))
+                    you_rect.x = max(16, min(lb_rect.left - 8 - you_rect.width, you_rect.x))
                     shadow_surf = you_font.render("YOU", True, (10, 10, 12)).convert_alpha()
                     shadow_surf.set_alpha(you_alpha)
                     self.surface.blit(shadow_surf, (you_rect.x + 2, you_rect.y + 2))
                     self.surface.blit(you_surf, you_rect)
 
-        # 7. Center 3, 2, 1 (+ brief GO!) Countdown Overlay with Zoom + Fade
+        # 7. Minimalist osu!-Style Right-Hand Live Leaderboard
+        self._render_live_leaderboard(lb_rect, now)
+
+        # 8. Host-Only Bottom-Left [ ABORT GAME ] Button
+        if self.is_host:
+            self._add_button(
+                "btn_abort_game",
+                pygame.Rect(16, self.win_h - 46, 176, 34),
+                "[ ABORT GAME ]",
+                self._on_click_abort_game,
+                accent=TEXT_ERROR,
+                font_size=13,
+            )
+
+        # 9. Center 3, 2, 1 (+ brief GO!) Countdown Overlay with Zoom + Fade
         if self._countdown_end_at > 0.0:
             rem = self._countdown_end_at - now
             board_cx = bx + board_px // 2
@@ -2205,6 +2339,127 @@ class MazeBattleApp:
                 scale = 1.25 - 0.25 * go_t
                 alpha = int(round(255 * (1.0 - go_t)))
                 self._blit_countdown_text("GO!", board_cx, board_cy, scale, alpha, TEXT_SUCCESS)
+
+    def _render_live_leaderboard(self, lb_rect: pygame.Rect, now: float) -> None:
+        ranked = compute_live_rankings(self.game_players, self.gamemode)
+        self._draw_text("RANKINGS", lb_rect.x + 6, lb_rect.y + 2, size=12, color=TEXT_MUTED, bold=True)
+        pygame.draw.line(self.surface, (42, 50, 62), (lb_rect.x + 2, lb_rect.y + 20), (lb_rect.right - 2, lb_rect.y + 20), 1)
+
+        if not ranked:
+            return
+
+        rows_top = lb_rect.y + 26
+        rows_h = max(48, lb_rect.bottom - rows_top)
+        count = len(ranked)
+        row_pitch = min(62, max(40, rows_h // max(1, count)))
+        row_gap = 4 if row_pitch < 54 else 6
+        row_h = max(36, row_pitch - row_gap)
+        compact = row_h < 48
+
+        if self._lb_last_render_t is None:
+            dt = 0.0
+        else:
+            dt = max(0.0, min(0.1, now - self._lb_last_render_t))
+        self._lb_last_render_t = now
+
+        pos_alpha = 1.0 - math.exp(-12.0 * dt) if dt > 0.0 else 0.0
+        score_alpha = 1.0 - math.exp(-14.0 * dt) if dt > 0.0 else 0.0
+        active_pids: set[str] = set()
+        draw_items: list[tuple[int, dict[str, Any], dict[str, float]]] = []
+
+        for visual_idx, entry in enumerate(ranked):
+            pid = str(entry.get("player_id", visual_idx))
+            active_pids.add(pid)
+            target_y = float(visual_idx * row_pitch)
+            target_score = float(entry.get("score", 0))
+            st = self._lb_anim_state.get(pid)
+            if st is None:
+                st = {"display_y": target_y, "display_score": target_score}
+                self._lb_anim_state[pid] = st
+            elif dt > 0.0:
+                ny = st["display_y"] + (target_y - st["display_y"]) * pos_alpha
+                st["display_y"] = target_y if abs(target_y - ny) < 0.25 else ny
+                ns = st["display_score"] + (target_score - st["display_score"]) * score_alpha
+                st["display_score"] = target_score if abs(target_score - ns) < 0.15 else ns
+            draw_items.append((visual_idx, entry, st))
+
+        for stale_pid in list(self._lb_anim_state.keys()):
+            if stale_pid not in active_pids:
+                self._lb_anim_state.pop(stale_pid, None)
+
+        # Draw lower-ranked entries first so overtaking cards and YOU glide cleanly on top
+        draw_items.sort(key=lambda item: (1 if item[1].get("player_id") == self.local_player_id else 0, -item[0]))
+
+        old_clip = self.surface.get_clip()
+        self.surface.set_clip(pygame.Rect(lb_rect.x, rows_top - 2, lb_rect.width, rows_h + 4))
+        try:
+            text_sz = 12 if compact else 13
+            icon_r = 6 if compact else 7
+            for _, entry, st in draw_items:
+                ry = int(round(rows_top + st["display_y"]))
+                rank = int(entry.get("rank", 1))
+                medal_col = medal_color_for_rank(rank)
+                s_meta = slot_info(int(entry.get("slot", 0)))
+                is_you = entry.get("player_id") == self.local_player_id
+
+                card = pygame.Surface((lb_rect.width, row_h), pygame.SRCALPHA)
+                card.fill((24, 34, 48, 195) if is_you else (16, 19, 26, 155))
+                if is_you:
+                    pygame.draw.rect(card, (*s_meta["rgb"], 235), pygame.Rect(0, 0, 3, row_h))
+                    pygame.draw.rect(card, (90, 140, 185, 130), card.get_rect(), 1)
+                else:
+                    bar_col = (*medal_col, 210) if rank <= 3 else (52, 60, 74, 150)
+                    pygame.draw.rect(card, bar_col, pygame.Rect(0, 0, 2, row_h))
+                self.surface.blit(card, (lb_rect.x, ry))
+
+                top_cy = ry + max(9, int(round(row_h * 0.28)))
+                bot_cy = ry + min(row_h - 9, int(round(row_h * 0.72)))
+
+                # Top line: <ordinal>  <name>
+                ord_str = format_ordinal(rank)
+                self._draw_text(ord_str, lb_rect.x + 10, top_cy, size=text_sz, color=medal_col, bold=True, align="midleft")
+                uname = str(entry.get("username", "P"))
+                self._draw_text(
+                    uname,
+                    lb_rect.x + 48,
+                    top_cy,
+                    size=text_sz,
+                    color=medal_col,
+                    bold=(is_you or rank <= 3),
+                    align="midleft",
+                    max_width=lb_rect.width - 56,
+                )
+
+                # Bottom line: [player geometric shape icon]  <points / escape metric>
+                draw_player_shape(
+                    self.surface,
+                    s_meta["shape"],
+                    s_meta["rgb"],
+                    lb_rect.x + 22,
+                    bot_cy,
+                    icon_r,
+                    outline_rgb=BORDER_BRIGHT,
+                    outline_width=1,
+                )
+                if self.gamemode == protocol.MODE_TILES:
+                    metric_str = f"{int(round(st['display_score']))} pts"
+                    metric_col = medal_col
+                else:
+                    escaped = bool(entry.get("escaped", False))
+                    metric_str = format_escape_ms(entry.get("escape_ms"), escaped=True) if escaped else "IN MAZE"
+                    metric_col = medal_col if escaped else TEXT_MUTED
+                self._draw_text(
+                    metric_str,
+                    lb_rect.x + 42,
+                    bot_cy,
+                    size=text_sz,
+                    color=metric_col,
+                    bold=(rank <= 3 and metric_col == medal_col),
+                    align="midleft",
+                    max_width=lb_rect.width - 50,
+                )
+        finally:
+            self.surface.set_clip(old_clip)
 
     def _blit_countdown_text(
         self,

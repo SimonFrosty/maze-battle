@@ -116,9 +116,13 @@ class HeadlessUIAppTests(unittest.TestCase):
         )
         self.app.render_frame(3.15)
         self.assertEqual(self.app.screen, "GAME")
-        # Verify incremental painted cache surface exists and HUD right strip does not overlap center timer
+        # Verify incremental painted cache surface exists and right-hand leaderboard does not overlap board or HUD
         self.assertIsNotNone(getattr(self.app, "_painted_cache_surf", None))
-        self.assertGreaterEqual(getattr(self.app, "_last_hud_right_strip_left", 0), self.app.win_w // 2 + 105)
+        bx, by, board_px = self.app._last_board_rect
+        lb_rect = getattr(self.app, "_last_leaderboard_rect", None)
+        self.assertIsNotNone(lb_rect)
+        self.assertGreaterEqual(lb_rect.left, bx + board_px)
+        self.assertGreater(lb_rect.top, 54)
 
         # 4. Escape Master spectator HUD ("ESCAPED" + "Waiting for other players") & Leaderboard
         esc_players = [
@@ -668,6 +672,277 @@ class HeadlessUIAppTests(unittest.TestCase):
         # Pressing DOWN at (0, 0) where WALL_DOWN exists MUST play "move_fail" (not ghost-step from (1, 0)!)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=5.68)
         self.assertEqual(played, ["move_fail"])
+
+    def test_dim_tile_opacity_reduced_and_bright_standing_tile_pops(self) -> None:
+        self.assertAlmostEqual(ui_app.DIM_TILE_WEIGHT, 0.42, places=3)
+        for slot_meta in protocol.PLAYER_SLOTS:
+            slot = slot_meta["slot"]
+            expected_dim = ui_app.dim_tile_rgb(slot_meta["rgb"], weight=0.42)
+            self.assertEqual(ui_app.DIM_SLOT_COLORS[slot], expected_dim)
+            bright = ui_app.BRIGHT_SLOT_COLORS[slot]
+            self.assertGreater(sum(bright), sum(expected_dim) + 150)
+
+    def test_host_abort_game_button_visible_only_for_host_non_overlapping_and_triggers_abort(self) -> None:
+        import pygame
+
+        aborted: list[bool] = []
+        played: list[str] = []
+
+        class StubClient:
+            def send_abort_game(self) -> None:
+                aborted.append(True)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubClient()
+        self.app.sfx.play = lambda name, volume_scale=1.0: played.append(name)  # type: ignore[method-assign]
+        self.app.local_player_id = "p1"
+        self.app.is_host = True
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 20,
+                "walls": [[0] * 20 for _ in range(20)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 120,
+                "countdown_sec": 0.0,
+                "initial_painted": [[0, 0, 0]],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 115.0,
+                    "elapsed_ms": 5000,
+                    "players": [
+                        {"player_id": "p1", "username": "Host", "slot": 0, "x": 0, "y": 0, "score": 10, "escaped": False, "escape_ms": None},
+                        {"player_id": "p2", "username": "Guest", "slot": 1, "x": 19, "y": 19, "score": 8, "escaped": False, "escape_ms": None},
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 398,
+                    "events": [],
+                },
+            },
+            now=1.0,
+        )
+
+        # Check layout at both default 1120x820 and minimum 840x640
+        for w, h in ((1120, 820), (840, 640)):
+            self.app.win_w, self.app.win_h = w, h
+            self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            self.app.render_frame(1.1)
+            abort_btn = next((c for c in self.app.controls if c.cid == "btn_abort_game"), None)
+            self.assertIsNotNone(abort_btn, f"Host must see btn_abort_game at {w}x{h}")
+            assert abort_btn is not None
+            self.assertTrue(abort_btn.enabled)
+            self.assertLessEqual(abort_btn.rect.left, 24)
+            self.assertGreaterEqual(abort_btn.rect.bottom, h - 20)
+            bx, by, board_px = self.app._last_board_rect
+            board_rect = pygame.Rect(bx, by, board_px, board_px)
+            self.assertFalse(abort_btn.rect.colliderect(board_rect), f"Abort button overlaps maze board at {w}x{h}")
+            self.assertFalse(abort_btn.rect.colliderect(self.app._last_leaderboard_rect), f"Abort button overlaps leaderboard at {w}x{h}")
+
+        # Clicking abort button invokes client.send_abort_game() and plays "button" SFX
+        played.clear()
+        abort_btn = next(c for c in self.app.controls if c.cid == "btn_abort_game")
+        self.app._handle_mouse_click(abort_btn.rect.center)
+        self.assertEqual(aborted, [True])
+        self.assertIn("button", played)
+
+        # Guest must NOT see btn_abort_game
+        self.app.is_host = False
+        self.app.render_frame(1.2)
+        self.assertIsNone(next((c for c in self.app.controls if c.cid == "btn_abort_game"), None))
+
+    def test_osu_right_hand_leaderboard_ranks_medals_and_smooth_animations(self) -> None:
+        import pygame
+
+        # 1. Ordinals and medal colors (1st Gold, 2nd Silver, 3rd Bronze, 4th+ White)
+        self.assertEqual([ui_app.format_ordinal(i) for i in range(1, 10)], ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th"])
+        self.assertEqual(ui_app.medal_color_for_rank(1), (250, 204, 21))
+        self.assertEqual(ui_app.medal_color_for_rank(2), (192, 202, 216))
+        self.assertEqual(ui_app.medal_color_for_rank(3), (234, 136, 58))
+        self.assertEqual(ui_app.medal_color_for_rank(4), ui_app.TEXT_PRIMARY)
+        self.assertEqual(ui_app.medal_color_for_rank(9), ui_app.TEXT_PRIMARY)
+
+        # 2. Competition ranking on ties (1, 1, 3) for Tiles Coloring and Escape Master
+        tiles_tied = ui_app.compute_live_rankings(
+            [
+                {"player_id": "p1", "username": "Alpha", "slot": 0, "score": 50},
+                {"player_id": "p2", "username": "Beta", "slot": 1, "score": 50},
+                {"player_id": "p3", "username": "Gamma", "slot": 2, "score": 30},
+            ],
+            protocol.MODE_TILES,
+        )
+        self.assertEqual([(r["player_id"], r["rank"]) for r in tiles_tied], [("p1", 1), ("p2", 1), ("p3", 3)])
+
+        esc_tied = ui_app.compute_live_rankings(
+            [
+                {"player_id": "p1", "username": "Slow", "slot": 0, "escaped": False, "escape_ms": None},
+                {"player_id": "p2", "username": "FastA", "slot": 1, "escaped": True, "escape_ms": 8000},
+                {"player_id": "p3", "username": "FastB", "slot": 2, "escaped": True, "escape_ms": 8000},
+                {"player_id": "p4", "username": "Mid", "slot": 3, "escaped": True, "escape_ms": 12000},
+            ],
+            protocol.MODE_ESCAPE,
+        )
+        self.assertEqual([(r["player_id"], r["rank"]) for r in esc_tied], [("p2", 1), ("p3", 1), ("p4", 3), ("p1", 4)])
+
+        # 3. 9-player layout fits cleanly on right-hand side at both 1120x820 and 840x640, with smooth overtake + rolling score
+        self.app.is_host = True
+        self.app.local_player_id = "p2"
+        nine_players = [
+            {"player_id": f"p{i+1}", "username": f"Player{i+1}", "slot": i, "x": i, "y": 0, "score": 90 - i * 10, "escaped": False, "escape_ms": None}
+            for i in range(9)
+        ]
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 20,
+                "walls": [[0] * 20 for _ in range(20)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 120,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 110.0,
+                    "elapsed_ms": 10000,
+                    "players": nine_players,
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 380,
+                    "events": [],
+                },
+            },
+            now=10.0,
+        )
+        for w, h in ((1120, 820), (840, 640)):
+            self.app.win_w, self.app.win_h = w, h
+            self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            self.app.render_frame(10.0)
+            bx, by, board_px = self.app._last_board_rect
+            lb = self.app._last_leaderboard_rect
+            self.assertGreaterEqual(lb.width, 210)
+            self.assertLessEqual(lb.width, 236)
+            self.assertGreaterEqual(lb.left, bx + board_px)
+            self.assertLessEqual(lb.bottom, h)
+
+        # Back to 1120x820: verify initial state matches targets, then overtake p1 with p2 (+40 fruit jump)
+        self.app.win_w, self.app.win_h = 1120, 820
+        self.app.surface = pygame.display.set_mode((1120, 820), pygame.RESIZABLE)
+        self.app._lb_anim_state.clear()
+        self.app._lb_last_render_t = None
+        self.app.render_frame(20.0)
+        p2_start_y = self.app._lb_anim_state["p2"]["display_y"]
+        self.assertGreater(p2_start_y, 0.0)
+        self.assertAlmostEqual(self.app._lb_anim_state["p2"]["display_score"], 80.0, places=2)
+
+        # p2 jumps from 80 -> 130, overtaking p1 (90) to become 1st (target_y == 0)
+        nine_players[1]["score"] = 130
+        self.app.render_frame(20.05)  # 50ms later: mid-flight
+        p2_mid = self.app._lb_anim_state["p2"]
+        self.assertGreater(p2_mid["display_y"], 0.0)
+        self.assertLess(p2_mid["display_y"], p2_start_y)
+        self.assertGreater(p2_mid["display_score"], 80.0)
+        self.assertLess(p2_mid["display_score"], 130.0)
+
+        # Advance 1.0s at 60 FPS -> settles cleanly on target_y=0.0 and display_score=130.0
+        t = 20.05
+        for _ in range(60):
+            t += 1.0 / 60.0
+            self.app.render_frame(t)
+        p2_end = self.app._lb_anim_state["p2"]
+        self.assertAlmostEqual(p2_end["display_y"], 0.0, places=1)
+        self.assertAlmostEqual(p2_end["display_score"], 130.0, places=1)
+
+    def test_lobby_displays_all_five_gamemodes_and_disables_start_for_unplayable(self) -> None:
+        import pygame
+
+        sent_updates: list[dict] = []
+        started: list[bool] = []
+
+        class StubHostClient:
+            def send_update_settings(self, settings: dict, dev_mode: bool = False) -> None:
+                sent_updates.append(dict(settings))
+
+            def send_start_game(self) -> None:
+                started.append(True)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubHostClient()
+        self.app.is_host = True
+        self.app.dev_mode = True
+        self.app.local_player_id = "p1"
+        players = [
+            {"player_id": "p1", "username": "Host", "slot": 0, "is_host": True},
+            {"player_id": "p2", "username": "Guest", "slot": 1, "is_host": False},
+        ]
+        dev_tiles_settings = protocol.validate_lobby_settings(
+            {
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 30,
+                "density_mode": protocol.DENSITY_CUSTOM,
+                "custom_density": 45,
+                "duration_sec": 180,
+                "respawn_fruits": True,
+                "respawn_interval_sec": 20,
+                "fruits_per_wave": 3,
+            },
+            dev_mode=True,
+        )
+        self.app._handle_lobby_state(
+            {
+                "type": "LOBBY_STATE",
+                "room_code": "MB1-five-modes-ABCDEF1234567890",
+                "players": players,
+                "settings": dev_tiles_settings,
+                "dev_mode": True,
+            }
+        )
+
+        expected_mode_cids = ("set_gm_tiles", "set_gm_escape", "set_gm_bullet", "set_gm_hide", "set_gm_ground")
+        # Check all 5 mode buttons render and NO settings control overflows into bottom bar at both 1120x820 and 840x640
+        for w, h in ((1120, 820), (840, 640)):
+            self.app.win_w, self.app.win_h = w, h
+            self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            self.app.render_frame(1.0)
+            for cid in expected_mode_cids:
+                ctrl = next((c for c in self.app.controls if c.cid == cid), None)
+                self.assertIsNotNone(ctrl, f"Missing gamemode button {cid} at {w}x{h}")
+                assert ctrl is not None
+                self.assertTrue(ctrl.enabled)
+            for ctrl in self.app.controls:
+                if ctrl.cid.startswith("set_"):
+                    self.assertLessEqual(ctrl.rect.bottom, h - 80, f"Settings control {ctrl.cid} overflows settings panel at {w}x{h}")
+
+        # Host clicks each unplayable mode -> selectable, sends update, disables Start Match button
+        for cid, mode_id in (
+            ("set_gm_bullet", protocol.MODE_BULLET),
+            ("set_gm_hide", protocol.MODE_HIDE),
+            ("set_gm_ground", protocol.MODE_GROUND),
+        ):
+            self.app.render_frame(1.5)
+            btn = next(c for c in self.app.controls if c.cid == cid)
+            self.app._handle_mouse_click(btn.rect.center)
+            self.assertEqual(self.app.lobby_settings["gamemode"], mode_id)
+            self.assertEqual(sent_updates[-1]["gamemode"], mode_id)
+            self.app.render_frame(1.6)
+            start_btn = next(c for c in self.app.controls if c.cid == "btn_start_match")
+            self.assertFalse(start_btn.enabled, f"Start button must be disabled for unplayable mode {mode_id}")
+            self.app._on_click_start_match()
+            self.assertEqual(started, [])
+
+        # Switching back to Escape Master re-enables Start Match button
+        esc_btn = next(c for c in self.app.controls if c.cid == "set_gm_escape")
+        self.app._handle_mouse_click(esc_btn.rect.center)
+        self.app.render_frame(1.7)
+        start_btn = next(c for c in self.app.controls if c.cid == "btn_start_match")
+        self.assertTrue(start_btn.enabled)
 
 
 if __name__ == "__main__":
