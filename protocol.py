@@ -31,11 +31,56 @@ APP_VERSION = _read_app_version()
 
 MODE_TILES = "TILES_COLORING"
 MODE_ESCAPE = "ESCAPE_MASTER"
-VALID_GAMEMODES = {MODE_TILES, MODE_ESCAPE}
-GAMEMODE_MAX_PLAYERS = {
-    MODE_TILES: TILES_MAX_PLAYERS,
-    MODE_ESCAPE: MAX_PLAYERS,
-}
+MODE_BULLET = "BULLET_ATTACK"
+MODE_HIDE = "HIDE_AND_SEEK"
+MODE_GROUND = "GROUND_DEFENSE"
+
+GAMEMODE_CATALOG = (
+    {
+        "id": MODE_TILES,
+        "name": "TILES COLORING",
+        "playable": True,
+        "max_players": TILES_MAX_PLAYERS,
+        "summary": "Paint floor tiles & collect fruit waves.",
+    },
+    {
+        "id": MODE_ESCAPE,
+        "name": "ESCAPE MASTER",
+        "playable": True,
+        "max_players": MAX_PLAYERS,
+        "summary": "Race from BLUE start to GREEN exit.",
+    },
+    {
+        "id": MODE_BULLET,
+        "name": "BULLET ATTACK",
+        "playable": False,
+        "max_players": MAX_PLAYERS,
+        "summary": "Coming soon — unplayable in this version.",
+    },
+    {
+        "id": MODE_HIDE,
+        "name": "HIDE AND SEEK",
+        "playable": False,
+        "max_players": MAX_PLAYERS,
+        "summary": "Coming soon — unplayable in this version.",
+    },
+    {
+        "id": MODE_GROUND,
+        "name": "GROUND DEFENSE",
+        "playable": False,
+        "max_players": MAX_PLAYERS,
+        "summary": "Coming soon — unplayable in this version.",
+    },
+)
+
+VALID_GAMEMODES = {m["id"] for m in GAMEMODE_CATALOG}
+PLAYABLE_GAMEMODES = {m["id"] for m in GAMEMODE_CATALOG if m["playable"]}
+GAMEMODE_MAX_PLAYERS = {m["id"]: m["max_players"] for m in GAMEMODE_CATALOG}
+
+
+def is_playable_gamemode(gamemode: str) -> bool:
+    """Return True only for gamemodes playable in this version."""
+    return gamemode in PLAYABLE_GAMEMODES
 
 
 def max_players_for_gamemode(gamemode: str) -> int:
@@ -85,7 +130,7 @@ DIR_WALL_BITS = {
     "LEFT": WALL_LEFT,
 }
 
-ALLOWED_CLIENT_TYPES = {"JOIN", "MOVE", "UPDATE_SETTINGS", "START_GAME", "RETURN_LOBBY", "PING"}
+ALLOWED_CLIENT_TYPES = {"JOIN", "MOVE", "UPDATE_SETTINGS", "START_GAME", "RETURN_LOBBY", "ABORT_GAME", "PING"}
 ALLOWED_SERVER_TYPES = {"WELCOME", "LOBBY_STATE", "GAME_START", "STATE_UPDATE", "GAME_OVER", "ERROR", "PONG"}
 
 _SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -259,7 +304,7 @@ def validate_lobby_settings(raw: dict[str, Any], dev_mode: bool = False) -> dict
         "respawn_fruits": respawn_fruits,
         "respawn_interval_sec": interval,
         "fruits_per_wave": per_wave,
-        "max_waves": 5 if respawn_fruits else 0,
+        "max_waves": min(5, max(0, (duration_sec - 1) // interval)) if respawn_fruits else 0,
     }
 
 

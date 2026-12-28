@@ -383,16 +383,16 @@ class TilesColoringModeTests(unittest.TestCase):
         self.assertEqual(st_go["remaining_sec"], 60.0)
         self.assertEqual(st_go["elapsed_ms"], 0)
 
-        # At t0 + 20.0s (17s of play), wave 1 must NOT have spawned yet
+        # At t0 + 20.0s (17s of play), wave 1 must NOT have spawned yet (duration=60, interval=20 -> 2 reachable waves)
         self.assertEqual(match.tick(now=t0 + 20.0), [])
-        self.assertEqual(match.get_state_payload()["waves_left"], 5)
+        self.assertEqual(match.get_state_payload()["waves_left"], 2)
         self.assertEqual(match.get_state_payload()["remaining_sec"], 43.0)
         self.assertEqual(match.get_state_payload()["elapsed_ms"], 17000)
 
         # At t0 + 23.0s (20s of play), wave 1 spawns
         wave_evts = match.tick(now=t0 + 23.0)
         self.assertTrue(any(e["kind"] == "FRUIT_SPAWNED" for e in wave_evts))
-        self.assertEqual(match.get_state_payload()["waves_left"], 4)
+        self.assertEqual(match.get_state_payload()["waves_left"], 1)
 
         # Escape Master: escape_ms excludes 3.0s countdown
         esc_settings = {
@@ -504,6 +504,119 @@ class TilesColoringModeTests(unittest.TestCase):
         self.assertEqual(final_state["finish_reason"], "BOARD_CLEARED")
         self.assertEqual(final_state["waves_left"], 0)
         self.assertEqual(final_state["fruits"], [])
+
+    def test_respawn_fruit_waves_sample_uniformly_across_claimed_and_unclaimed_tiles(self):
+        settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": 10,
+            "density_mode": protocol.DENSITY_SPARSE,
+            "duration_sec": 120,
+            "respawn_fruits": True,
+            "respawn_interval_sec": 10,
+            "fruits_per_wave": 10,
+            "max_waves": 5,
+        }
+        on_painted = 0
+        on_unpainted = 0
+        for seed in range(1, 6):
+            match = maze_engine.MazeMatch(settings, _make_players(2), seed=seed)
+            # Initial t=0 fruits must not land on player spawn coordinates
+            spawn_coords = {(p.x, p.y) for p in match.players}
+            for pos in match.fruits:
+                self.assertNotIn(pos, spawn_coords)
+
+            # Paint half the board while leaving half unpainted
+            for pos in match.floor_tiles[:50]:
+                match.painted[pos] = 0
+            evts = match.tick(now=match.start_time + 10.0)
+            spawned = [(e["x"], e["y"]) for e in evts if e["kind"] == "FRUIT_SPAWNED"]
+            self.assertEqual(len(spawned), 10)
+            for pos in spawned:
+                if pos in match.painted:
+                    on_painted += 1
+                else:
+                    on_unpainted += 1
+
+        # With 50% painted and 50 spawned fruits, both pools must receive substantial spawns
+        self.assertGreater(on_painted, 5)
+        self.assertGreater(on_unpainted, 5)
+
+    def test_tiles_coloring_clamps_unreachable_waves_and_finishes_board_cleared(self):
+        # Case 1: interval >= duration -> 0 reachable waves, ends immediately when board & initial fruits cleared
+        zero_wave_settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": 10,
+            "density_mode": protocol.DENSITY_CUSTOM,
+            "custom_density": 5,
+            "duration_sec": 60,
+            "respawn_fruits": True,
+            "respawn_interval_sec": 60,
+            "fruits_per_wave": 1,
+            "max_waves": 5,
+        }
+        m_zero = maze_engine.MazeMatch(zero_wave_settings, _make_players(2), seed=401)
+        self.assertEqual(m_zero.max_waves, 0)
+        self.assertEqual(m_zero.get_state_payload()["waves_left"], 0)
+        m_zero.fruits.clear()
+        for pos in m_zero.floor_tiles:
+            m_zero.painted[pos] = 0
+        # Calling tick() when all tiles painted, no fruits, 0 waves left finishes with BOARD_CLEARED
+        m_zero.tick(now=m_zero.start_time + 5.0)
+        self.assertTrue(m_zero.finished)
+        self.assertEqual(m_zero.finish_reason, "BOARD_CLEARED")
+
+        # Case 2: duration=60, interval=25 -> only 2 reachable waves (25s, 50s); clears immediately after wave 2
+        two_wave_settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": 10,
+            "density_mode": protocol.DENSITY_CUSTOM,
+            "custom_density": 5,
+            "duration_sec": 60,
+            "respawn_fruits": True,
+            "respawn_interval_sec": 25,
+            "fruits_per_wave": 1,
+            "max_waves": 5,
+        }
+        m_two = maze_engine.MazeMatch(two_wave_settings, _make_players(2), seed=402)
+        self.assertEqual(m_two.max_waves, 2)
+        t0 = m_two.start_time
+        m_two.fruits.clear()
+        for pos in m_two.floor_tiles:
+            m_two.painted[pos] = 0
+        m_two.tick(now=t0 + 10.0)
+        self.assertFalse(m_two.finished)
+
+        for wave_num in (1, 2):
+            wt = t0 + wave_num * 25.0
+            evts = m_two.tick(now=wt)
+            sf = next(e for e in evts if e["kind"] == "FRUIT_SPAWNED")
+            p0 = next(p for p in m_two.players if p.player_id == "p0")
+            for step in _shortest_direction_path(m_two.walls, (p0.x, p0.y), (sf["x"], sf["y"])):
+                m_two.apply_move("p0", step, now=wt + 1.0)
+        self.assertTrue(m_two.finished)
+        self.assertEqual(m_two.finish_reason, "BOARD_CLEARED")
+        self.assertEqual(m_two.get_state_payload()["waves_left"], 0)
+
+        # Case 3: remove_player() also re-evaluates BOARD_CLEARED cleanly
+        m_rem = maze_engine.MazeMatch(zero_wave_settings, _make_players(2), seed=403)
+        m_rem.fruits.clear()
+        for pos in m_rem.floor_tiles:
+            m_rem.painted[pos] = 0
+        m_rem.remove_player("p1")
+        self.assertTrue(m_rem.finished)
+        self.assertEqual(m_rem.finish_reason, "BOARD_CLEARED")
+
+    def test_unplayable_coming_soon_gamemodes_raise_value_error(self):
+        for mode in (protocol.MODE_BULLET, protocol.MODE_HIDE, protocol.MODE_GROUND):
+            with self.subTest(gamemode=mode):
+                settings = {
+                    "gamemode": mode,
+                    "grid_size": 20,
+                    "density_mode": protocol.DENSITY_SPARSE,
+                    "duration_sec": 120,
+                }
+                with self.assertRaises(ValueError):
+                    maze_engine.MazeMatch(settings, _make_players(2), seed=404)
 
 
 class EscapeMasterModeTests(unittest.TestCase):

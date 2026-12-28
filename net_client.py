@@ -132,6 +132,9 @@ class GameClient:
     def send_return_lobby(self) -> None:
         self._enqueue({"type": "RETURN_LOBBY"})
 
+    def send_abort_game(self) -> None:
+        self._enqueue({"type": "ABORT_GAME"})
+
     def poll_events(self) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
         while True:

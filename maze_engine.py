@@ -274,8 +274,8 @@ class MazeMatch:
         self.rng = random.Random(seed)
         self.settings = dict(settings)
         self.gamemode: str = self.settings.get("gamemode", protocol.MODE_TILES)
-        if self.gamemode not in protocol.VALID_GAMEMODES:
-            raise ValueError(f"Unsupported gamemode: {self.gamemode!r}")
+        if self.gamemode not in protocol.PLAYABLE_GAMEMODES:
+            raise ValueError(f"Unsupported or unplayable gamemode: {self.gamemode!r}")
 
         max_players = protocol.max_players_for_gamemode(self.gamemode)
         if not (1 <= len(players) <= max_players):
@@ -320,7 +320,13 @@ class MazeMatch:
         if self.gamemode == protocol.MODE_TILES:
             if bool(self.settings.get("respawn_fruits", False)):
                 raw_waves = self.settings.get("max_waves", 5)
-                self.max_waves = int(raw_waves) if isinstance(raw_waves, int) and raw_waves > 0 else 5
+                raw_max = int(raw_waves) if isinstance(raw_waves, int) and not isinstance(raw_waves, bool) and raw_waves > 0 else 5
+                reachable_waves = (
+                    max(0, int((self.duration_sec - 1e-6) // self.respawn_interval_sec))
+                    if self.respawn_interval_sec > 0
+                    else 0
+                )
+                self.max_waves = min(raw_max, reachable_waves)
 
             spawns = list(_tiles_spawn_coords(w, h, len(players)))
             self.rng.shuffle(spawns)
@@ -443,23 +449,14 @@ class MazeMatch:
 
     def _spawn_fruit_wave(self) -> list[dict[str, Any]]:
         occupied = {(p.x, p.y) for p in self.players} | set(self.fruits.keys())
-        unpainted_pool = [
-            pos for pos in self.floor_tiles if pos not in occupied and pos not in self.painted
-        ]
-        painted_pool = [
-            pos for pos in self.floor_tiles if pos not in occupied and pos in self.painted
-        ]
-        self.rng.shuffle(unpainted_pool)
-        self.rng.shuffle(painted_pool)
+        pool = [pos for pos in self.floor_tiles if pos not in occupied]
+        self.rng.shuffle(pool)
 
         events: list[dict[str, Any]] = []
         for _ in range(self.fruits_per_wave):
-            if unpainted_pool:
-                pos = unpainted_pool.pop()
-            elif painted_pool:
-                pos = painted_pool.pop()
-            else:
+            if not pool:
                 break
+            pos = pool.pop()
             fid = self._next_fruit_id
             self._next_fruit_id += 1
             self.fruits[pos] = fid

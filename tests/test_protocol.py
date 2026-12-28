@@ -122,6 +122,60 @@ class ProtocolContractTests(unittest.TestCase):
         self.assertEqual(protocol.DIR_WALL_BITS["LEFT"], protocol.WALL_LEFT)
         self.assertEqual(protocol.default_lobby_settings()["custom_density"], 35)
 
+    def test_gamemode_catalog_five_modes_order_playability_and_caps(self):
+        expected_ids = [
+            protocol.MODE_TILES,
+            protocol.MODE_ESCAPE,
+            protocol.MODE_BULLET,
+            protocol.MODE_HIDE,
+            protocol.MODE_GROUND,
+        ]
+        self.assertEqual(
+            expected_ids,
+            ["TILES_COLORING", "ESCAPE_MASTER", "BULLET_ATTACK", "HIDE_AND_SEEK", "GROUND_DEFENSE"],
+        )
+        self.assertEqual([m["id"] for m in protocol.GAMEMODE_CATALOG], expected_ids)
+        self.assertEqual(
+            [m["name"] for m in protocol.GAMEMODE_CATALOG],
+            ["TILES COLORING", "ESCAPE MASTER", "BULLET ATTACK", "HIDE AND SEEK", "GROUND DEFENSE"],
+        )
+        self.assertEqual(protocol.VALID_GAMEMODES, set(expected_ids))
+        self.assertEqual(protocol.PLAYABLE_GAMEMODES, {protocol.MODE_TILES, protocol.MODE_ESCAPE})
+
+        self.assertTrue(protocol.is_playable_gamemode(protocol.MODE_TILES))
+        self.assertTrue(protocol.is_playable_gamemode(protocol.MODE_ESCAPE))
+        for mode in (protocol.MODE_BULLET, protocol.MODE_HIDE, protocol.MODE_GROUND, "UNKNOWN_MODE"):
+            self.assertFalse(protocol.is_playable_gamemode(mode))
+
+        self.assertEqual(protocol.max_players_for_gamemode(protocol.MODE_TILES), 6)
+        for mode in (protocol.MODE_ESCAPE, protocol.MODE_BULLET, protocol.MODE_HIDE, protocol.MODE_GROUND):
+            self.assertEqual(protocol.max_players_for_gamemode(mode), 9)
+            cfg = protocol.validate_lobby_settings({"gamemode": mode})
+            self.assertEqual(cfg["gamemode"], mode)
+
+    def test_validate_lobby_settings_clamps_max_waves_to_reachable_waves(self):
+        cases = [
+            (60, False, 20, False, 0),
+            (60, True, None, False, 5),   # normal interval = 10 -> (60-1)//10 = 5
+            (60, True, 20, True, 2),      # waves at 20s, 40s (60s unreachable)
+            (60, True, 30, True, 1),      # wave at 30s (60s unreachable)
+            (60, True, 60, True, 0),      # 60s >= duration_sec -> 0 waves
+            (60, True, 300, True, 0),     # 300s >= duration_sec -> 0 waves
+            (180, True, 15, True, 5),     # 11 reachable, capped at 5
+        ]
+        for duration, respawn, interval, dev_mode, expected_waves in cases:
+            with self.subTest(duration=duration, respawn=respawn, interval=interval, dev_mode=dev_mode):
+                raw = {"gamemode": protocol.MODE_TILES, "duration_sec": duration, "respawn_fruits": respawn}
+                if interval is not None:
+                    raw["respawn_interval_sec"] = interval
+                cfg = protocol.validate_lobby_settings(raw, dev_mode=dev_mode)
+                self.assertEqual(cfg["max_waves"], expected_waves)
+
+    def test_abort_game_is_allowed_client_packet(self):
+        self.assertIn("ABORT_GAME", protocol.ALLOWED_CLIENT_TYPES)
+        pkt = protocol.parse_packet(json.dumps({"type": "ABORT_GAME"}), protocol.ALLOWED_CLIENT_TYPES)
+        self.assertEqual(pkt["type"], "ABORT_GAME")
+
 
 if __name__ == "__main__":
     unittest.main()

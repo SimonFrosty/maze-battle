@@ -539,6 +539,97 @@ class NetworkingIntegrationTests(unittest.TestCase):
         self.assertEqual(host.state, "POST_GAME")
         self.assertIn(err["error"]["code"], ("GAME_IN_PROGRESS", "VALIDATION_ERROR"))
 
+    def test_host_only_abort_game_returns_all_clients_to_lobby_without_game_over(self) -> None:
+        host = self._make_host("Alice", use_tunnel=False)
+        info = host.start()
+        c_host = self._make_client()
+        c_guest = self._make_client()
+        c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+        c_guest.connect(info["room_code"], "Bob")
+
+        # Drain initial LOBBY_STATE events
+        wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: len(e["players"]) == 2)
+        wait_for_event(c_guest, "LOBBY_STATE", predicate=lambda e: len(e["players"]) == 2)
+
+        # In LOBBY: guest gets FORBIDDEN, host gets VALIDATION_ERROR
+        c_guest.send_abort_game()
+        err_g_lobby = wait_for_event(c_guest, "ERROR")
+        self.assertEqual(err_g_lobby["error"]["code"], "FORBIDDEN")
+
+        c_host.send_abort_game()
+        err_h_lobby = wait_for_event(c_host, "ERROR")
+        self.assertEqual(err_h_lobby["error"]["code"], "VALIDATION_ERROR")
+
+        # Start match
+        c_host.send_start_game()
+        wait_for_event(c_host, "GAME_START")
+        wait_for_event(c_guest, "GAME_START")
+        self.assertEqual(host.state, "IN_GAME")
+
+        # Guest cannot abort mid-match
+        c_guest.send_abort_game()
+        err_g_game = wait_for_event(c_guest, "ERROR")
+        self.assertEqual(err_g_game["error"]["code"], "FORBIDDEN")
+        self.assertEqual(host.state, "IN_GAME")
+
+        # Host aborts mid-match -> both clients receive LOBBY_STATE immediately with NO GAME_OVER
+        c_host.poll_events()
+        c_guest.poll_events()
+        c_host.send_abort_game()
+        lobby_h = wait_for_event(c_host, "LOBBY_STATE")
+        lobby_g = wait_for_event(c_guest, "LOBBY_STATE")
+        self.assertEqual(len(lobby_h["players"]), 2)
+        self.assertEqual(len(lobby_g["players"]), 2)
+        self.assertEqual(host.state, "LOBBY")
+        self.assertIsNone(host.match)
+
+        time.sleep(0.12)
+        leftover_h = c_host.poll_events()
+        leftover_g = c_guest.poll_events()
+        self.assertFalse(any(e["type"] == "GAME_OVER" for e in leftover_h + leftover_g))
+
+        # Room can start another match cleanly after abort; POST_GAME rejects ABORT_GAME
+        c_host.send_start_game()
+        wait_for_event(c_host, "GAME_START")
+        wait_for_event(c_guest, "GAME_START")
+        c_host.send_move("RIGHT")
+        c_host.send_move("RIGHT")
+        wait_for_event(c_host, "GAME_OVER")
+        self.assertEqual(host.state, "POST_GAME")
+        c_host.send_abort_game()
+        err_post = wait_for_event(c_host, "ERROR")
+        self.assertEqual(err_post["error"]["code"], "VALIDATION_ERROR")
+
+    def test_coming_soon_gamemodes_selectable_in_lobby_but_blocked_on_start_game(self) -> None:
+        host = self._make_host("Alice", use_tunnel=False)
+        info = host.start()
+        c_host = self._make_client()
+        c_guest = self._make_client()
+        c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+        c_guest.connect(info["room_code"], "Bob")
+
+        for mode in (protocol.MODE_BULLET, protocol.MODE_HIDE, protocol.MODE_GROUND):
+            with self.subTest(gamemode=mode):
+                c_host.send_update_settings(
+                    {"gamemode": mode, "grid_size": 25, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120}
+                )
+                lobby_g = wait_for_event(c_guest, "LOBBY_STATE", predicate=lambda e: e["settings"]["gamemode"] == mode)
+                self.assertEqual(lobby_g["settings"]["gamemode"], mode)
+
+                c_host.send_start_game()
+                err = wait_for_event(c_host, "ERROR")
+                self.assertEqual(err["error"]["code"], "MODE_UNAVAILABLE")
+                self.assertEqual(host.state, "LOBBY")
+                self.assertIsNone(host.match)
+
+        # Switching back to a playable mode starts cleanly
+        c_host.send_update_settings(
+            {"gamemode": protocol.MODE_TILES, "grid_size": 25, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120}
+        )
+        wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: e["settings"]["gamemode"] == protocol.MODE_TILES)
+        c_host.send_start_game()
+        wait_for_event(c_host, "GAME_START")
+
 
 if __name__ == "__main__":
     unittest.main()

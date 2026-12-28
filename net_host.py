@@ -543,6 +543,12 @@ class GameHostServer:
             if self.state == "IN_GAME":
                 await self._send_json(session.ws, protocol.make_error_packet("GAME_IN_PROGRESS", "Match is already active."))
                 return
+            if not protocol.is_playable_gamemode(self.settings["gamemode"]):
+                await self._send_json(
+                    session.ws,
+                    protocol.make_error_packet("MODE_UNAVAILABLE", "Selected gamemode is coming soon and not playable yet."),
+                )
+                return
             cap = protocol.max_players_for_gamemode(self.settings["gamemode"])
             if not (protocol.MIN_PLAYERS <= len(self._clients) <= cap):
                 await self._send_json(
@@ -559,6 +565,19 @@ class GameHostServer:
         if pkt_type == "RETURN_LOBBY":
             if not session.is_host:
                 await self._send_json(session.ws, protocol.make_error_packet("FORBIDDEN", "Only the host may return to lobby."))
+                return
+            self._cancel_tick_task()
+            self.match = None
+            self.state = "LOBBY"
+            self._broadcast_json(self._lobby_payload())
+            return
+
+        if pkt_type == "ABORT_GAME":
+            if not session.is_host:
+                await self._send_json(session.ws, protocol.make_error_packet("FORBIDDEN", "Only the host may abort the match."))
+                return
+            if self.state != "IN_GAME":
+                await self._send_json(session.ws, protocol.make_error_packet("VALIDATION_ERROR", "No active match to abort."))
                 return
             self._cancel_tick_task()
             self.match = None
