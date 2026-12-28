@@ -475,6 +475,75 @@
       align-items: center;
     }
 
+    .gamemode-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+      width: 100%;
+    }
+
+    .gamemode-chip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 9px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-dim);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 700;
+      min-width: 0;
+    }
+
+    .gamemode-chip.is-soon {
+      color: var(--text-muted);
+    }
+
+    .gamemode-chip.is-selected {
+      background: var(--bg-active);
+      border: 2px solid var(--text-accent);
+      color: var(--text-accent);
+      padding: 5px 8px;
+    }
+
+    .gamemode-chip.is-selected.is-soon {
+      background: #241e0e;
+      border-color: var(--text-warn);
+      color: var(--text-warn);
+    }
+
+    .gamemode-soon-tag {
+      font-size: 10px;
+      color: var(--text-warn);
+      flex-shrink: 0;
+    }
+
+    .coming-soon-card {
+      padding: 12px 14px;
+      background: #1c180c;
+      border: 1px solid var(--text-warn);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .coming-soon-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-warn);
+    }
+
+    .coming-soon-summary {
+      font-size: 13px;
+      color: var(--text-primary);
+    }
+
+    .coming-soon-note {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
     .lobby-footer {
       display: flex;
       flex-wrap: wrap;
@@ -558,21 +627,12 @@
       margin-top: 2px;
     }
 
-    .hud-strip {
+    .game-arena {
+      flex: 1;
       display: flex;
-      flex-wrap: wrap;
-      gap: 8px 14px;
-      align-items: center;
-      background: var(--bg-panel);
-      border: 1px solid var(--border-dim);
-      padding: 5px 12px;
-      font-size: 13px;
-    }
-
-    .hud-player-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
+      align-items: stretch;
+      gap: 14px;
+      min-height: 0;
     }
 
     .board-stage {
@@ -581,8 +641,101 @@
       align-items: center;
       justify-content: center;
       min-height: 220px;
+      min-width: 0;
       position: relative;
       overflow: hidden;
+    }
+
+    .live-leaderboard {
+      width: 228px;
+      flex: 0 0 228px;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding-top: 8px;
+    }
+
+    .live-lb-header {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+      letter-spacing: 0.06em;
+      padding: 0 6px 6px;
+      border-bottom: 1px solid #2a323e;
+      margin-bottom: 6px;
+    }
+
+    .live-lb-rows {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .live-lb-row {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      padding: 4px 8px 4px 10px;
+      background: rgba(16, 19, 26, 0.72);
+      border-left: 2px solid #343c4a;
+      will-change: transform;
+      pointer-events: none;
+    }
+
+    .live-lb-row.is-you {
+      background: rgba(24, 34, 48, 0.88);
+      border-left-width: 3px;
+      outline: 1px solid rgba(90, 140, 185, 0.5);
+      outline-offset: -1px;
+    }
+
+    .live-lb-top {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .live-lb-ord {
+      flex: 0 0 32px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .live-lb-name {
+      flex: 1;
+      min-width: 0;
+      font-size: 13px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .live-lb-bottom {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-left: 4px;
+    }
+
+    .live-lb-metric {
+      font-size: 13px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .game-footer {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      padding-top: 2px;
     }
 
     #maze-canvas {
@@ -730,6 +883,26 @@
       }
     }
 
+    @media (max-width: 680px) {
+      .game-arena {
+        flex-direction: column;
+        gap: 8px;
+      }
+      .live-leaderboard {
+        width: 100%;
+        flex: 0 0 auto;
+        padding-top: 0;
+      }
+      .live-lb-rows {
+        min-height: 156px;
+        max-height: 220px;
+        overflow-y: auto;
+      }
+      .gamemode-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
     @media (max-width: 640px) {
       body {
         padding: 8px 10px;
@@ -855,10 +1028,19 @@
         <button type="button" class="btn btn-sm btn-danger" id="btn-leave-game">[ LEAVE ]</button>
       </div>
 
-      <div class="hud-strip" id="hud-strip"></div>
+      <div class="game-arena">
+        <div class="board-stage" id="board-stage">
+          <canvas id="maze-canvas" aria-label="Maze Battle game board"></canvas>
+        </div>
 
-      <div class="board-stage" id="board-stage">
-        <canvas id="maze-canvas" aria-label="Maze Battle game board"></canvas>
+        <aside class="live-leaderboard" id="live-leaderboard" aria-label="Live Rankings">
+          <div class="live-lb-header">RANKINGS</div>
+          <div class="live-lb-rows" id="live-lb-rows"></div>
+        </aside>
+      </div>
+
+      <div class="game-footer hidden" id="game-footer">
+        <button type="button" class="btn btn-sm btn-danger hidden" id="btn-abort-game">[ ABORT GAME ]</button>
       </div>
 
       <div class="dpad-wrap" aria-label="Touch directional pad">
@@ -905,6 +1087,51 @@
     const MAX_PLAYERS = 9;
     const MODE_TILES = "TILES_COLORING";
     const MODE_ESCAPE = "ESCAPE_MASTER";
+    const MODE_BULLET = "BULLET_ATTACK";
+    const MODE_HIDE = "HIDE_AND_SEEK";
+    const MODE_GROUND = "GROUND_DEFENSE";
+
+    const GAMEMODE_CATALOG = [
+      {
+        id: MODE_TILES,
+        name: "TILES COLORING",
+        playable: true,
+        max_players: TILES_MAX_PLAYERS,
+        summary: "Paint floor tiles & collect fruit waves.",
+      },
+      {
+        id: MODE_ESCAPE,
+        name: "ESCAPE MASTER",
+        playable: true,
+        max_players: MAX_PLAYERS,
+        summary: "Race from BLUE start to GREEN exit.",
+      },
+      {
+        id: MODE_BULLET,
+        name: "BULLET ATTACK",
+        playable: false,
+        max_players: MAX_PLAYERS,
+        summary: "Coming soon — unplayable in this version.",
+      },
+      {
+        id: MODE_HIDE,
+        name: "HIDE AND SEEK",
+        playable: false,
+        max_players: MAX_PLAYERS,
+        summary: "Coming soon — unplayable in this version.",
+      },
+      {
+        id: MODE_GROUND,
+        name: "GROUND DEFENSE",
+        playable: false,
+        max_players: MAX_PLAYERS,
+        summary: "Coming soon — unplayable in this version.",
+      },
+    ];
+
+    const PLAYABLE_GAMEMODES = new Set(GAMEMODE_CATALOG.filter((m) => m.playable).map((m) => m.id));
+    const GAMEMODE_MAX_PLAYERS = Object.fromEntries(GAMEMODE_CATALOG.map((m) => [m.id, m.max_players]));
+
     const DENSITY_SPARSE = "SPARSE";
     const DENSITY_DENSE = "DENSE";
     const DENSITY_CUSTOM = "CUSTOM";
@@ -951,6 +1178,12 @@
     const WALL_WHITE = "#eef2f6";
     const BORDER_BRIGHT = "#f2f5fa";
 
+    const RANK_GOLD = "#facc15";
+    const RANK_SILVER = "#c0cad8";
+    const RANK_BRONZE = "#ea883a";
+    const RANK_WHITE = "#f2f5fa";
+    const DIM_TILE_WEIGHT = 0.42;
+
     const SPAWN_ANIM_SEC = 0.28;
     const COLLECT_ANIM_SEC = 0.25;
     const YOU_FADE_SEC = 1.6;
@@ -980,7 +1213,7 @@
       return `rgb(${r}, ${g}, ${b})`;
     }
 
-    const DIM_SLOT_COLORS = PLAYER_SLOTS.map((s) => mixFloorColor(s.rgb, 0.56));
+    const DIM_SLOT_COLORS = PLAYER_SLOTS.map((s) => mixFloorColor(s.rgb, DIM_TILE_WEIGHT));
     const BRIGHT_SLOT_COLORS = PLAYER_SLOTS.map((s) => brightTileColor(s.rgb, 0.18));
 
     function slotInfo(slot) {
@@ -988,8 +1221,94 @@
       return PLAYER_SLOTS[idx];
     }
 
+    function isPlayableGamemode(gamemode) {
+      return PLAYABLE_GAMEMODES.has(gamemode);
+    }
+
     function maxPlayersForGamemode(gamemode) {
-      return gamemode === MODE_TILES ? TILES_MAX_PLAYERS : MAX_PLAYERS;
+      return GAMEMODE_MAX_PLAYERS[gamemode] ?? MAX_PLAYERS;
+    }
+
+    function formatOrdinal(rank) {
+      const n = Math.max(1, Math.floor(Number(rank) || 1));
+      const rem100 = n % 100;
+      if (rem100 >= 11 && rem100 <= 13) return `${n}th`;
+      const suffixes = { 1: "st", 2: "nd", 3: "rd" };
+      return `${n}${suffixes[n % 10] || "th"}`;
+    }
+
+    function medalColorForRank(rank) {
+      if (rank === 1) return RANK_GOLD;
+      if (rank === 2) return RANK_SILVER;
+      if (rank === 3) return RANK_BRONZE;
+      return RANK_WHITE;
+    }
+
+    function computeLiveRankings(players, gamemode) {
+      const list = Array.isArray(players) ? players.slice() : [];
+      if (gamemode === MODE_TILES) {
+        list.sort((a, b) => {
+          const scoreDiff = Number(b.score || 0) - Number(a.score || 0);
+          if (scoreDiff !== 0) return scoreDiff;
+          const nameDiff = String(a.username || "").localeCompare(String(b.username || ""));
+          if (nameDiff !== 0) return nameDiff;
+          return Number(a.slot || 0) - Number(b.slot || 0);
+        });
+      } else {
+        list.sort((a, b) => {
+          const aEsc = a.escaped ? 0 : 1;
+          const bEsc = b.escaped ? 0 : 1;
+          if (aEsc !== bEsc) return aEsc - bEsc;
+          const aMs = a.escaped && a.escape_ms != null ? Number(a.escape_ms) : Infinity;
+          const bMs = b.escaped && b.escape_ms != null ? Number(b.escape_ms) : Infinity;
+          if (aMs !== bMs) return aMs - bMs;
+          const nameDiff = String(a.username || "").localeCompare(String(b.username || ""));
+          if (nameDiff !== 0) return nameDiff;
+          return Number(a.slot || 0) - Number(b.slot || 0);
+        });
+      }
+
+      const tieKey = (p) => {
+        if (gamemode === MODE_TILES) return `T:${Number(p.score || 0)}`;
+        return p.escaped && p.escape_ms != null ? `E:0:${Number(p.escape_ms)}` : "E:1";
+      };
+
+      let currentRank = 1;
+      return list.map((p, idx) => {
+        if (idx > 0 && tieKey(p) !== tieKey(list[idx - 1])) {
+          currentRank = idx + 1;
+        }
+        return { ...p, rank: currentRank };
+      });
+    }
+
+    function stepLeaderboardAnimState(animMap, ranked, rowPitch, dt) {
+      const posAlpha = dt > 0 ? 1 - Math.exp(-12 * dt) : 0;
+      const scoreAlpha = dt > 0 ? 1 - Math.exp(-14 * dt) : 0;
+      const activePids = new Set();
+
+      for (let i = 0; i < ranked.length; i++) {
+        const entry = ranked[i];
+        const pid = String(entry.player_id ?? i);
+        activePids.add(pid);
+        const targetY = i * rowPitch;
+        const targetScore = Number(entry.score || 0);
+        let st = animMap.get(pid);
+        if (!st) {
+          st = { displayY: targetY, displayScore: targetScore };
+          animMap.set(pid, st);
+        } else if (dt > 0) {
+          const ny = st.displayY + (targetY - st.displayY) * posAlpha;
+          st.displayY = Math.abs(targetY - ny) < 0.25 ? targetY : ny;
+          const ns = st.displayScore + (targetScore - st.displayScore) * scoreAlpha;
+          st.displayScore = Math.abs(targetScore - ns) < 0.15 ? targetScore : ns;
+        }
+      }
+
+      for (const pid of Array.from(animMap.keys())) {
+        if (!activePids.has(pid)) animMap.delete(pid);
+      }
+      return activePids;
     }
 
     function sanitizeUsername(name) {
@@ -1333,6 +1652,7 @@
       connected: false,
 
       localPlayerId: null,
+      isHost: false,
       roomCode: "",
       localRoomCode: "",
       tunnelActive: false,
@@ -1375,6 +1695,9 @@
       paintedCacheKey: "",
       paintedDirtyQueue: [],
       rafId: null,
+      lbAnimState: new Map(),
+      lbRowNodes: new Map(),
+      lbLastFrameSec: null,
 
       // Leaderboard
       gameOverData: null,
@@ -1414,10 +1737,13 @@
       hudMe: document.getElementById("hud-me"),
       hudTimer: document.getElementById("hud-timer"),
       hudSub: document.getElementById("hud-sub"),
-      hudStrip: document.getElementById("hud-strip"),
       btnLeaveGame: document.getElementById("btn-leave-game"),
       boardStage: document.getElementById("board-stage"),
       canvas: document.getElementById("maze-canvas"),
+      liveLeaderboard: document.getElementById("live-leaderboard"),
+      liveLbRows: document.getElementById("live-lb-rows"),
+      gameFooter: document.getElementById("game-footer"),
+      btnAbortGame: document.getElementById("btn-abort-game"),
 
       lbTitle: document.getElementById("lb-title"),
       lbMode: document.getElementById("lb-mode"),
@@ -1509,10 +1835,14 @@
       }
 
       state.localPlayerId = null;
+      state.isHost = false;
       state.lobbyPlayers = [];
       state.roomCode = "";
       state.localRoomCode = "";
       state.lobbyDevMode = false;
+      resetLiveLeaderboard();
+      el.btnAbortGame.classList.add("hidden");
+      el.gameFooter.classList.add("hidden");
       el.inputUsername.disabled = false;
       el.inputRoomCode.disabled = false;
       el.btnPaste.disabled = false;
@@ -1656,6 +1986,7 @@
           state.busy = false;
           state.connected = true;
           state.localPlayerId = pkt.player_id ? String(pkt.player_id) : null;
+          state.isHost = Boolean(pkt.is_host);
           if (pkt.room_code) state.roomCode = String(pkt.room_code);
           if (pkt.local_room_code) state.localRoomCode = String(pkt.local_room_code);
           if (pkt.lobby && typeof pkt.lobby === "object") {
@@ -1708,8 +2039,29 @@
       if (pkt.settings && typeof pkt.settings === "object") {
         state.lobbySettings = { ...defaultSettings(), ...pkt.settings };
       }
+      if ("is_host" in pkt) {
+        state.isHost = Boolean(pkt.is_host);
+      } else if (state.localPlayerId && state.lobbyPlayers.length > 0) {
+        const selfLobby = state.lobbyPlayers.find((p) => p && p.player_id === state.localPlayerId);
+        if (selfLobby && "is_host" in selfLobby) {
+          state.isHost = Boolean(selfLobby.is_host);
+        }
+      }
       state.lobbyDevMode = Boolean(pkt.dev_mode);
       updateDevBadge();
+
+      // Cleanly tear down active match state on Host ABORT_GAME or Return to Lobby
+      stopGameLoop();
+      state.escConfirmUntil = 0;
+      state.predChain = [];
+      state.serverCountdown = 0;
+      state.goAnimStart = null;
+      state.youFadeStart = null;
+      el.escapeBanner.classList.add("hidden");
+      el.btnAbortGame.classList.add("hidden");
+      el.gameFooter.classList.add("hidden");
+      resetLiveLeaderboard();
+
       if (state.screen !== "LOBBY") switchScreen("LOBBY");
       renderLobby();
     }
@@ -1779,13 +2131,71 @@
         el.lobbyRoster.appendChild(row);
       }
 
-      // Settings summary (read-only on browser guest client)
+      // Settings summary (read-only on browser guest client) + 5-gamemode catalog grid
       const s = state.lobbySettings;
+      const gmMeta = GAMEMODE_CATALOG.find((m) => m.id === gm) || GAMEMODE_CATALOG[0];
+      const playable = isPlayableGamemode(gm);
       el.lobbySettingsTitle.textContent = "[ MATCH SETTINGS (READ-ONLY) ]";
       el.lobbySettings.textContent = "";
 
+      const gmHeader = document.createElement("div");
+      gmHeader.className = "setting-key";
+      gmHeader.textContent = "GAMEMODES:";
+      el.lobbySettings.appendChild(gmHeader);
+
+      const gmGrid = document.createElement("div");
+      gmGrid.className = "gamemode-grid";
+      for (const meta of GAMEMODE_CATALOG) {
+        const chip = document.createElement("div");
+        const selected = gm === meta.id;
+        chip.className = `gamemode-chip${selected ? " is-selected" : ""}${meta.playable ? "" : " is-soon"}`;
+        if (selected) chip.setAttribute("aria-current", "true");
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = meta.name;
+        chip.appendChild(nameSpan);
+        if (!meta.playable) {
+          const soonSpan = document.createElement("span");
+          soonSpan.className = "gamemode-soon-tag";
+          soonSpan.textContent = "[SOON]";
+          chip.appendChild(soonSpan);
+        }
+        gmGrid.appendChild(chip);
+      }
+      el.lobbySettings.appendChild(gmGrid);
+
+      if (!playable) {
+        const card = document.createElement("div");
+        card.className = "coming-soon-card";
+
+        const titleEl = document.createElement("div");
+        titleEl.className = "coming-soon-title";
+        titleEl.textContent = `[ COMING SOON ] ${gmMeta.name}`;
+
+        const sumEl = document.createElement("div");
+        sumEl.className = "coming-soon-summary";
+        sumEl.textContent = gmMeta.summary;
+
+        const noteEl = document.createElement("div");
+        noteEl.className = "coming-soon-note";
+        noteEl.textContent = "Unplayable in this build — gameplay rules coming soon.";
+
+        card.appendChild(titleEl);
+        card.appendChild(sumEl);
+        card.appendChild(noteEl);
+        el.lobbySettings.appendChild(card);
+
+        el.lobbyWaitingMsg.textContent = "HOST PREVIEWING COMING SOON MODE...";
+        el.lobbyWaitingMsg.style.color = "var(--text-warn)";
+        el.lobbyWaitingMsg.style.borderColor = "var(--text-warn)";
+        return;
+      }
+
+      el.lobbyWaitingMsg.textContent = "WAITING FOR HOST TO START...";
+      el.lobbyWaitingMsg.style.color = "";
+      el.lobbyWaitingMsg.style.borderColor = "";
+
       const rows = [
-        ["GAMEMODE", gm === MODE_TILES ? "TILES COLORING" : "ESCAPE MASTER"],
+        ["GAMEMODE", gmMeta.name],
         ["PLAYER CAP", `${cap} PLAYERS MAX`],
         ["MAZE SIZE", `${s.grid_size} x ${s.grid_size}`],
         [
@@ -1870,6 +2280,7 @@
       state.lastCountdownDigit = 0;
       state.goAnimStart = null;
       state.youFadeStart = null;
+      resetLiveLeaderboard();
 
       if (pkt.state && typeof pkt.state === "object") {
         applyStateUpdate(pkt.state, true);
@@ -1884,8 +2295,11 @@
         state.fruitSpawnAnims.set(`${f.x},${f.y}`, now);
       }
 
+      el.btnAbortGame.classList.toggle("hidden", !state.isHost);
+      el.gameFooter.classList.toggle("hidden", !state.isHost);
       switchScreen("GAME");
       renderHud();
+      updateLiveLeaderboard(now);
 
       if (state.serverCountdown > 0) {
         const d = Math.ceil(state.serverCountdown);
@@ -2047,30 +2461,166 @@
         el.hudSub.textContent = `ESCAPE MASTER  |  ESCAPED: ${escCount}/${Math.max(1, state.gamePlayers.length)}`;
       }
 
-      el.hudStrip.textContent = "";
-      for (const p of state.gamePlayers) {
-        const meta = slotInfo(Number(p.slot || 0));
-        const isYou = p.player_id === state.localPlayerId;
-        const chip = document.createElement("span");
-        chip.className = "hud-player-chip";
-        chip.appendChild(createMiniShapeCanvas(meta.slot, 14, isYou));
+      el.btnAbortGame.classList.toggle("hidden", !state.isHost);
+      el.gameFooter.classList.toggle("hidden", !state.isHost);
+    }
 
-        const txt = document.createElement("span");
-        const uname = String(p.username || "P").slice(0, 12);
-        txt.textContent =
-          state.gamemode === MODE_TILES
-            ? `${uname}: ${Number(p.score || 0)}`
-            : `${uname}: ${p.escaped ? "ESCAPED" : "IN MAZE"}`;
-        txt.style.color =
-          state.gamemode === MODE_ESCAPE && p.escaped
-            ? "var(--exit-green)"
-            : isYou
-              ? "var(--text-primary)"
-              : "var(--text-muted)";
-        if (isYou) txt.style.fontWeight = "700";
+    function resetLiveLeaderboard() {
+      state.lbAnimState.clear();
+      state.lbRowNodes.clear();
+      state.lbLastFrameSec = null;
+      el.liveLbRows.textContent = "";
+    }
 
-        chip.appendChild(txt);
-        el.hudStrip.appendChild(chip);
+    function updateLiveLeaderboard(nowSec) {
+      const ranked = computeLiveRankings(state.gamePlayers, state.gamemode);
+      if (ranked.length === 0) {
+        if (state.lbRowNodes.size > 0) resetLiveLeaderboard();
+        return;
+      }
+
+      const availH = el.liveLbRows.clientHeight || 500;
+      const rowPitch = Math.min(62, Math.max(40, Math.floor(availH / Math.max(1, ranked.length))));
+      const rowGap = rowPitch < 54 ? 4 : 6;
+      const rowH = Math.max(36, rowPitch - rowGap);
+
+      const dt = state.lbLastFrameSec === null ? 0 : Math.max(0, Math.min(0.1, nowSec - state.lbLastFrameSec));
+      state.lbLastFrameSec = nowSec;
+
+      const activePids = stepLeaderboardAnimState(state.lbAnimState, ranked, rowPitch, dt);
+
+      // Remove stale player rows cleanly
+      for (const [pid, rec] of Array.from(state.lbRowNodes.entries())) {
+        if (!activePids.has(pid)) {
+          rec.row.remove();
+          state.lbRowNodes.delete(pid);
+        }
+      }
+
+      const totalH = ranked.length * rowPitch;
+      if (el.liveLbRows.style.minHeight !== `${totalH}px` && availH < totalH) {
+        el.liveLbRows.style.minHeight = `${totalH}px`;
+      }
+
+      for (let i = 0; i < ranked.length; i++) {
+        const entry = ranked[i];
+        const pid = String(entry.player_id ?? i);
+        const slot = Number(entry.slot || 0);
+        const rank = Number(entry.rank || i + 1);
+        const isYou = entry.player_id === state.localPlayerId;
+        const meta = slotInfo(slot);
+        const medalColor = medalColorForRank(rank);
+        const anim = state.lbAnimState.get(pid);
+
+        let rec = state.lbRowNodes.get(pid);
+        if (!rec || rec.slot !== slot) {
+          if (rec) rec.row.remove();
+          const row = document.createElement("div");
+          row.className = "live-lb-row";
+
+          const topLine = document.createElement("div");
+          topLine.className = "live-lb-top";
+          const ordEl = document.createElement("span");
+          ordEl.className = "live-lb-ord";
+          const nameEl = document.createElement("span");
+          nameEl.className = "live-lb-name";
+          topLine.appendChild(ordEl);
+          topLine.appendChild(nameEl);
+
+          const botLine = document.createElement("div");
+          botLine.className = "live-lb-bottom";
+          const badge = createMiniShapeCanvas(slot, 16, true);
+          const metricEl = document.createElement("span");
+          metricEl.className = "live-lb-metric";
+          botLine.appendChild(badge);
+          botLine.appendChild(metricEl);
+
+          row.appendChild(topLine);
+          row.appendChild(botLine);
+          el.liveLbRows.appendChild(row);
+
+          rec = {
+            slot,
+            row,
+            ordEl,
+            nameEl,
+            badge,
+            metricEl,
+            lastOrd: "",
+            lastName: "",
+            lastMetric: "",
+            lastMedal: "",
+            lastMetricColor: "",
+            lastY: "",
+            lastH: 0,
+            lastZ: -1,
+            lastYou: null,
+            lastBorder: "",
+          };
+          state.lbRowNodes.set(pid, rec);
+        }
+
+        const ordText = formatOrdinal(rank);
+        if (rec.lastOrd !== ordText) {
+          rec.ordEl.textContent = ordText;
+          rec.lastOrd = ordText;
+        }
+
+        const nameText = String(entry.username || "P");
+        if (rec.lastName !== nameText) {
+          rec.nameEl.textContent = nameText;
+          rec.lastName = nameText;
+        }
+
+        let metricText;
+        let metricColor;
+        if (state.gamemode === MODE_TILES) {
+          metricText = `${Math.round(anim.displayScore)} pts`;
+          metricColor = medalColor;
+        } else {
+          const escaped = Boolean(entry.escaped);
+          metricText = escaped ? formatEscapeMs(entry.escape_ms, true) : "IN MAZE";
+          metricColor = escaped ? medalColor : "var(--text-muted)";
+        }
+        if (rec.lastMetric !== metricText) {
+          rec.metricEl.textContent = metricText;
+          rec.lastMetric = metricText;
+        }
+        if (rec.lastMedal !== medalColor) {
+          rec.ordEl.style.color = medalColor;
+          rec.nameEl.style.color = medalColor;
+          rec.nameEl.style.fontWeight = rank <= 3 || isYou ? "700" : "400";
+          rec.lastMedal = medalColor;
+        }
+        if (rec.lastMetricColor !== metricColor) {
+          rec.metricEl.style.color = metricColor;
+          rec.metricEl.style.fontWeight = rank <= 3 && metricColor === medalColor ? "700" : "400";
+          rec.lastMetricColor = metricColor;
+        }
+        if (rec.lastYou !== isYou) {
+          rec.row.classList.toggle("is-you", isYou);
+          rec.lastYou = isYou;
+        }
+        const borderLeftColor = isYou ? rgbStr(meta.rgb) : (rank <= 3 ? medalColor : "#343c4a");
+        if (rec.lastBorder !== borderLeftColor) {
+          rec.row.style.borderLeftColor = borderLeftColor;
+          rec.lastBorder = borderLeftColor;
+        }
+        if (rec.lastH !== rowH) {
+          rec.row.style.height = `${rowH}px`;
+          rec.lastH = rowH;
+        }
+        const yRounded = Math.round(anim.displayY * 10) / 10;
+        const transformStr = `translate3d(0, ${yRounded}px, 0)`;
+        if (rec.lastY !== transformStr) {
+          rec.row.style.transform = transformStr;
+          rec.lastY = transformStr;
+        }
+        const zVal = (isYou ? 20 : 0) + (MAX_PLAYERS - i);
+        if (rec.lastZ !== zVal) {
+          rec.row.style.zIndex = String(zVal);
+          rec.lastZ = zVal;
+        }
       }
     }
 
@@ -2229,6 +2779,7 @@
       const tick = () => {
         if (state.screen !== "GAME") return;
         drawMazeFrame();
+        updateLiveLeaderboard(performance.now() / 1000);
         state.rafId = requestAnimationFrame(tick);
       };
       state.rafId = requestAnimationFrame(tick);
@@ -2673,6 +3224,12 @@
     el.btnLeaveGame.addEventListener("click", () => {
       sfx.play("button");
       leaveRoom();
+    });
+
+    el.btnAbortGame.addEventListener("click", () => {
+      if (!state.isHost || state.screen !== "GAME") return;
+      sfx.play("button");
+      sendPacket({ type: "ABORT_GAME" });
     });
 
     el.btnLeaveEnd.addEventListener("click", () => {
