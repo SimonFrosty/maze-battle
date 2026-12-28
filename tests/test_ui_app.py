@@ -193,13 +193,10 @@ class HeadlessUIAppTests(unittest.TestCase):
         ]
         self.assertIsNone(self.app._local_game_player())
 
-        # Single tap sends 1 move; holding key across later frames must NOT auto-repeat
+        # Single tap sends 1 move; key repeat is strictly disabled for tap-only movement
+        self.assertEqual(pygame.key.get_repeat(), (0, 0))
         kd_right = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d")
         self.app._handle_keydown(kd_right, now=10.0)
-        self.assertEqual(moves_sent, ["RIGHT"])
-        if hasattr(self.app, "_update_held_movement"):
-            self.app._update_held_movement(10.5)
-            self.app._update_held_movement(11.0)
         self.assertEqual(moves_sent, ["RIGHT"])
 
         # Single ESC in GAME warns instead of immediately killing the room; second ESC within 1.5s leaves
@@ -581,6 +578,96 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app._update_setting(gamemode=protocol.MODE_TILES)
         self.assertEqual(self.app.lobby_settings["gamemode"], protocol.MODE_ESCAPE)
         self.assertEqual(sent_updates, [])
+
+    def test_prediction_expires_dropped_step_under_continuous_taps_and_dev_unlock_guards_non_lobby(self) -> None:
+        import pygame
+
+        sent_settings: list[dict] = []
+        sent_moves: list[str] = []
+        played: list[str] = []
+
+        class StubClient:
+            def send_move(self, direction: str) -> None:
+                sent_moves.append(direction)
+
+            def send_update_settings(self, settings: dict, dev_mode: bool = False) -> None:
+                sent_settings.append(settings)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubClient()
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        self.app.sfx.play = lambda name, volume_scale=1.0: played.append(name)  # type: ignore[method-assign]
+
+        # 1. Unlocking DEVELOPER on LEADERBOARD must NOT send UPDATE_SETTINGS (Audit #5)
+        self.app.screen = "LEADERBOARD"
+        self.app._unlock_developer_mode()
+        self.assertEqual(sent_settings, [])
+
+        # 2. Match with countdown_sec > 0 must NOT play "game_start" on top of "countdown_tick" (Audit #14)
+        # Grid: row 0 is open horizontally, (0, 0) has WALL_DOWN, (1, 0) is open DOWN
+        walls = [[0] * 5 for _ in range(5)]
+        walls[0][0] |= protocol.WALL_DOWN
+        walls[1][0] |= protocol.WALL_UP
+        played.clear()
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 5,
+                "walls": walls,
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 120,
+                "countdown_sec": 3.0,
+                "initial_painted": [[0, 0, 0]],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 120.0,
+                    "countdown_sec": 3.0,
+                    "elapsed_ms": 0,
+                    "players": [
+                        {"player_id": "p1", "username": "Alice", "slot": 0, "x": 0, "y": 0, "score": 1, "escaped": False, "escape_ms": None},
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 24,
+                    "events": [],
+                },
+            },
+            now=1.0,
+        )
+        self.assertNotIn("game_start", played)
+
+        # 3. Prediction drift test (Audit #3): suppose continuous RIGHT taps at t=5.00, 5.15, 5.28, 5.40 are all dropped by server
+        # (server stays at (0,0)). Old sliding window drifted to x=4; fixed-expiry _pred_chain auto-resets when 5.00 expires at 5.25!
+        self.app._countdown_end_at = 0.0
+        for tap_t in (5.00, 5.15, 5.28, 5.40):
+            self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=tap_t)
+        self.assertLessEqual(self.app._pred_chain[-1][0], 2)
+        # Once 0.25s passes after the last unconfirmed tap, STATE_UPDATE clears _pred_chain back to (0, 0)
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 115.0,
+                "countdown_sec": 0.0,
+                "elapsed_ms": 5000,
+                "players": [
+                    {"player_id": "p1", "username": "Alice", "slot": 0, "x": 0, "y": 0, "score": 1, "escaped": False, "escape_ms": None},
+                ],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 24,
+                "events": [],
+            },
+            now=5.66,
+        )
+        played.clear()
+        # Pressing DOWN at (0, 0) where WALL_DOWN exists MUST play "move_fail" (not ghost-step from (1, 0)!)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=5.68)
+        self.assertEqual(played, ["move_fail"])
 
 
 if __name__ == "__main__":

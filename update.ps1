@@ -12,7 +12,7 @@ $rootDir = $PSScriptRoot
 $remoteVersionUrl = "https://raw.githubusercontent.com/SimonFrosty/maze-battle/main/VERSION"
 $remoteZipUrl = "https://codeload.github.com/SimonFrosty/maze-battle/zip/refs/heads/main"
 $maxZipBytes = 25MB
-$skipDirs = @(".git", ".venv", "venv", "__pycache__", "tools", "tests", "tasks", ".pytest_cache")
+$skipDirs = @(".git", ".venv", "venv", "__pycache__", "docs", "tools", "tests", "tasks", ".pytest_cache")
 
 function Write-UpdaterNote {
     param([string]$Message, [string]$Color = "Gray")
@@ -167,16 +167,18 @@ if (Test-Path -LiteralPath $versionFile) {
 
 Write-UpdaterNote "Current version: $localVerStr" "Cyan"
 
-# Dev-repo dirty guard
+# Dev-repo dirty guard (fail-closed so local edits are never overwritten if git is unavailable)
 if (Test-Path -LiteralPath (Join-Path $rootDir ".git")) {
     $gitCmd = Get-Command git -ErrorAction SilentlyContinue
     $gitExe = if ($gitCmd) { $gitCmd.Source } elseif (Test-Path "D:\antigravity\tools\git\cmd\git.exe") { "D:\antigravity\tools\git\cmd\git.exe" } else { $null }
-    if ($gitExe) {
-        $dirtyOut = & $gitExe -C $rootDir status --porcelain 2>$null
-        if ($LASTEXITCODE -eq 0 -and ($dirtyOut | Out-String).Trim()) {
-            Write-UpdaterNote "[!] Local git repository has uncommitted changes; skipping auto-update." "Yellow"
-            exit 0
-        }
+    if (-not $gitExe) {
+        Write-UpdaterNote "[!] Local .git repository detected (git unavailable); skipping auto-update." "Yellow"
+        exit 0
+    }
+    $dirtyOut = & $gitExe -C $rootDir status --porcelain 2>$null
+    if ($LASTEXITCODE -ne 0 -or ($dirtyOut | Out-String).Trim()) {
+        Write-UpdaterNote "[!] Local git repository has uncommitted changes; skipping auto-update." "Yellow"
+        exit 0
     }
 }
 
@@ -290,19 +292,44 @@ try {
             throw "Update archive missing required VERSION or main.py."
         }
 
+        $backupDir = Join-Path $tmpRoot "backup"
+        New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+        $backedUp = @()
+        $createdNew = @()
         $rootFull = ([System.IO.Path]::GetFullPath($rootDir)).TrimEnd('\') + '\'
         $orderedFiles = @($stagedFiles | Where-Object { $_ -ne "VERSION" }) + @($stagedFiles | Where-Object { $_ -eq "VERSION" })
-        foreach ($relJoin in $orderedFiles) {
-            $src = Join-Path $stageDir $relJoin
-            $dst = [System.IO.Path]::GetFullPath((Join-Path $rootDir $relJoin))
-            if (-not $dst.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-                throw "Destination path escapes app root: $relJoin"
+        try {
+            foreach ($relJoin in $orderedFiles) {
+                $src = Join-Path $stageDir $relJoin
+                $dst = [System.IO.Path]::GetFullPath((Join-Path $rootDir $relJoin))
+                if (-not $dst.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    throw "Destination path escapes app root: $relJoin"
+                }
+                if (Test-Path -LiteralPath $dst -PathType Leaf) {
+                    $bak = Join-Path $backupDir $relJoin
+                    $bakParent = Split-Path $bak -Parent
+                    if (-not (Test-Path -LiteralPath $bakParent)) {
+                        New-Item -ItemType Directory -Path $bakParent -Force | Out-Null
+                    }
+                    Copy-Item -LiteralPath $dst -Destination $bak -Force
+                    $backedUp += ,@($bak, $dst)
+                } else {
+                    $createdNew += $dst
+                }
+                $dstParent = Split-Path $dst -Parent
+                if (-not (Test-Path -LiteralPath $dstParent)) {
+                    New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+                }
+                Copy-Item -LiteralPath $src -Destination $dst -Force
             }
-            $dstParent = Split-Path $dst -Parent
-            if (-not (Test-Path -LiteralPath $dstParent)) {
-                New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+        } catch {
+            foreach ($newFile in $createdNew) {
+                Remove-Item -LiteralPath $newFile -Force -ErrorAction SilentlyContinue
             }
-            Copy-Item -LiteralPath $src -Destination $dst -Force
+            foreach ($pair in $backedUp) {
+                Copy-Item -LiteralPath $pair[0] -Destination $pair[1] -Force -ErrorAction SilentlyContinue
+            }
+            throw
         }
     } finally {
         $archive.Dispose()

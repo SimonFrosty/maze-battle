@@ -26,6 +26,7 @@ SKIP_DIRS = frozenset({
     ".venv",
     "venv",
     "__pycache__",
+    "docs",
     "tools",
     "tests",
     "tasks",
@@ -267,14 +268,40 @@ def check_and_apply_update(
     try:
         zip_bytes = _download_bytes(zip_url, timeout=max(timeout, 10.0), max_bytes=MAX_ZIP_BYTES)
         with tempfile.TemporaryDirectory(prefix="mb_update_") as tmp_dir:
-            stage_dir = Path(tmp_dir)
+            tmp_root = Path(tmp_dir)
+            stage_dir = tmp_root / "stage"
+            backup_dir = tmp_root / "backup"
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            backup_dir.mkdir(parents=True, exist_ok=True)
             rel_paths = _extract_staged_archive(zip_bytes, root, stage_dir)
-            # Copy non-VERSION files first, then VERSION last so an interrupted copy never bumps VERSION.
+            # Copy non-VERSION files first, then VERSION last; restore originals if any file is locked mid-update.
             ordered = sorted(rel_paths, key=lambda p: 1 if p.as_posix() == "VERSION" else 0)
-            for rel_path in ordered:
-                dest = root / rel_path
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(stage_dir / rel_path, dest)
+            backed_up: list[tuple[Path, Path]] = []
+            created_new: list[Path] = []
+            try:
+                for rel_path in ordered:
+                    dest = root / rel_path
+                    if dest.is_file():
+                        bak = backup_dir / rel_path
+                        bak.parent.mkdir(parents=True, exist_ok=True)
+                        bak.write_bytes(dest.read_bytes())
+                        backed_up.append((bak, dest))
+                    else:
+                        created_new.append(dest)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(stage_dir / rel_path, dest)
+            except Exception:
+                for dest in reversed(created_new):
+                    try:
+                        dest.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                for bak, dest in reversed(backed_up):
+                    try:
+                        dest.write_bytes(bak.read_bytes())
+                    except OSError:
+                        pass
+                raise
     except Exception as exc:
         msg = f"Update aborted safely: {exc}"
         _log(f"[!] {msg}")

@@ -16,7 +16,7 @@ $pyExe = Join-Path $scriptDir ".venv\Scripts\python.exe"
 $sharedPy = Join-Path (Split-Path $scriptDir -Parent) "shared_env\Scripts\python.exe"
 
 $targetPy = $null
-foreach ($cand in @($pywExe, $sharedPyw, $pyExe, $sharedPy)) {
+foreach ($cand in @($sharedPyw, $pywExe, $sharedPy, $pyExe)) {
     if ($cand -and (Test-Path $cand)) {
         $targetPy = $cand
         break

@@ -223,31 +223,35 @@ class TilesColoringModeTests(unittest.TestCase):
         self.assertEqual(len(init_pkt["initial_painted"]), 4)
 
         p_states = {p["player_id"]: p for p in init_pkt["state"]["players"]}
-        self.assertEqual((p_states["p0"]["x"], p_states["p0"]["y"]), (0, 0))
-        self.assertEqual((p_states["p1"]["x"], p_states["p1"]["y"]), (11, 11))
-        self.assertEqual((p_states["p2"]["x"], p_states["p2"]["y"]), (11, 0))
-        self.assertEqual((p_states["p3"]["x"], p_states["p3"]["y"]), (0, 11))
+        self.assertEqual(
+            {(p["x"], p["y"]) for p in p_states.values()},
+            {(0, 0), (11, 11), (11, 0), (0, 11)},
+        )
         for pid in ("p0", "p1", "p2", "p3"):
             self.assertEqual(p_states[pid]["score"], 1)
 
+        origin_pid = next(pid for pid, p in p_states.items() if (p["x"], p["y"]) == (0, 0))
+        walker_pid = next(pid for pid in p_states if pid != origin_pid)
+        walker_start = (p_states[walker_pid]["x"], p_states[walker_pid]["y"])
+
         # Out-of-bounds move from (0, 0) is rejected cleanly
-        self.assertEqual(match.apply_move("p0", "UP"), [])
-        self.assertEqual(match.apply_move("p0", "LEFT"), [])
+        self.assertEqual(match.apply_move(origin_pid, "UP"), [])
+        self.assertEqual(match.apply_move(origin_pid, "LEFT"), [])
 
-        # Walk p2 from (11, 0) onto p0's starting corner (0, 0): non-blocking overlap AND permanent color
-        path_p2_to_origin = _shortest_direction_path(match.walls, (11, 0), (0, 0))
-        for step in path_p2_to_origin[:-1]:
-            match.apply_move("p2", step)
+        # Walk another player onto origin_pid's starting corner (0, 0): non-blocking overlap AND permanent color
+        path_to_origin = _shortest_direction_path(match.walls, walker_start, (0, 0))
+        for step in path_to_origin[:-1]:
+            match.apply_move(walker_pid, step)
         score_before_last = {p["player_id"]: p["score"] for p in match.get_state_payload()["players"]}
-        last_events = match.apply_move("p2", path_p2_to_origin[-1])
+        last_events = match.apply_move(walker_pid, path_to_origin[-1])
 
-        # (0, 0) was already painted by p0 (slot 0) and corners have no initial fruits
+        # (0, 0) was already painted by origin_pid and corners have no initial fruits
         self.assertFalse(any(e["kind"] == "TILE_PAINTED" for e in last_events))
         after_states = {p["player_id"]: p for p in match.get_state_payload()["players"]}
-        self.assertEqual((after_states["p2"]["x"], after_states["p2"]["y"]), (0, 0))
-        self.assertEqual((after_states["p0"]["x"], after_states["p0"]["y"]), (0, 0))
-        self.assertEqual(after_states["p2"]["score"], score_before_last["p2"])
-        self.assertEqual(after_states["p0"]["score"], score_before_last["p0"])
+        self.assertEqual((after_states[walker_pid]["x"], after_states[walker_pid]["y"]), (0, 0))
+        self.assertEqual((after_states[origin_pid]["x"], after_states[origin_pid]["y"]), (0, 0))
+        self.assertEqual(after_states[walker_pid]["score"], score_before_last[walker_pid])
+        self.assertEqual(after_states[origin_pid]["score"], score_before_last[origin_pid])
 
     def test_fruit_area_scaling_and_player_count_points(self):
         # Verify points per fruit by player count: 2 -> 10, 3 -> 7, 4..6 -> 5
@@ -268,7 +272,8 @@ class TilesColoringModeTests(unittest.TestCase):
 
                 target_fruit = state["fruits"][0]
                 fx, fy, fid = target_fruit["x"], target_fruit["y"], target_fruit["id"]
-                path = _shortest_direction_path(match.walls, (0, 0), (fx, fy))
+                p0_start = next((p["x"], p["y"]) for p in state["players"] if p["player_id"] == "p0")
+                path = _shortest_direction_path(match.walls, p0_start, (fx, fy))
                 collected_evt = None
                 for step in path:
                     evts = match.apply_move("p0", step)
@@ -318,10 +323,18 @@ class TilesColoringModeTests(unittest.TestCase):
                 match = maze_engine.MazeMatch(settings, _make_players(count), seed=200 + count)
                 state = match.get_state_payload()
                 actual = [(p["x"], p["y"]) for p in state["players"]]
-                self.assertEqual(actual, coords)
+                self.assertEqual(len(actual), count)
+                self.assertEqual(set(actual), set(coords))
                 fruit_coords = {(f["x"], f["y"]) for f in state["fruits"]}
                 for spawn in coords:
                     self.assertNotIn(spawn, fruit_coords)
+
+        # Across multiple seeds on 3-player matches, center spawn (mx, my) rotates across slots instead of locking to slot 1
+        center_slots = {
+            next(p["slot"] for p in maze_engine.MazeMatch(settings, _make_players(3), seed=300 + s).get_state_payload()["players"] if (p["x"], p["y"]) == (mx, my))
+            for s in range(12)
+        }
+        self.assertGreater(len(center_slots), 1)
 
         with self.assertRaises(ValueError):
             maze_engine.MazeMatch(settings, _make_players(7), seed=207)
@@ -347,21 +360,23 @@ class TilesColoringModeTests(unittest.TestCase):
         self.assertEqual(init_pkt["state"]["countdown_sec"], 3.0)
         self.assertEqual(init_pkt["state"]["remaining_sec"], 60.0)
         self.assertEqual(init_pkt["state"]["elapsed_ms"], 0)
+        p0_init = next((p["x"], p["y"]) for p in init_pkt["state"]["players"] if p["player_id"] == "p0")
+        open_dir = "RIGHT" if p0_init[0] == 0 else "LEFT"
 
         # Frozen during countdown
-        self.assertEqual(match.apply_move("p0", "RIGHT", now=t0 + 1.5), [])
+        self.assertEqual(match.apply_move("p0", open_dir, now=t0 + 1.5), [])
         st_mid = match.get_state_payload()
         self.assertEqual(st_mid["countdown_sec"], 1.5)
         self.assertEqual(st_mid["remaining_sec"], 60.0)
         self.assertEqual(st_mid["elapsed_ms"], 0)
         p0 = next(p for p in st_mid["players"] if p["player_id"] == "p0")
-        self.assertEqual((p0["x"], p0["y"]), (0, 0))
+        self.assertEqual((p0["x"], p0["y"]), p0_init)
 
         # Still frozen at 2.95s
-        self.assertEqual(match.apply_move("p0", "RIGHT", now=t0 + 2.95), [])
+        self.assertEqual(match.apply_move("p0", open_dir, now=t0 + 2.95), [])
 
         # Unlocked at t0 + 3.0s
-        evts = match.apply_move("p0", "RIGHT", now=t0 + 3.0)
+        evts = match.apply_move("p0", open_dir, now=t0 + 3.0)
         self.assertTrue(any(e["kind"] == "TILE_PAINTED" for e in evts))
         st_go = match.get_state_payload()
         self.assertEqual(st_go["countdown_sec"], 0.0)
@@ -411,7 +426,7 @@ class TilesColoringModeTests(unittest.TestCase):
 
         # Tour every reachable floor cell with p0 so all tiles are painted and all initial fruits collected
         reachable = list(_bfs_from(match.walls, (0, 0)).keys())
-        cur = (0, 0)
+        cur = next((p["x"], p["y"]) for p in match.get_state_payload()["players"] if p["player_id"] == "p0")
         for target in reachable:
             if match.finished:
                 break
@@ -453,7 +468,7 @@ class TilesColoringModeTests(unittest.TestCase):
 
         # Paint every floor tile and eat every initial fruit at t0 + 5s (before wave 1)
         reachable = list(_bfs_from(match.walls, (0, 0)).keys())
-        cur = (0, 0)
+        cur = next((p["x"], p["y"]) for p in match.get_state_payload()["players"] if p["player_id"] == "p0")
         for target in reachable:
             for step in _shortest_direction_path(match.walls, cur, target):
                 match.apply_move("p0", step, now=t0 + 5.0)
@@ -664,6 +679,8 @@ class EscapeMasterModeTests(unittest.TestCase):
         }
         match = maze_engine.MazeMatch(settings, _make_players(2), seed=19)
         match.walls = [[0] * 30 for _ in range(30)]
+        p0_obj = next(p for p in match.players if p.player_id == "p0")
+        p0_obj.x, p0_obj.y = 0, 0
         t0 = match.start_time
 
         # Fast human 2-key corner tap (15ms apart) is NOT dropped
@@ -694,6 +711,50 @@ class EscapeMasterModeTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             maze_engine.MazeMatch(settings, _make_players(10), seed=910)
+
+    def test_tied_scores_and_escape_times_share_competition_rank(self):
+        tiles_match = maze_engine.MazeMatch(
+            {"gamemode": protocol.MODE_TILES, "grid_size": 12, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120},
+            _make_players(3),
+            seed=501,
+        )
+        # Force a 1st-place tie between Alice (p0) and Charlie (p2) at 42 pts, Bob (p1) at 10 pts
+        for p in tiles_match.players:
+            p.score = 42 if p.player_id in ("p0", "p2") else 10
+        board = tiles_match.get_game_over_payload()["leaderboard"]
+        self.assertEqual([r["rank"] for r in board], [1, 1, 3])
+
+        esc_match = maze_engine.MazeMatch(
+            {"gamemode": protocol.MODE_ESCAPE, "grid_size": 12, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120},
+            _make_players(3),
+            seed=502,
+        )
+        esc_match.players[0].escaped = True
+        esc_match.players[0].escape_ms = 5000
+        esc_match.players[2].escaped = True
+        esc_match.players[2].escape_ms = 5000
+        esc_board = esc_match.get_game_over_payload()["leaderboard"]
+        self.assertEqual([r["rank"] for r in esc_board], [1, 1, 3])
+
+    def test_wall_bumps_do_not_consume_move_rate_limit_tokens(self):
+        match = maze_engine.MazeMatch(
+            {"gamemode": protocol.MODE_TILES, "grid_size": 10, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120},
+            _make_players(2),
+            seed=503,
+        )
+        match.walls = [[0] * 10 for _ in range(10)]
+        p0 = next(p for p in match.players if p.player_id == "p0")
+        p0.x, p0.y = 0, 0
+        t0 = match.start_time
+
+        # Bump outer UP/LEFT boundary 4 times in 4ms -> must NOT spend any of the 3 burst tokens
+        for i in range(4):
+            self.assertEqual(match.apply_move("p0", "UP", now=t0 + 0.001 * (i + 1), enforce_cooldown=True), [])
+
+        # All 3 burst tokens remain available for 3 immediate valid RIGHT steps
+        for i in range(3):
+            match.apply_move("p0", "RIGHT", now=t0 + 0.006 + 0.001 * i, enforce_cooldown=True)
+        self.assertEqual((p0.x, p0.y), (3, 0))
 
 
 if __name__ == "__main__":

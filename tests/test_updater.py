@@ -120,6 +120,7 @@ class AutoUpdaterTests(unittest.TestCase):
                 "maze-battle-main/tests/should_skip.py": b"skip",
                 "maze-battle-main/tools/should_skip.exe": b"skip",
                 "maze-battle-main/tasks/todo.md": b"skip",
+                "maze-battle-main/docs/index.html": b"<html>web client</html>",
             })
 
             def fake_urlopen(req, timeout=None):
@@ -142,6 +143,7 @@ class AutoUpdaterTests(unittest.TestCase):
             self.assertFalse((tests_dir / "should_skip.py").exists())
             self.assertFalse((app_dir / "tools").exists())
             self.assertFalse((app_dir / "tasks").exists())
+            self.assertFalse((app_dir / "docs").exists())
 
     def test_zipslip_entry_is_rejected_without_writing_outside_app_dir(self):
         with tempfile.TemporaryDirectory() as outer_tmp:
@@ -250,6 +252,45 @@ class AutoUpdaterTests(unittest.TestCase):
             (app_dir / ".git").mkdir()
             with patch("subprocess.run", side_effect=OSError("git missing")):
                 self.assertTrue(auto_updater._is_dirty_git_repo(app_dir))
+
+    def test_locked_file_copy_error_rolls_back_partial_writes(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "VERSION").write_text("v1.1.0\n", encoding="utf-8")
+            (app_dir / "main.py").write_text("# v1.1.0 main\n", encoding="utf-8")
+            (app_dir / "protocol.py").write_text("# v1.1.0 protocol\n", encoding="utf-8")
+
+            zip_bytes = _build_zip_bytes({
+                "maze-battle-main/VERSION": b"v1.2.0\n",
+                "maze-battle-main/main.py": b"# v1.2.0 main\n",
+                "maze-battle-main/protocol.py": b"# v1.2.0 protocol\n",
+            })
+
+            def fake_urlopen(req, timeout=None):
+                url = getattr(req, "full_url", str(req))
+                if url == auto_updater.REMOTE_VERSION_URL:
+                    return _FakeResponse(b"v1.2.0\n", url)
+                return _FakeResponse(zip_bytes, url)
+
+            real_copy2 = shutil.copy2
+            copy_calls = 0
+
+            def flaky_copy2(src, dst, *args, **kwargs):
+                nonlocal copy_calls
+                copy_calls += 1
+                if copy_calls == 2:
+                    raise PermissionError("Simulated locked file")
+                return real_copy2(src, dst, *args, **kwargs)
+
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen), patch("shutil.copy2", side_effect=flaky_copy2):
+                res = auto_updater.check_and_apply_update(app_dir, silent=True)
+
+            self.assertFalse(res.updated)
+            self.assertEqual((app_dir / "VERSION").read_text(encoding="utf-8"), "v1.1.0\n")
+            self.assertEqual((app_dir / "main.py").read_text(encoding="utf-8"), "# v1.1.0 main\n")
+            self.assertEqual((app_dir / "protocol.py").read_text(encoding="utf-8"), "# v1.1.0 protocol\n")
 
 
 if __name__ == "__main__":

@@ -475,8 +475,7 @@ class MazeBattleApp:
         self.focused_id: str | None = "input_username"
         self.mouse_pos = (0, 0)
         self._esc_confirm_until = 0.0
-        self._pred_pos: tuple[int, int] | None = None
-        self._pred_until = 0.0
+        self._pred_chain: list[tuple[int, int, float]] = []
 
     def _load_window_icon(self) -> None:
         icon_path = Path(__file__).resolve().parent / "app.ico"
@@ -606,7 +605,7 @@ class MazeBattleApp:
                 self.host.set_dev_mode(True)
             except Exception:
                 pass
-        if self.client is not None and self.is_host:
+        if self.client is not None and self.is_host and self.screen == "LOBBY":
             try:
                 self.client.send_update_settings(self.lobby_settings, dev_mode=True)
             except Exception:
@@ -851,7 +850,7 @@ class MazeBattleApp:
             elif ptype == "GAME_OVER":
                 self.game_over_data = pkt
                 self._esc_confirm_until = 0.0
-                self._pred_pos = None
+                self._pred_chain.clear()
                 gm = pkt.get("gamemode", self.gamemode)
                 board = pkt.get("leaderboard") or []
                 won = any(
@@ -917,8 +916,7 @@ class MazeBattleApp:
         self._painted_cache_surf = None
         self._painted_dirty_queue.clear()
         self._esc_confirm_until = 0.0
-        self._pred_pos = None
-        self._pred_until = 0.0
+        self._pred_chain.clear()
 
         cd = float(pkt.get("countdown_sec", protocol.COUNTDOWN_SEC))
         if cd > 0.0:
@@ -942,7 +940,8 @@ class MazeBattleApp:
 
         self.screen = "GAME"
         self.focused_id = None
-        self.sfx.play("game_start")
+        if cd <= 0.0:
+            self.sfx.play("game_start")
 
     def _apply_state_update(self, pkt: dict[str, Any], now: float, initial: bool = False) -> None:
         prev_fruit_coords = {(int(f["x"]), int(f["y"])) for f in self.fruits if "x" in f and "y" in f}
@@ -960,7 +959,7 @@ class MazeBattleApp:
                 self._countdown_end_at = now
                 self._go_flash_until = now + 0.45
                 self._you_callout_fade_end = max(self._you_callout_fade_end, now + 1.6)
-            elif srv_cd > 0.0 and abs((now + srv_cd) - self._countdown_end_at) > 0.35:
+            elif srv_cd > 0.0 and abs((now + srv_cd) - self._countdown_end_at) > 0.10:
                 self._countdown_end_at = now + srv_cd
                 self._go_flash_until = now + srv_cd + 0.45
                 self._you_callout_fade_end = now + srv_cd + 1.6
@@ -968,8 +967,13 @@ class MazeBattleApp:
         pid_to_slot = {p.get("player_id"): int(p.get("slot", 0)) for p in self.game_players}
         me_after = self._local_game_player()
         my_slot = int(me_after["slot"]) if me_after and "slot" in me_after else None
-        if me_after and (self._pred_pos is None or now >= self._pred_until):
-            self._pred_pos = (int(me_after.get("x", 0)), int(me_after.get("y", 0)))
+        if me_after and self._pred_chain:
+            sx, sy = int(me_after.get("x", 0)), int(me_after.get("y", 0))
+            ack_idx = next((i for i, (px, py, _) in enumerate(self._pred_chain) if (px, py) == (sx, sy)), -1)
+            if ack_idx >= 0:
+                self._pred_chain = [(px, py, exp) for px, py, exp in self._pred_chain[ack_idx + 1 :] if exp > now]
+            elif self._pred_chain[0][2] <= now:
+                self._pred_chain.clear()
         spawned_this_tick: set[tuple[int, int]] = set()
         collected_this_tick: set[tuple[int, int]] = set()
         played_wave_sfx = False
@@ -1204,15 +1208,15 @@ class MazeBattleApp:
 
         if me is not None and len(self.walls) == self.grid_size:
             sx, sy = int(me.get("x", 0)), int(me.get("y", 0))
-            px, py = self._pred_pos if (self._pred_pos is not None and ts < self._pred_until) else (sx, sy)
+            if self._pred_chain and self._pred_chain[0][2] <= ts:
+                self._pred_chain.clear()
+            px, py = (self._pred_chain[-1][0], self._pred_chain[-1][1]) if self._pred_chain else (sx, sy)
             dx, dy = protocol.DIRECTIONS[direction]
-            if self._can_step_from(px, py, direction):
-                self._pred_pos = (px + dx, py + dy)
-                self._pred_until = ts + 0.30
+            if len(self._pred_chain) < 3 and self._can_step_from(px, py, direction):
+                self._pred_chain.append((px + dx, py + dy, ts + 0.25))
                 self.sfx.play("move")
             elif (px, py) != (sx, sy) and self._can_step_from(sx, sy, direction):
-                self._pred_pos = (sx + dx, sy + dy)
-                self._pred_until = ts + 0.30
+                self._pred_chain = [(sx + dx, sy + dy, ts + 0.25)]
                 self.sfx.play("move")
             else:
                 self.sfx.play("move_fail")
@@ -1539,11 +1543,12 @@ class MazeBattleApp:
         code_panel = pygame.Rect(margin, 60, content_w, 106)
         self._draw_panel(code_panel, "SHAREABLE ROOM CODE")
 
-        pill_text = "[ ENCRYPTED TUNNEL READY ]" if self.tunnel_active else "[ LOCAL / LAN MODE ]"
+        display_code = self.room_code or self.local_room_code or "Waiting for code..."
+        is_loopback_only = not self.tunnel_active and display_code.upper().startswith(("MBL-127.", "MBL-LOCALHOST:"))
+        pill_text = "[ ENCRYPTED TUNNEL READY ]" if self.tunnel_active else ("[ LOCAL / SAME-PC MODE ]" if is_loopback_only else "[ LOCAL / LAN MODE ]")
         pill_col = TEXT_SUCCESS if self.tunnel_active else TEXT_WARN
         self._draw_text(pill_text, code_panel.right - 16, code_panel.y + 14, size=13, color=pill_col, bold=True, align="right")
 
-        display_code = self.room_code or self.local_room_code or "Waiting for code..."
         self._draw_text("ROOM CODE:", code_panel.x + 18, code_panel.y + 22, size=13, color=TEXT_MUTED, bold=True)
         code_max_w = code_panel.width - 420
         self._draw_text(display_code, code_panel.x + 144, code_panel.y + 20, size=18, color=TEXT_PRIMARY, bold=True, max_width=code_max_w)

@@ -835,8 +835,7 @@
 
       <div class="lobby-footer">
         <button type="button" class="btn btn-danger" id="btn-leave-lobby">[ LEAVE ROOM ]</button>
-        <button type="button" class="btn btn-success hidden" id="btn-start-match">[ START MATCH ]</button>
-        <div class="waiting-box hidden" id="lobby-waiting-msg">WAITING FOR HOST TO START...</div>
+        <div class="waiting-box" id="lobby-waiting-msg">WAITING FOR HOST TO START...</div>
       </div>
     </section>
 
@@ -886,8 +885,7 @@
 
       <div class="lobby-footer">
         <button type="button" class="btn btn-danger" id="btn-leave-end">[ LEAVE ROOM ]</button>
-        <button type="button" class="btn btn-success hidden" id="btn-back-lobby">[ BACK TO LOBBY ]</button>
-        <div class="waiting-box hidden" id="lb-waiting-msg">WAITING FOR HOST...</div>
+        <div class="waiting-box" id="lb-waiting-msg">WAITING FOR HOST...</div>
       </div>
     </section>
   </main>
@@ -975,8 +973,15 @@
       return `rgb(${r}, ${g}, ${b})`;
     }
 
+    function brightTileColor(rgb, lift = 0.18) {
+      const r = Math.min(255, Math.floor(rgb[0] + (255 - rgb[0]) * lift));
+      const g = Math.min(255, Math.floor(rgb[1] + (255 - rgb[1]) * lift));
+      const b = Math.min(255, Math.floor(rgb[2] + (255 - rgb[2]) * lift));
+      return `rgb(${r}, ${g}, ${b})`;
+    }
+
     const DIM_SLOT_COLORS = PLAYER_SLOTS.map((s) => mixFloorColor(s.rgb, 0.56));
-    const BRIGHT_SLOT_COLORS = PLAYER_SLOTS.map((s) => mixFloorColor(s.rgb, 0.96));
+    const BRIGHT_SLOT_COLORS = PLAYER_SLOTS.map((s) => brightTileColor(s.rgb, 0.18));
 
     function slotInfo(slot) {
       const idx = Number.isInteger(slot) && slot >= 0 && slot < PLAYER_SLOTS.length ? slot : 0;
@@ -1328,8 +1333,6 @@
       connected: false,
 
       localPlayerId: null,
-      localSlot: 0,
-      isHost: false,
       roomCode: "",
       localRoomCode: "",
       tunnelActive: false,
@@ -1362,8 +1365,7 @@
       fruitCollectAnims: [], // {x, y, startSec, color}
 
       // Prediction & ESC double-tap
-      predPos: null,
-      predUntil: 0,
+      predChain: [],
       escConfirmUntil: 0,
 
       // Canvas caches
@@ -1406,7 +1408,6 @@
       lobbySettingsTitle: document.getElementById("lobby-settings-title"),
       lobbySettings: document.getElementById("lobby-settings"),
       btnLeaveLobby: document.getElementById("btn-leave-lobby"),
-      btnStartMatch: document.getElementById("btn-start-match"),
       lobbyWaitingMsg: document.getElementById("lobby-waiting-msg"),
 
       escapeBanner: document.getElementById("escape-banner"),
@@ -1422,7 +1423,6 @@
       lbMode: document.getElementById("lb-mode"),
       lbTable: document.getElementById("lb-table"),
       btnLeaveEnd: document.getElementById("btn-leave-end"),
-      btnBackLobby: document.getElementById("btn-back-lobby"),
       lbWaitingMsg: document.getElementById("lb-waiting-msg"),
     };
 
@@ -1479,9 +1479,6 @@
       sfx.play("dev_unlock");
       updateDevBadge();
       showToast("DEVELOPER MODE UNLOCKED FOR THIS SESSION", 4000);
-      if (state.ws && state.connected && state.isHost) {
-        sendPacket({ type: "UPDATE_SETTINGS", settings: state.lobbySettings, dev_mode: true });
-      }
       if (state.screen === "LOBBY") renderLobby();
     }
 
@@ -1512,7 +1509,6 @@
       }
 
       state.localPlayerId = null;
-      state.isHost = false;
       state.lobbyPlayers = [];
       state.roomCode = "";
       state.localRoomCode = "";
@@ -1660,8 +1656,6 @@
           state.busy = false;
           state.connected = true;
           state.localPlayerId = pkt.player_id ? String(pkt.player_id) : null;
-          state.localSlot = Number.isInteger(pkt.slot) ? pkt.slot : 0;
-          state.isHost = Boolean(pkt.is_host);
           if (pkt.room_code) state.roomCode = String(pkt.room_code);
           if (pkt.local_room_code) state.localRoomCode = String(pkt.local_room_code);
           if (pkt.lobby && typeof pkt.lobby === "object") {
@@ -1715,20 +1709,23 @@
         state.lobbySettings = { ...defaultSettings(), ...pkt.settings };
       }
       state.lobbyDevMode = Boolean(pkt.dev_mode);
-      const me = state.lobbyPlayers.find((p) => p.player_id === state.localPlayerId);
-      if (me && "is_host" in me) state.isHost = Boolean(me.is_host);
       updateDevBadge();
       if (state.screen !== "LOBBY") switchScreen("LOBBY");
       renderLobby();
     }
 
     // ------------------------------------------------------------------
-    // Lobby Rendering & Host Controls
+    // Lobby Rendering
     // ------------------------------------------------------------------
     function renderLobby() {
       const displayCode = state.roomCode || state.localRoomCode || "Waiting...";
+      const isLoopbackOnly = !state.tunnelActive && /^MBL-(?:127\.|LOCALHOST:)/i.test(displayCode);
       el.lobbyRoomCode.textContent = displayCode;
-      el.lobbyTunnelPill.textContent = state.tunnelActive ? "[ ENCRYPTED TUNNEL READY ]" : "[ LOCAL / LAN MODE ]";
+      el.lobbyTunnelPill.textContent = state.tunnelActive
+        ? "[ ENCRYPTED TUNNEL READY ]"
+        : isLoopbackOnly
+          ? "[ LOCAL / SAME-PC MODE ]"
+          : "[ LOCAL / LAN MODE ]";
       el.lobbyTunnelPill.style.color = state.tunnelActive ? "var(--text-success)" : "var(--text-warn)";
 
       const gm = state.lobbySettings.gamemode || MODE_TILES;
@@ -1782,140 +1779,48 @@
         el.lobbyRoster.appendChild(row);
       }
 
-      // Settings summary (read-only for guests; interactive if ever is_host)
+      // Settings summary (read-only on browser guest client)
       const s = state.lobbySettings;
-      const effDev = state.devMode || state.lobbyDevMode;
-      el.lobbySettingsTitle.textContent = state.isHost ? "[ HOST MATCH SETTINGS ]" : "[ MATCH SETTINGS (READ-ONLY) ]";
+      el.lobbySettingsTitle.textContent = "[ MATCH SETTINGS (READ-ONLY) ]";
       el.lobbySettings.textContent = "";
 
-      if (!state.isHost) {
-        const rows = [
-          ["GAMEMODE", gm === MODE_TILES ? "TILES COLORING" : "ESCAPE MASTER"],
-          ["PLAYER CAP", `${cap} PLAYERS MAX`],
-          ["MAZE SIZE", `${s.grid_size} x ${s.grid_size}`],
-          [
-            "WALL DENSITY",
-            s.density_mode === DENSITY_CUSTOM
-              ? `CUSTOM (${s.custom_density}%)`
-              : s.density_mode === DENSITY_DENSE
-                ? "DENSE (50-70%)"
-                : "SPARSE (30-35%)",
-          ],
-          ["MATCH TIMER", `${Math.round((s.duration_sec || 120) / 60)}m (${s.duration_sec}s)`],
-        ];
-        if (gm === MODE_TILES) {
-          rows.push([
-            "FRUIT WAVES",
-            s.respawn_fruits
-              ? `ON (${s.max_waves || 5} WAVES / ${s.respawn_interval_sec}s / ${s.fruits_per_wave} EA)`
-              : "OFF",
-          ]);
-        } else {
-          rows.push(["OBJECTIVE", "BLUE START -> GREEN EXIT (FASTEST TIME WINS)"]);
-        }
-
-        for (const [k, v] of rows) {
-          const r = document.createElement("div");
-          r.className = "setting-row";
-          const kEl = document.createElement("span");
-          kEl.className = "setting-key";
-          kEl.textContent = `${k}:`;
-          const vEl = document.createElement("span");
-          vEl.className = "setting-val";
-          vEl.textContent = v;
-          r.appendChild(kEl);
-          r.appendChild(vEl);
-          el.lobbySettings.appendChild(r);
-        }
+      const rows = [
+        ["GAMEMODE", gm === MODE_TILES ? "TILES COLORING" : "ESCAPE MASTER"],
+        ["PLAYER CAP", `${cap} PLAYERS MAX`],
+        ["MAZE SIZE", `${s.grid_size} x ${s.grid_size}`],
+        [
+          "WALL DENSITY",
+          s.density_mode === DENSITY_CUSTOM
+            ? `CUSTOM (${s.custom_density}%)`
+            : s.density_mode === DENSITY_DENSE
+              ? "DENSE (50-70%)"
+              : "SPARSE (30-35%)",
+        ],
+        ["MATCH TIMER", `${Math.round((s.duration_sec || 120) / 60)}m (${s.duration_sec}s)`],
+      ];
+      if (gm === MODE_TILES) {
+        rows.push([
+          "FRUIT WAVES",
+          s.respawn_fruits
+            ? `ON (${s.max_waves || 5} WAVES / ${s.respawn_interval_sec}s / ${s.fruits_per_wave} EA)`
+            : "OFF",
+        ]);
       } else {
-        const sendSettingUpdate = (patch) => {
-          const next = { ...state.lobbySettings, ...patch };
-          sendPacket({ type: "UPDATE_SETTINGS", settings: next, dev_mode: effDev });
-        };
-
-        const addRow = (label, builders) => {
-          const r = document.createElement("div");
-          r.className = "setting-row";
-          const kEl = document.createElement("span");
-          kEl.className = "setting-key";
-          kEl.textContent = `${label}:`;
-          const cEl = document.createElement("div");
-          cEl.className = "setting-controls";
-          builders(cEl);
-          r.appendChild(kEl);
-          r.appendChild(cEl);
-          el.lobbySettings.appendChild(r);
-        };
-
-        const mkBtn = (txt, selected, onClick, disabled = false) => {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = `btn btn-sm${selected ? " btn-selected" : ""}`;
-          b.textContent = txt;
-          b.disabled = disabled;
-          b.addEventListener("click", () => {
-            sfx.play("button");
-            onClick();
-          });
-          return b;
-        };
-
-        addRow("GAMEMODE", (c) => {
-          c.appendChild(mkBtn("TILES COLORING", gm === MODE_TILES, () => sendSettingUpdate({ gamemode: MODE_TILES })));
-          c.appendChild(mkBtn("ESCAPE MASTER", gm === MODE_ESCAPE, () => sendSettingUpdate({ gamemode: MODE_ESCAPE })));
-        });
-
-        const minG = effDev ? 10 : 20;
-        const maxG = effDev ? 100 : 50;
-        const gVal = Number(s.grid_size || 25);
-        addRow("MAZE SIZE", (c) => {
-          c.appendChild(mkBtn("-5", false, () => sendSettingUpdate({ grid_size: Math.max(minG, gVal - 5) }), gVal <= minG));
-          const v = document.createElement("span");
-          v.className = "setting-val";
-          v.textContent = `${gVal} x ${gVal}`;
-          c.appendChild(v);
-          c.appendChild(mkBtn("+5", false, () => sendSettingUpdate({ grid_size: Math.min(maxG, gVal + 5) }), gVal >= maxG));
-        });
-
-        addRow("WALL DENSITY", (c) => {
-          c.appendChild(mkBtn("SPARSE", s.density_mode === DENSITY_SPARSE, () => sendSettingUpdate({ density_mode: DENSITY_SPARSE })));
-          c.appendChild(mkBtn("DENSE", s.density_mode === DENSITY_DENSE, () => sendSettingUpdate({ density_mode: DENSITY_DENSE })));
-          if (effDev) {
-            c.appendChild(mkBtn(`CUSTOM ${s.custom_density}%`, s.density_mode === DENSITY_CUSTOM, () => sendSettingUpdate({ density_mode: DENSITY_CUSTOM })));
-          }
-        });
-
-        addRow("MATCH TIMER", (c) => {
-          for (const mins of [1, 2, 3, 4, 5]) {
-            c.appendChild(mkBtn(`${mins}m`, s.duration_sec === mins * 60, () => sendSettingUpdate({ duration_sec: mins * 60 })));
-          }
-        });
-
-        if (gm === MODE_TILES) {
-          const resp = Boolean(s.respawn_fruits);
-          addRow("FRUIT WAVES", (c) => {
-            c.appendChild(
-              mkBtn(
-                resp ? "[x] RESPAWNABLE (5 WAVES)" : "[ ] RESPAWNABLE (OFF)",
-                resp,
-                () => sendSettingUpdate({ respawn_fruits: !resp })
-              )
-            );
-          });
-        }
+        rows.push(["OBJECTIVE", "BLUE START -> GREEN EXIT (FASTEST TIME WINS)"]);
       }
 
-      const count = state.lobbyPlayers.length;
-      const canStart = state.isHost && count >= MIN_PLAYERS && count <= cap;
-      el.btnStartMatch.classList.toggle("hidden", !state.isHost);
-      el.lobbyWaitingMsg.classList.toggle("hidden", state.isHost);
-      if (state.isHost) {
-        el.btnStartMatch.disabled = !canStart;
-        el.btnStartMatch.textContent = canStart
-          ? "[ START MATCH ]"
-          : count > cap
-            ? `[ TOO MANY PLAYERS (${count}/${cap}) ]`
-            : `[ WAITING FOR 2+ PLAYERS (${count}/2) ]`;
+      for (const [k, v] of rows) {
+        const r = document.createElement("div");
+        r.className = "setting-row";
+        const kEl = document.createElement("span");
+        kEl.className = "setting-key";
+        kEl.textContent = `${k}:`;
+        const vEl = document.createElement("span");
+        vEl.className = "setting-val";
+        vEl.textContent = v;
+        r.appendChild(kEl);
+        r.appendChild(vEl);
+        el.lobbySettings.appendChild(r);
       }
     }
 
@@ -1960,8 +1865,7 @@
       state.paintedCacheKey = "";
       state.paintedDirtyQueue = [];
       state.escConfirmUntil = 0;
-      state.predPos = null;
-      state.predUntil = 0;
+      state.predChain = [];
       state.serverCountdown = 0;
       state.lastCountdownDigit = 0;
       state.goAnimStart = null;
@@ -2031,8 +1935,15 @@
       const pidToSlot = new Map(state.gamePlayers.map((p) => [p.player_id, Number(p.slot || 0)]));
       const me = localGamePlayer();
       const mySlot = me && me.slot != null ? Number(me.slot) : null;
-      if (me && (state.predPos === null || now >= state.predUntil)) {
-        state.predPos = [Number(me.x || 0), Number(me.y || 0)];
+      if (me && state.predChain.length > 0) {
+        const sx = Number(me.x || 0);
+        const sy = Number(me.y || 0);
+        const ackIdx = state.predChain.findIndex(([px, py]) => px === sx && py === sy);
+        if (ackIdx >= 0) {
+          state.predChain = state.predChain.slice(ackIdx + 1).filter(([, , exp]) => exp > now);
+        } else if (state.predChain[0][2] <= now) {
+          state.predChain = [];
+        }
       }
 
       const spawnedTick = new Set();
@@ -2169,7 +2080,7 @@
     function handleGameOver(pkt) {
       state.gameOverData = pkt;
       state.escConfirmUntil = 0;
-      state.predPos = null;
+      state.predChain = [];
       const gm = pkt.gamemode || state.gamemode;
       const board = Array.isArray(pkt.leaderboard) ? pkt.leaderboard : [];
       const won = board.some(
@@ -2264,9 +2175,6 @@
           el.lbTable.appendChild(row);
         }
       }
-
-      el.btnBackLobby.classList.toggle("hidden", !state.isHost);
-      el.lbWaitingMsg.classList.toggle("hidden", state.isHost);
     }
 
     // ------------------------------------------------------------------
@@ -2579,7 +2487,8 @@
         ctx.font = `700 ${labelSize}px "Silkscreen", "Press Start 2P", monospace`;
         ctx.textAlign = "center";
         ctx.textBaseline = "bottom";
-        const labelX = rx + rw / 2;
+        const halfLabelW = ctx.measureText("YOU").width / 2 + 4;
+        const labelX = Math.max(halfLabelW, Math.min(canvasW - halfLabelW, rx + rw / 2));
         const labelY = Math.max(labelSize + 2, ry - 4);
         ctx.lineWidth = 4;
         ctx.strokeStyle = "#0a0a0c";
@@ -2592,8 +2501,7 @@
       // 7. Smooth 60 FPS Countdown Overlay (3 -> 2 -> 1 -> GO!)
       if (state.serverCountdown > 0) {
         const digit = Math.min(3, Math.max(1, Math.ceil(displayCd)));
-        const frac = displayCd - Math.floor(displayCd); // 1.0 -> 0.0 within digit
-        const p = frac === 0 ? 0.99 : 1 - frac; // 0.0 -> 1.0 progress
+        const p = Math.max(0, Math.min(1, digit - displayCd)); // 0.0 -> 1.0 progress within digit
         const scale = p < 0.25 ? 0.72 + (p / 0.25) * 0.46 : 1.18 - ((p - 0.25) / 0.75) * 0.23;
         const alpha = p < 0.12 ? p / 0.12 : p > 0.75 ? Math.max(0, (1 - p) / 0.25) : 1;
         drawCenterOverlay(ctx, bx + boardPx / 2, by + boardPx / 2, String(digit), scale, alpha, "#facc15", boardPx);
@@ -2658,14 +2566,15 @@
       if (me && state.walls.length === state.gridSize) {
         const sx = Number(me.x || 0);
         const sy = Number(me.y || 0);
-        const [px, py] = state.predPos && now < state.predUntil ? state.predPos : [sx, sy];
-        if (canStepFrom(px, py, dir)) {
-          state.predPos = [px + delta[0], py + delta[1]];
-          state.predUntil = now + 0.3;
+        if (state.predChain.length > 0 && state.predChain[0][2] <= now) {
+          state.predChain = [];
+        }
+        const [px, py] = state.predChain.length > 0 ? state.predChain[state.predChain.length - 1] : [sx, sy];
+        if (state.predChain.length < 3 && canStepFrom(px, py, dir)) {
+          state.predChain.push([px + delta[0], py + delta[1], now + 0.25]);
           sfx.play("move");
         } else if ((px !== sx || py !== sy) && canStepFrom(sx, sy, dir)) {
-          state.predPos = [sx + delta[0], sy + delta[1]];
-          state.predUntil = now + 0.3;
+          state.predChain = [[sx + delta[0], sy + delta[1], now + 0.25]];
           sfx.play("move");
         } else {
           sfx.play("move_fail");
@@ -2769,16 +2678,6 @@
     el.btnLeaveEnd.addEventListener("click", () => {
       sfx.play("button");
       leaveRoom();
-    });
-
-    el.btnStartMatch.addEventListener("click", () => {
-      sfx.play("button");
-      sendPacket({ type: "START_GAME" });
-    });
-
-    el.btnBackLobby.addEventListener("click", () => {
-      sfx.play("button");
-      sendPacket({ type: "RETURN_LOBBY" });
     });
 
     el.btnSfx.addEventListener("click", () => {

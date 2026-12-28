@@ -322,7 +322,8 @@ class MazeMatch:
                 raw_waves = self.settings.get("max_waves", 5)
                 self.max_waves = int(raw_waves) if isinstance(raw_waves, int) and raw_waves > 0 else 5
 
-            spawns = _tiles_spawn_coords(w, h, len(players))
+            spawns = list(_tiles_spawn_coords(w, h, len(players)))
+            self.rng.shuffle(spawns)
             self.players: list[PlayerState] = []
             for idx, p_info in enumerate(players):
                 sx, sy = spawns[idx]
@@ -489,6 +490,12 @@ class MazeMatch:
         if player is None or delta is None or player.escaped:
             return []
 
+        nx = player.x + delta[0]
+        ny = player.y + delta[1]
+        wall_bit = protocol.DIR_WALL_BITS.get(direction, 0)
+        if not (0 <= nx < self.width and 0 <= ny < self.height) or (self.walls[player.y][player.x] & wall_bit) != 0:
+            return []
+
         if enforce_cooldown:
             if player.last_move_at is not None:
                 dt = max(0.0, self._last_now - player.last_move_at)
@@ -497,12 +504,6 @@ class MazeMatch:
             if player.move_tokens < 1.0:
                 return []
             player.move_tokens -= 1.0
-
-        nx = player.x + delta[0]
-        ny = player.y + delta[1]
-        wall_bit = protocol.DIR_WALL_BITS.get(direction, 0)
-        if not (0 <= nx < self.width and 0 <= ny < self.height) or (self.walls[player.y][player.x] & wall_bit) != 0:
-            return []
 
         player.x = nx
         player.y = ny
@@ -615,6 +616,7 @@ class MazeMatch:
         all_entries = list(self.players) + self._escaped_disconnected
         if self.gamemode == protocol.MODE_TILES:
             ordered = sorted(all_entries, key=lambda p: (-p.score, p.username, p.slot))
+            tie_key = lambda p: (p.score,)
         else:
             ordered = sorted(
                 all_entries,
@@ -625,13 +627,16 @@ class MazeMatch:
                     p.slot,
                 ),
             )
-        return {
-            "type": "GAME_OVER",
-            "gamemode": self.gamemode,
-            "reason": self.finish_reason,
-            "leaderboard": [
+            tie_key = lambda p: (0, p.escape_ms) if (p.escaped and p.escape_ms is not None) else (1, None)
+
+        leaderboard: list[dict[str, Any]] = []
+        current_rank = 1
+        for idx, p in enumerate(ordered, start=1):
+            if idx > 1 and tie_key(p) != tie_key(ordered[idx - 2]):
+                current_rank = idx
+            leaderboard.append(
                 {
-                    "rank": idx,
+                    "rank": current_rank,
                     "player_id": p.player_id,
                     "username": p.username,
                     "slot": p.slot,
@@ -639,6 +644,10 @@ class MazeMatch:
                     "escaped": p.escaped,
                     "escape_ms": p.escape_ms,
                 }
-                for idx, p in enumerate(ordered, start=1)
-            ],
+            )
+        return {
+            "type": "GAME_OVER",
+            "gamemode": self.gamemode,
+            "reason": self.finish_reason,
+            "leaderboard": leaderboard,
         }

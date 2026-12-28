@@ -118,6 +118,7 @@ class GameHostServer:
         self.match: Any = None
 
         self._clients: dict[ServerConnection, _ClientSession] = {}
+        self._next_player_seq: int = 0
         self._active_sockets: int = 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._server: Server | None = None
@@ -437,7 +438,8 @@ class GameHostServer:
             username = protocol.sanitize_username(first_pkt["username"])
             used_slots = {c.slot for c in self._clients.values()}
             slot = next(s for s in range(protocol.MAX_PLAYERS) if s not in used_slots)
-            pid = f"p{slot + 1}"
+            self._next_player_seq += 1
+            pid = f"p{self._next_player_seq}"
 
             has_host = any(c.is_host for c in self._clients.values())
             provided_secret = first_pkt.get("host_secret", "")
@@ -501,8 +503,8 @@ class GameHostServer:
             if not session.is_host:
                 await self._send_json(session.ws, protocol.make_error_packet("FORBIDDEN", "Only the host may update settings."))
                 return
-            if self.state == "IN_GAME":
-                await self._send_json(session.ws, protocol.make_error_packet("GAME_IN_PROGRESS", "Cannot update settings mid-game."))
+            if self.state != "LOBBY":
+                await self._send_json(session.ws, protocol.make_error_packet("GAME_IN_PROGRESS", "Cannot update settings outside the room lobby."))
                 return
             effective_dev = self.dev_mode or bool(pkt.get("dev_mode"))
             try:
@@ -567,11 +569,16 @@ class GameHostServer:
         if pkt_type == "MOVE":
             if self.state != "IN_GAME" or self.match is None or self.match.finished:
                 return
+            p_map = getattr(self.match, "_players_by_id", None)
+            p_obj = p_map.get(session.player_id) if isinstance(p_map, dict) else None
+            before_xy = (p_obj.x, p_obj.y) if p_obj is not None else None
             try:
                 events = self.match.apply_move(session.player_id, pkt["direction"], enforce_cooldown=True)
             except TypeError:
                 events = self.match.apply_move(session.player_id, pkt["direction"])
-            self._broadcast_state(events)
+            after_xy = (p_obj.x, p_obj.y) if p_obj is not None else object()
+            if events or before_xy != after_xy or (self.match is not None and self.match.finished):
+                self._broadcast_state(events)
             if self.match is not None and self.match.finished:
                 self._finish_active_match(broadcast_game_over=True)
 

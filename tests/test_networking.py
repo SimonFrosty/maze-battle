@@ -427,22 +427,29 @@ class NetworkingIntegrationTests(unittest.TestCase):
         self.assertGreater(gs1["countdown_sec"], 0.0)
         self.assertGreater(gs2["state"]["countdown_sec"], 0.0)
 
+        p1_init = next((p["x"], p["y"]) for p in gs1["state"]["players"] if p["player_id"] == "p1")
+        open_dir = next(
+            d
+            for d, bit in protocol.DIR_WALL_BITS.items()
+            if not (gs1["walls"][p1_init[1]][p1_init[0]] & bit)
+            and 0 <= p1_init[0] + protocol.DIRECTIONS[d][0] < 10
+            and 0 <= p1_init[1] + protocol.DIRECTIONS[d][1] < 10
+        )
+
         # Move during countdown is frozen
-        c1.send_move("RIGHT")
-        c1.send_move("DOWN")
+        c1.send_move(open_dir)
         time.sleep(0.08)
         st_frozen = wait_for_event(c2, "STATE_UPDATE")
         p1_frozen = next(p for p in st_frozen["players"] if p["player_id"] == "p1")
-        self.assertEqual((p1_frozen["x"], p1_frozen["y"]), (0, 0))
+        self.assertEqual((p1_frozen["x"], p1_frozen["y"]), p1_init)
 
         # After countdown expires, movement unlocks cleanly
         time.sleep(0.25)
-        c1.send_move("RIGHT")
-        c1.send_move("DOWN")
+        c1.send_move(open_dir)
         upd = wait_for_event(
             c2,
             "STATE_UPDATE",
-            predicate=lambda e: any(p["player_id"] == "p1" and (p["x"], p["y"]) != (0, 0) for p in e.get("players", [])),
+            predicate=lambda e: any(p["player_id"] == "p1" and (p["x"], p["y"]) != p1_init for p in e.get("players", [])),
         )
         p1 = next(p for p in upd["players"] if p["player_id"] == "p1")
         self.assertGreaterEqual(p1["score"], 2)
@@ -501,6 +508,36 @@ class NetworkingIntegrationTests(unittest.TestCase):
         lobby_tiles = wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: e["settings"]["gamemode"] == protocol.MODE_TILES)
         slots = sorted(p["slot"] for p in lobby_tiles["players"])
         self.assertEqual(slots, [0, 1, 2, 3, 4, 5])
+
+        # Switch back to ESCAPE_MASTER and join a new 7th player -> player_ids MUST remain 100% unique (Audit #1)
+        c_host.send_update_settings({"gamemode": protocol.MODE_ESCAPE, "grid_size": 20, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120})
+        wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: e["settings"]["gamemode"] == protocol.MODE_ESCAPE)
+        newcomer = self._make_client()
+        newcomer.connect(info["room_code"], "NewSeventh")
+        lobby_esc = wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: len(e["players"]) == 7)
+        pids = [p["player_id"] for p in lobby_esc["players"]]
+        self.assertEqual(len(set(pids)), 7, f"Duplicate player_ids assigned after slot compaction: {pids}")
+
+    def test_post_game_rejects_update_settings_until_return_lobby(self) -> None:
+        host = self._make_host("Alice", use_tunnel=False)
+        info = host.start()
+        c1 = self._make_client()
+        c2 = self._make_client()
+        c1.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+        c2.connect(info["room_code"], "Bob")
+
+        c1.send_start_game()
+        wait_for_event(c1, "GAME_START")
+        c1.send_move("RIGHT")
+        c1.send_move("RIGHT")
+        wait_for_event(c1, "GAME_OVER")
+        self.assertEqual(host.state, "POST_GAME")
+
+        # Sending UPDATE_SETTINGS during POST_GAME (e.g. unlocking DEVELOPER on Leaderboard) must NOT yank room to LOBBY
+        c1.send_update_settings(protocol.default_lobby_settings(), dev_mode=True)
+        err = wait_for_event(c1, "ERROR")
+        self.assertEqual(host.state, "POST_GAME")
+        self.assertIn(err["error"]["code"], ("GAME_IN_PROGRESS", "VALIDATION_ERROR"))
 
 
 if __name__ == "__main__":
