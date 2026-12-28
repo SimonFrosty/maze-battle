@@ -85,7 +85,7 @@ function Invoke-SafeDownload {
         $req.Method = "GET"
         $req.Timeout = $TimeoutMs
         $req.ReadWriteTimeout = $TimeoutMs
-        $req.UserAgent = "MazeBattle-Updater/1.1"
+        $req.UserAgent = "MazeBattle-Updater/1.2"
         $req.AllowAutoRedirect = $false
 
         try {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.1.0</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.2.0</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -918,7 +918,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.1.0</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.2.0</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-sfx-toggle" aria-pressed="true">[ SFX: ON ]</button>
@@ -930,7 +930,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.1.0 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
+        <p class="hero-sub">WEB CLIENT v1.2.0 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
       </div>
 
       <div class="panel">
@@ -1078,7 +1078,7 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.1.0)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.2.0)
     // ------------------------------------------------------------------
     const PROTOCOL_VERSION = 1;
     const MAX_PACKET_BYTES = 4096;
@@ -1785,12 +1785,12 @@
       el.screenLeaderboard.classList.toggle("hidden", next !== "LEADERBOARD");
 
       const subtitles = {
-        TITLE: "WEB CLIENT v1.1.0",
+        TITLE: "WEB CLIENT v1.2.0",
         LOBBY: "ROOM LOBBY",
         GAME: "ARENA LIVE",
         LEADERBOARD: "MATCH RESULTS",
       };
-      el.topbarTitle.textContent = `MAZE BATTLE // ${subtitles[next] || "WEB CLIENT v1.1.0"}`;
+      el.topbarTitle.textContent = `MAZE BATTLE // ${subtitles[next] || "WEB CLIENT v1.2.0"}`;
 
       if (next === "GAME") {
         startGameLoop();

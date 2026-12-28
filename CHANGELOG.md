@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.2.0] - 2026-12-29
+
+### Added
+- **Minimalist osu!-Style Right-Hand Live Leaderboard (Desktop & Web):** Replaced the top player score strip with an animated right-hand rankings column featuring `1st/2nd/3rd` Gold/Silver/Bronze medal colors (White for `4th+`), competition tie-ranking (`1, 1, 3`), smooth vertical rank-swap gliding, and rolling score counters.
+- **Host-Only Mid-Match `[ ABORT GAME ]` Button (Desktop & Web):** Added a bottom-left `[ ABORT GAME ]` control visible only to the host during active matches (`ABORT_GAME` wire packet) that immediately cancels the match and returns every connected player straight back to the Room Lobby.
+- **Scalable 5-Gamemode Lobby Selector (Desktop & Web):** Expanded the lobby gamemode catalog to 5 modes — `Tiles Coloring`, `Escape Master`, plus upcoming `[ COMING SOON ]` previews for `Bullet Attack`, `Hide and Seek`, and `Ground Defense` (selectable in lobby, safely blocked from starting on both client and server).
+- **Automated Web Client Test Suite (`tests/test_web_client.py`):** Added Node.js-backed tests verifying `docs/index.html` JS syntax, zero unsafe HTML sinks, catalog parity, trail opacity, abort teardown, and live leaderboard animation math.
+
+### Changed
+- **Softer Tiles Coloring Trail Opacity:** Lowered painted trail blend weight by ~25% (`0.56 -> 0.42`) across Desktop and Web while preserving the brighter standing-tile highlight under crisp white walls.
+- **Randomized Dice Spawns:** Shuffled Tiles Coloring dice-pattern spawns each match so no slot is locked to the center or same corner across rematches.
+
+### Fixed
+- **Tiles Coloring Fruit Waves & Board-Cleared End Rule:** Respawned fruit waves now sample uniformly across both claimed/colored and unclaimed tiles, and `max_waves` is clamped strictly to waves reachable before `duration_sec` so `BOARD_CLEARED` triggers cleanly once all tiles are colored, all fruits are collected, and all reachable waves finish.
+- **Unique Player IDs After Slot Compaction:** Switched host `player_id` allocation to a monotonic sequence so switching from Escape Master (`>6` slots) to Tiles Coloring and back never assigns duplicate IDs to newcomers.
+- **Competition Tie-Ranking:** Tied scores in Tiles Coloring and tied escape times in Escape Master now share the same rank (`1, 1, 3`) instead of breaking ties alphabetically.
+- **Movement Responsiveness & Bandwidth:** Wall/boundary checks now run before spending move rate-limit tokens, no-op moves no longer flood the room with redundant `STATE_UPDATE` broadcasts, and fixed-expiry client move prediction prevents drift on rapid taps.
+- **Lobby, Countdown & Updater Polish:** Blocked `UPDATE_SETTINGS` outside `LOBBY` (preventing `DEVELOPER` unlock from leaving the Leaderboard), clamped the browser `"YOU"` spawn label inside canvas bounds, fixed browser standing-tile highlight parity and countdown flicker, skipped double start audio on desktop, excluded `docs/` from desktop auto-updates with transactional rollback on locked files, avoided `.bat` self-overwrite in `run.bat`, and aligned Start Menu shortcut Python priority with `setup.ps1`.
+
 ## [1.1.0] - 2026-12-27
 
 ### Added

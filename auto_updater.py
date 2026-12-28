@@ -126,7 +126,7 @@ def _is_dirty_git_repo(app_dir: Path) -> bool:
 def _download_bytes(url: str, timeout: float, max_bytes: int) -> bytes:
     if not is_allowed_url(url):
         raise ValueError(f"Blocked untrusted URL: {url}")
-    req = urllib.request.Request(url, headers={"User-Agent": "MazeBattle-Updater/1.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "MazeBattle-Updater/1.2"})
     open_fn = _SAFE_OPENER.open if urllib.request.urlopen is _STDLIB_URLOPEN else urllib.request.urlopen
     with open_fn(req, timeout=timeout) as resp:
         final_url = resp.geturl() if hasattr(resp, "geturl") else url

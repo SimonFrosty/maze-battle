@@ -956,6 +956,14 @@ class MazeBattleApp:
             p.get("player_id") == self.local_player_id and p.get("is_host") for p in self.lobby_players
         )
         if self.screen != "LOBBY":
+            if self.screen == "GAME":
+                self._esc_confirm_until = 0.0
+                self._pred_chain.clear()
+                self._countdown_end_at = 0.0
+                self._go_flash_until = 0.0
+                self._you_callout_fade_end = 0.0
+                self._lb_anim_state.clear()
+                self._lb_last_render_t = None
             self.screen = "LOBBY"
             self.focused_id = "btn_copy_code"
 

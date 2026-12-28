@@ -24,7 +24,7 @@ def _read_app_version() -> str:
             return raw if raw.lower().startswith("v") else f"v{raw}"
     except Exception:
         pass
-    return "v1.1.0"
+    return "v1.2.0"
 
 
 APP_VERSION = _read_app_version()
