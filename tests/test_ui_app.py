@@ -924,7 +924,6 @@ class HeadlessUIAppTests(unittest.TestCase):
         for cid, mode_id in (
             ("set_gm_bullet", protocol.MODE_BULLET),
             ("set_gm_hide", protocol.MODE_HIDE),
-            ("set_gm_ground", protocol.MODE_GROUND),
         ):
             self.app.render_frame(1.5)
             btn = next(c for c in self.app.controls if c.cid == cid)
@@ -943,6 +942,292 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app.render_frame(1.7)
         start_btn = next(c for c in self.app.controls if c.cid == "btn_start_match")
         self.assertTrue(start_btn.enabled)
+
+    def test_title_screen_decluttered_labels(self) -> None:
+        drawn_texts: list[str] = []
+        orig_draw_text = self.app._draw_text
+
+        def _capture_text(text: str, *args, **kwargs):
+            drawn_texts.append(text)
+            return orig_draw_text(text, *args, **kwargs)
+
+        self.app._draw_text = _capture_text  # type: ignore[method-assign]
+        self.app.render_frame(1.0)
+        joined = "\n".join(drawn_texts)
+        self.assertIn("USERNAME:", drawn_texts)
+        self.assertIn("ROOM CODE:", drawn_texts)
+        self.assertNotIn("1-16 CHARS", joined)
+        self.assertNotIn("Zero port-forwarding", joined)
+        self.assertNotIn("Overseas & LAN ready", joined)
+        self.assertNotIn("MB1- OR MBL-", joined)
+        self.assertNotIn("Tip: CTRL+V inside code box.", joined)
+
+    def test_ground_defense_lobby_controls_grid_clamp_and_solo_start(self) -> None:
+        import pygame
+
+        sent_updates: list[dict] = []
+
+        class StubHostClient:
+            def send_update_settings(self, settings: dict, dev_mode: bool = False) -> None:
+                sent_updates.append(dict(settings))
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubHostClient()
+        self.app.is_host = True
+        self.app.dev_mode = True
+        self.app.local_player_id = "p1"
+        solo_player = [{"player_id": "p1", "username": "SoloHost", "slot": 0, "is_host": True}]
+
+        # Start in 25x25 Tiles Coloring (solo cannot start Tiles Coloring)
+        self.app._handle_lobby_state(
+            {
+                "type": "LOBBY_STATE",
+                "room_code": "MB1-gd-solo-ABCDEF1234567890",
+                "players": solo_player,
+                "settings": protocol.default_lobby_settings(),
+                "dev_mode": True,
+            }
+        )
+        self.app.render_frame(1.0)
+        start_btn = next(c for c in self.app.controls if c.cid == "btn_start_match")
+        self.assertFalse(start_btn.enabled)
+
+        # Click GROUND DEFENSE -> auto-clamps grid_size from 25 -> 35 and enables solo Start Match!
+        gd_btn = next(c for c in self.app.controls if c.cid == "set_gm_ground")
+        self.app._handle_mouse_click(gd_btn.rect.center)
+        self.assertEqual(self.app.lobby_settings["gamemode"], protocol.MODE_GROUND)
+        self.assertEqual(self.app.lobby_settings["grid_size"], protocol.GD_MIN_GRID)
+        self.assertEqual(sent_updates[-1]["grid_size"], protocol.GD_MIN_GRID)
+
+        for w, h in ((1120, 820), (840, 640)):
+            self.app.win_w, self.app.win_h = w, h
+            self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            self.app.render_frame(1.2)
+            cids = {c.cid for c in self.app.controls}
+            for expected_cid in ("set_gd_diff_easy", "set_gd_diff_medium", "set_gd_diff_hard", "set_gd_poi_m1", "set_gd_poi_p1"):
+                self.assertIn(expected_cid, cids, f"Missing {expected_cid} at {w}x{h}")
+            self.assertNotIn("set_t_1", cids, "Ground Defense lobby must not show Match Timer")
+            self.assertNotIn("set_respawn", cids, "Ground Defense lobby must not show Fruit Waves")
+            start_btn = next(c for c in self.app.controls if c.cid == "btn_start_match")
+            self.assertTrue(start_btn.enabled, "Ground Defense must allow solo (1 player) start")
+            for ctrl in self.app.controls:
+                if ctrl.cid.startswith("set_"):
+                    self.assertLessEqual(ctrl.rect.bottom, h - 80, f"{ctrl.cid} overflows settings panel at {w}x{h}")
+
+    def test_ground_defense_wasd_move_arrows_aim_space_shoot_and_sfx(self) -> None:
+        import pygame
+        import sound_fx
+
+        bank = sound_fx.SoundBank()
+        for cue in ("laser", "medkit", "coin", "poi_capture", "ko", "revive", "defeat"):
+            self.assertIn(cue, bank.sounds, f"Missing Ground Defense SFX cue {cue!r}")
+
+        moves: list[str] = []
+        aims: list[str] = []
+        shoots: list[str | None] = []
+        played: list[str] = []
+
+        class StubGDClient:
+            def send_move(self, direction: str) -> None:
+                moves.append(direction)
+
+            def send_aim(self, direction: str) -> None:
+                aims.append(direction)
+
+            def send_shoot(self, direction: str | None = None) -> None:
+                shoots.append(direction)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubGDClient()
+        self.app.sfx.play = lambda name, volume_scale=1.0: played.append(name)  # type: ignore[method-assign]
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 35,
+                "walls": [[0] * 35 for _ in range(35)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [{"id": 0, "x": 2, "y": 17, "span": 3, "is_center": False, "owner": "ALLY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None}],
+                    "ally_tiles": [],
+                    "enemy_tiles": [],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [
+                        {
+                            "player_id": "p1", "username": "Simon", "slot": 0, "x": 2, "y": 17, "score": 0,
+                            "escaped": False, "escape_ms": None, "hp": 100.0, "lives": 2, "knocked_out": False,
+                            "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0,
+                            "can_paint": True, "kills": 0, "tiles_cleansed": 0, "pois_captured": 0, "revives": 0,
+                        }
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {"pois": [], "ally_added": [], "ally_removed": [], "enemy_added": [], "enemy_removed": [], "units": [], "red_coins": [], "heal_bubbles": [], "enemy_level": 1, "attacker_pct": 20, "max_enemy_level": 5},
+                },
+            },
+            now=5.0,
+        )
+        played.clear()
+
+        # WASD moves
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=5.1)
+        self.assertEqual(moves, ["RIGHT"])
+        self.assertEqual(aims, [])
+
+        # Arrow keys ONLY aim (do NOT send MOVE!)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP, mod=0, unicode=""), now=5.2)
+        self.assertEqual(moves, ["RIGHT"])
+        self.assertEqual(aims, ["UP"])
+        self.assertEqual(self.app._gd_local_aim_dir, "UP")
+
+        # Space fires instant laser in aimed direction and plays "laser"
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=5.3)
+        self.assertEqual(shoots, ["UP"])
+        self.assertIn("laser", played)
+
+        # Knocked out player cannot move or shoot
+        self.app.game_players[0]["knocked_out"] = True
+        moves.clear()
+        shoots.clear()
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_w, mod=0, unicode="w"), now=6.0)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=6.1)
+        self.assertEqual(moves, [])
+        self.assertEqual(shoots, [])
+
+    def test_ground_defense_ingame_hud_medkit_revive_events_and_postgame(self) -> None:
+        import pygame
+        import ground_defense_engine
+
+        medkits: list[bool] = []
+        revives: list[bool] = []
+        played: list[str] = []
+
+        class StubGDClient:
+            def send_use_medkit(self) -> None:
+                medkits.append(True)
+
+            def send_revive(self) -> None:
+                revives.append(True)
+
+            def poll_events(self) -> list[dict]:
+                return []
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubGDClient()
+        self.app.sfx.play = lambda name, volume_scale=1.0: played.append(name)  # type: ignore[method-assign]
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+
+        nine_players = [
+            {"player_id": f"p{i+1}", "username": f"Squad{i+1}", "slot": i}
+            for i in range(9)
+        ]
+        settings = protocol.validate_lobby_settings(
+            {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_difficulty": protocol.GD_DIFF_MEDIUM, "gd_neutral_pois": 5}
+        )
+        match = ground_defense_engine.GroundDefenseMatch(settings, nine_players, seed=7, countdown_sec=0.0)
+        init_pkt = match.get_initial_payload()
+        self.app._handle_game_start(init_pkt, now=10.0)
+
+        # Give p1 coins to enable Medkit, make p2 KO
+        self.app.game_players[0]["yellow_coins"] = 145
+        self.app.game_players[0]["red_coins"] = 3
+        self.app.game_players[0]["hp"] = 75.0
+        self.app.game_players[1]["knocked_out"] = True
+        self.app.game_players[1]["hp"] = 0.0
+
+        # Render at 1120x820 and minimum 840x640 -> zero overlap, Medkit enabled, Revive hidden while alive
+        for w, h in ((1120, 820), (840, 640)):
+            self.app.win_w, self.app.win_h = w, h
+            self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            self.app.render_frame(10.2)
+            bx, by, board_px = self.app._last_board_rect
+            board_r = pygame.Rect(bx, by, board_px, board_px)
+            med_btn = next((c for c in self.app.controls if c.cid == "btn_gd_medkit"), None)
+            abort_btn = next((c for c in self.app.controls if c.cid == "btn_abort_game"), None)
+            rev_btn = next((c for c in self.app.controls if c.cid == "btn_gd_revive"), None)
+            self.assertIsNotNone(med_btn)
+            self.assertIsNotNone(abort_btn)
+            self.assertIsNone(rev_btn, "Revive button must be hidden while local player is alive")
+            assert med_btn is not None and abort_btn is not None
+            self.assertTrue(med_btn.enabled)
+            self.assertFalse(board_r.colliderect(med_btn.rect))
+            self.assertFalse(board_r.colliderect(abort_btn.rect))
+            self.assertFalse(board_r.colliderect(self.app._last_gd_squad_rect))
+            self.assertLessEqual(self.app._last_gd_squad_rect.bottom, med_btn.rect.top)
+
+        # Clicking Medkit triggers send_use_medkit
+        med_btn = next(c for c in self.app.controls if c.cid == "btn_gd_medkit")
+        self.app._handle_mouse_click(med_btn.rect.center)
+        self.assertEqual(medkits, [True])
+
+        # Put Medkit on cooldown (18s) -> disabled, PvZ overlay renders cleanly; KO local player with lives > 0 -> Revive visible
+        self.app.game_players[0]["medkit_cd"] = 18.0
+        self.app.game_players[0]["knocked_out"] = True
+        self.app.game_players[0]["lives"] = 2
+        self.app.render_frame(10.4)
+        med_btn = next(c for c in self.app.controls if c.cid == "btn_gd_medkit")
+        self.assertFalse(med_btn.enabled)
+        rev_btn = next((c for c in self.app.controls if c.cid == "btn_gd_revive"), None)
+        self.assertIsNotNone(rev_btn)
+        assert rev_btn is not None
+        self.app._handle_mouse_click(rev_btn.rect.center)
+        self.assertEqual(revives, [True])
+
+        # Verify GD event SFX cues
+        played.clear()
+        state_pkt = match.get_state_payload(
+            events=[
+                {"kind": "LASER_FIRED", "player_id": "p2", "x0": 2, "y0": 17, "x1": 6, "y1": 17, "hit": True},
+                {"kind": "RED_COIN_COLLECTED", "player_id": "p1", "coin_id": 1, "x": 5, "y": 5},
+                {"kind": "MEDKIT_USED", "player_id": "p1", "x": 2, "y": 17, "poi_id": 0},
+                {"kind": "POI_CAPTURED", "poi_id": 1, "owner": "ALLY"},
+                {"kind": "PLAYER_KO", "player_id": "p2", "slot": 1},
+                {"kind": "PLAYER_REVIVED", "player_id": "p2", "mode": "SELF"},
+            ]
+        )
+        self.app._apply_state_update(state_pkt, now=11.0)
+        for cue in ("laser", "coin", "medkit", "poi_capture", "ko", "revive"):
+            self.assertIn(cue, played, f"Expected SFX {cue!r} to trigger on GD event")
+
+        # Post-game Ground Defense victory and defeat screens render cleanly
+        for reason, winner in (("ALLY_VICTORY", "ALLY"), ("SQUAD_WIPED", "ENEMY"), ("ENEMY_VICTORY", "ENEMY")):
+            self.app.game_over_data = {
+                "type": "GAME_OVER",
+                "gamemode": protocol.MODE_GROUND,
+                "reason": reason,
+                "winner": winner,
+                "duration_sec": 142.5,
+                "leaderboard": [
+                    {
+                        "rank": i + 1, "player_id": f"p{i+1}", "username": f"Squad{i+1}", "slot": i,
+                        "score": 100 - i * 10, "kills": 12 - i, "tiles_cleansed": 30 + i,
+                        "pois_captured": 2, "revives": 1, "hp": 80.0, "knocked_out": False,
+                    }
+                    for i in range(9)
+                ],
+            }
+            self.app.screen = "LEADERBOARD"
+            self.app.render_frame(12.0)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,353 @@
+"""Dedicated 8-bit pixel sprites and lightweight helpers for Ground Defense mode."""
+from __future__ import annotations
+
+from collections import deque
+import math
+from typing import Any
+
+import pygame
+
+import protocol
+
+# Approved v2 palette (exact match to ground_defense_hud_mockup_v2.png)
+GD_ALLY_TILE_RGB = (27, 83, 108)       # Soft 0.42 blue ally supply line
+GD_ENEMY_GREEN_BASE = (36, 98, 44)     # Shade 1: calm zombie green neoplasm
+GD_ENEMY_GREEN_PULSE = (78, 188, 84)   # Shade 2: outward pulse wave green
+GD_ALLY_OUTLINE = (56, 189, 248)
+GD_ENEMY_OUTLINE = (134, 239, 128)
+GD_NEUTRAL_OUTLINE = (182, 190, 200)
+GD_NEUTRAL_FLAG = (244, 48, 48)
+GD_POLE_WHITE = (226, 232, 240)
+GD_ZOMBIE_FILL = (134, 239, 128)
+GD_ZOMBIE_RIM = (185, 38, 48)
+GD_ALLY_AI_FILL = (56, 189, 248)
+GD_ALLY_AI_RIM = (186, 230, 253)
+GD_HEAL_GREEN = (74, 222, 128)
+GD_LASER_DURATION = 0.18
+GD_MEDKIT_CD_MAX = 30.0
+
+GD_DIFFICULTY_MAX_LIVES = {
+    protocol.GD_DIFF_EASY: 3,
+    protocol.GD_DIFF_MEDIUM: 2,
+    protocol.GD_DIFF_HARD: 1,
+}
+
+_HEART_GRID = (
+    ".RR.RR.",
+    "RRRRRRR",
+    "RRRRRRR",
+    ".RRRRR.",
+    "..RRR..",
+    "...R...",
+)
+
+_FLAG_ART = (
+    "....FF...",
+    "..FFFF...",
+    ".FFFFF...",
+    "..FFFF...",
+    "....FF...",
+    ".....P...",
+    ".....P...",
+    "...PPPP..",
+    ".PPPPPPPP",
+    ".PPPPPPPP",
+)
+
+_MEDKIT_ART = (
+    "........HHHHHHHH........",
+    ".......HH......HH.......",
+    "......HH........HH......",
+    "..GGGGGGGGGGGGGGGGGGGG..",
+    ".GLLLLGGGGGGGGGGGGLLLLG.",
+    ".GGGGGGGGGGGGGGGGGGGGGG.",
+    ".CCGGGGKKKKKKKKKKGGGGCC.",
+    ".CCGGGRRRRRRRRRRRRGGGCC.",
+    ".GGGGGRRRRRWWRRRRRGGGGGG",
+    ".GGGGGRRRRRWWRRRRRGGGGGG",
+    ".GGGGGRRRWWWWWWRRRGGGGGG",
+    ".GGGGGRRRWWWWWWRRRGGGGGG",
+    ".GGGGGRRRRRWWRRRRRGGGGGG",
+    ".GGGGGRRRRRWWRRRRRGGGGGG",
+    ".CCGGGRRRRRRRRRRRRGGGCC.",
+    ".CCGGGGKKKKKKKKKKGGGGCC.",
+    ".GGGGGGGGGGGGGGGGGGGGGG.",
+    ".GDDDDGGGGGGGGGGGGDDDDG.",
+    "..DDDDDDDDDDDDDDDDDDDD..",
+    "........................",
+)
+
+_MEDKIT_PAL = {
+    "H": (28, 32, 38),
+    "G": (58, 104, 44),
+    "L": (98, 148, 78),
+    "D": (36, 68, 28),
+    "C": (132, 118, 84),
+    "K": (88, 22, 26),
+    "R": (152, 32, 38),
+    "W": (242, 245, 250),
+}
+
+_MEDKIT_CACHE: dict[int, pygame.Surface] = {}
+
+
+def regular_polygon_pts(cx: int, cy: int, radius: float, sides: int, start_angle: float = -math.pi / 2) -> list[tuple[int, int]]:
+    step = 2.0 * math.pi / sides
+    return [
+        (round(cx + radius * math.cos(start_angle + i * step)), round(cy + radius * math.sin(start_angle + i * step)))
+        for i in range(sides)
+    ]
+
+
+def draw_pixel_heart(surf: pygame.Surface, x: int, y: int, scale: int = 2, filled: bool = True) -> None:
+    hi = (255, 160, 175)
+    fill = (244, 63, 94) if filled else (45, 50, 60)
+    for gy, row in enumerate(_HEART_GRID):
+        for gx, ch in enumerate(row):
+            if ch == "R":
+                col = hi if (filled and gy == 1 and gx in (1, 2)) else fill
+                pygame.draw.rect(surf, col, (x + gx * scale, y + gy * scale, scale, scale))
+
+
+def draw_pixel_coin(surf: pygame.Surface, cx: int, cy: int, r: int, kind: str = "yellow") -> None:
+    rad = max(3, int(r))
+    if kind == "yellow":
+        outer, mid, inner, shine = (180, 120, 10), (250, 204, 21), (254, 240, 138), (255, 255, 255)
+    else:
+        outer, mid, inner, shine = (145, 24, 48), (244, 63, 94), (253, 164, 175), (255, 240, 245)
+    pygame.draw.circle(surf, outer, (cx, cy), rad)
+    pygame.draw.circle(surf, mid, (cx, cy), max(2, rad - 2))
+    if rad >= 5:
+        pygame.draw.rect(surf, inner, (cx - 1, cy - rad + 3, 2, max(2, (rad - 3) * 2)))
+        pygame.draw.rect(surf, shine, (cx - rad // 2, cy - rad // 2, 2, 2))
+
+
+def draw_minesweeper_flag(
+    surf: pygame.Surface,
+    cx: int,
+    cy: int,
+    size: int,
+    flag_col: tuple[int, int, int] = GD_NEUTRAL_FLAG,
+    pole_col: tuple[int, int, int] = GD_POLE_WHITE,
+) -> None:
+    """Crisp 8-bit Minesweeper flag sprite centered at (cx, cy)."""
+    cols = len(_FLAG_ART[0])
+    rows = len(_FLAG_ART)
+    px = max(1, int(size) // max(cols, rows))
+    w, h = cols * px, rows * px
+    x0 = cx - w // 2
+    y0 = cy - h // 2
+    for gy, row in enumerate(_FLAG_ART):
+        for gx, ch in enumerate(row):
+            if ch == "F":
+                pygame.draw.rect(surf, flag_col, (x0 + gx * px, y0 + gy * px, px, px))
+            elif ch == "P":
+                pygame.draw.rect(surf, pole_col, (x0 + gx * px, y0 + gy * px, px, px))
+
+
+def get_medkit_sprite(scale: int = 3) -> pygame.Surface:
+    """Return cached 24x20 pixel-art green First Aid case scaled by `scale`."""
+    sc = max(1, int(scale))
+    cached = _MEDKIT_CACHE.get(sc)
+    if cached is not None:
+        return cached
+    w, h = len(_MEDKIT_ART[0]) * sc, len(_MEDKIT_ART) * sc
+    s = pygame.Surface((w, h), pygame.SRCALPHA)
+    for y, row in enumerate(_MEDKIT_ART):
+        for x, ch in enumerate(row):
+            col = _MEDKIT_PAL.get(ch)
+            if col is not None:
+                pygame.draw.rect(s, col, (x * sc, y * sc, sc, sc))
+    for rx, ry in ((7, 7), (16, 7), (7, 14), (16, 14)):
+        pygame.draw.rect(s, (205, 212, 220), (rx * sc, ry * sc, sc, sc))
+    _MEDKIT_CACHE[sc] = s
+    return s
+
+
+def draw_aim_caret(
+    surf: pygame.Surface,
+    cx: int,
+    cy: int,
+    radius: int,
+    direction: str,
+    reload_ready: bool = True,
+) -> None:
+    col = (242, 245, 250) if reload_ready else (120, 132, 148)
+    dist = max(4, radius + max(3, min(6, radius // 2 + 2)))
+    arm = max(3, min(5, radius // 2 + 1))
+    tip_ext = max(2, min(3, arm - 1))
+    d = (direction or "RIGHT").upper()
+    if d == "UP":
+        tip = (cx, cy - dist - tip_ext)
+        p1, p2 = (cx - arm, cy - dist + 2), (cx + arm, cy - dist + 2)
+    elif d == "DOWN":
+        tip = (cx, cy + dist + tip_ext)
+        p1, p2 = (cx - arm, cy + dist - 2), (cx + arm, cy + dist - 2)
+    elif d == "LEFT":
+        tip = (cx - dist - tip_ext, cy)
+        p1, p2 = (cx - dist + 2, cy - arm), (cx - dist + 2, cy + arm)
+    else:
+        tip = (cx + dist + tip_ext, cy)
+        p1, p2 = (cx + dist - 2, cy - arm), (cx + dist - 2, cy + arm)
+    pygame.draw.lines(surf, (10, 10, 12), False, [p1, tip, p2], 4)
+    pygame.draw.lines(surf, col, False, [p1, tip, p2], 2)
+
+
+def draw_ally_unit_shape(surf: pygame.Surface, cx: int, cy: int, radius: int) -> None:
+    """Smaller Blue Circle with soft ice-blue rim (no aim caret)."""
+    r = max(2, int(radius))
+    pygame.draw.circle(surf, GD_ALLY_AI_FILL, (cx, cy), r)
+    pygame.draw.circle(surf, GD_ALLY_AI_RIM, (cx, cy), r + 1, 1)
+
+
+def draw_enemy_unit_shape(surf: pygame.Surface, level: int, cx: int, cy: int, radius: int) -> None:
+    """Zombie Light-Green polygon with crimson rim: 1=Circle, 2=Triangle, 3=Square, 4=Pentagon, 5=Hexagon, 6=Heptagon."""
+    r = max(2, int(radius))
+    lvl = max(1, min(6, int(level)))
+    rim_w = 1 if r < 5 else 2
+    if lvl == 1:
+        pygame.draw.circle(surf, GD_ZOMBIE_FILL, (cx, cy), r)
+        pygame.draw.circle(surf, GD_ZOMBIE_RIM, (cx, cy), r + 1, rim_w)
+    elif lvl == 2:
+        pts = [(cx, cy - r), (cx - r, cy + r), (cx + r, cy + r)]
+        out = [(cx, cy - r - 1), (cx - r - 1, cy + r + 1), (cx + r + 1, cy + r + 1)]
+        pygame.draw.polygon(surf, GD_ZOMBIE_FILL, pts)
+        pygame.draw.polygon(surf, GD_ZOMBIE_RIM, out, rim_w)
+    elif lvl == 3:
+        rect = pygame.Rect(cx - r, cy - r, r * 2, r * 2)
+        pygame.draw.rect(surf, GD_ZOMBIE_FILL, rect)
+        pygame.draw.rect(surf, GD_ZOMBIE_RIM, rect.inflate(2, 2), rim_w)
+    else:
+        sides = lvl + 1  # 4 -> 5 (Pentagon), 5 -> 6 (Hexagon), 6 -> 7 (Heptagon)
+        start_a = 0.0 if sides == 6 else -math.pi / 2
+        pygame.draw.polygon(surf, GD_ZOMBIE_FILL, regular_polygon_pts(cx, cy, r, sides, start_a))
+        pygame.draw.polygon(surf, GD_ZOMBIE_RIM, regular_polygon_pts(cx, cy, r + 1, sides, start_a), rim_w)
+
+
+def draw_poi_overlay(
+    surf: pygame.Surface,
+    bx: int,
+    by: int,
+    edges: list[int],
+    n: int,
+    poi: dict[str, Any],
+) -> None:
+    """Simple POI: team-colored zone outline, Minesweeper flag in center, small HP/capture bar above flag (no %)."""
+    gx = int(poi.get("x", 0))
+    gy = int(poi.get("y", 0))
+    span = max(1, int(poi.get("span", 3)))
+    half = span // 2
+    x0 = max(0, gx - half)
+    y0 = max(0, gy - half)
+    x1 = min(n, gx + half + 1)
+    y1 = min(n, gy + half + 1)
+    if x0 >= x1 or y0 >= y1:
+        return
+
+    owner = str(poi.get("owner", "NEUTRAL")).upper()
+    capturing = poi.get("capturing_team")
+    cap_team = str(capturing).upper() if capturing else ""
+
+    if owner == "ALLY":
+        outline_col = GD_ALLY_OUTLINE
+        flag_col = GD_ALLY_OUTLINE
+        bar_col = GD_ALLY_OUTLINE
+        bar_frac = max(0.0, min(1.0, float(poi.get("hp", 100.0)) / 100.0))
+    elif owner == "ENEMY":
+        outline_col = GD_ENEMY_OUTLINE
+        flag_col = GD_ENEMY_OUTLINE
+        bar_col = GD_ENEMY_OUTLINE
+        bar_frac = max(0.0, min(1.0, float(poi.get("hp", 100.0)) / 100.0))
+    else:
+        flag_col = GD_NEUTRAL_FLAG
+        if cap_team == "ALLY":
+            outline_col = GD_ALLY_OUTLINE
+            bar_col = GD_ALLY_OUTLINE
+        elif cap_team == "ENEMY":
+            outline_col = GD_ENEMY_OUTLINE
+            bar_col = GD_ENEMY_OUTLINE
+        else:
+            outline_col = GD_NEUTRAL_OUTLINE
+            bar_col = GD_NEUTRAL_OUTLINE
+        bar_frac = max(0.0, min(1.0, float(poi.get("capture_progress", 0.0)) / 100.0))
+
+    zone = pygame.Rect(bx + edges[x0], by + edges[y0], edges[x1] - edges[x0], edges[y1] - edges[y0])
+    pygame.draw.rect(surf, outline_col, zone, 2)
+
+    if not (0 <= gx < n and 0 <= gy < n):
+        return
+    cell_w = max(4, edges[gx + 1] - edges[gx])
+    cell_h = max(4, edges[gy + 1] - edges[gy])
+    fcx = bx + (edges[gx] + edges[gx + 1]) // 2
+    fcy = by + (edges[gy] + edges[gy + 1]) // 2 + 1
+    flag_size = max(10, int(min(cell_w, cell_h) * (1.25 if cell_w < 18 else 0.95)))
+    draw_minesweeper_flag(surf, fcx, fcy, flag_size, flag_col=flag_col, pole_col=GD_POLE_WHITE)
+
+    # Small simple HP / capture bar directly above flag (no % text)
+    bw = max(18, int(cell_w * 1.25))
+    bh = 5 if cell_h < 18 else 6
+    bar_y = max(zone.y + 2, by + edges[gy] - bh - 2)
+    bar_r = pygame.Rect(fcx - bw // 2, bar_y, bw, bh)
+    pygame.draw.rect(surf, (10, 10, 12), bar_r)
+    fill_w = max(0, int(round((bw - 2) * bar_frac)))
+    if fill_w > 0:
+        pygame.draw.rect(surf, bar_col, (bar_r.x + 1, bar_r.y + 1, fill_w, bh - 2))
+    pygame.draw.rect(surf, bar_col, bar_r, 1)
+
+
+def compute_enemy_bfs_distances(
+    pois: list[dict[str, Any]],
+    enemy_tiles: set[tuple[int, int]],
+    walls: list[list[int]],
+    grid_size: int,
+) -> dict[tuple[int, int], int]:
+    """Multi-source BFS distance from Enemy POIs across Enemy tiles for smooth outward pulse waves."""
+    if not enemy_tiles:
+        return {}
+    n = max(1, int(grid_size))
+    dist: dict[tuple[int, int], int] = {}
+    q: deque[tuple[int, int]] = deque()
+
+    # Seed from Enemy POI zone tiles (distance 0)
+    seeds: set[tuple[int, int]] = set()
+    for poi in pois:
+        if str(poi.get("owner", "")).upper() != "ENEMY":
+            continue
+        px, py = int(poi.get("x", 0)), int(poi.get("y", 0))
+        half = max(1, int(poi.get("span", 3))) // 2
+        for dy in range(-half, half + 1):
+            for dx in range(-half, half + 1):
+                tx, ty = px + dx, py + dy
+                if 0 <= tx < n and 0 <= ty < n:
+                    seeds.add((tx, ty))
+                    dist[(tx, ty)] = 0
+                    q.append((tx, ty))
+
+    if not seeds:
+        return {pos: (pos[0] + pos[1]) for pos in enemy_tiles}
+
+    h_rows = len(walls)
+    steps = (
+        (0, -1, protocol.WALL_UP),
+        (1, 0, protocol.WALL_RIGHT),
+        (0, 1, protocol.WALL_DOWN),
+        (-1, 0, protocol.WALL_LEFT),
+    )
+    while q:
+        cx, cy = q.popleft()
+        cur_d = dist[(cx, cy)]
+        mask = walls[cy][cx] if (0 <= cy < h_rows and 0 <= cx < len(walls[cy])) else 0
+        for dx, dy, bit in steps:
+            if mask & bit:
+                continue
+            nx, ny = cx + dx, cy + dy
+            nb = (nx, ny)
+            if nb in enemy_tiles and nb not in dist:
+                dist[nb] = cur_d + 1
+                q.append(nb)
+
+    # Fallback for any isolated tile not reached via open corridors
+    for pos in enemy_tiles:
+        if pos not in dist:
+            dist[pos] = pos[0] + pos[1]
+    return dist

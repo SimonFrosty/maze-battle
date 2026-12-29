@@ -16,6 +16,7 @@ import pygame
 
 import protocol
 import sound_fx
+import ui_gd_render as gd_gfx
 
 # Design tokens — flat retro CLI aesthetic (no gradients, no rounded-2xl, high contrast)
 BG_MAIN = (10, 10, 12)
@@ -56,15 +57,23 @@ COLLECT_ANIM_SEC = 0.25
 ESC_CONFIRM_WINDOW_SEC = 1.5
 APP_USER_MODEL_ID = "Antigravity.MazeBattle.TerminalMultiplayer.1"
 
-KEY_TO_DIRECTION = {
+WASD_TO_DIRECTION = {
     pygame.K_w: "UP",
-    pygame.K_UP: "UP",
     pygame.K_s: "DOWN",
-    pygame.K_DOWN: "DOWN",
     pygame.K_a: "LEFT",
-    pygame.K_LEFT: "LEFT",
     pygame.K_d: "RIGHT",
+}
+
+ARROW_TO_DIRECTION = {
+    pygame.K_UP: "UP",
+    pygame.K_DOWN: "DOWN",
+    pygame.K_LEFT: "LEFT",
     pygame.K_RIGHT: "RIGHT",
+}
+
+KEY_TO_DIRECTION = {
+    **WASD_TO_DIRECTION,
+    **ARROW_TO_DIRECTION,
 }
 
 _INTERNAL_CLIPBOARD = ""
@@ -248,6 +257,14 @@ def format_interval_label(sec: int) -> str:
 
 def format_gameover_header(reason: str, gamemode: str) -> str:
     key = (reason or "").strip().upper()
+    if gamemode == protocol.MODE_GROUND:
+        if key == "ALLY_VICTORY":
+            return "VICTORY — ALL BASES CAPTURED!"
+        if key == "SQUAD_WIPED":
+            return "DEFEAT — SQUAD WIPED!"
+        if key == "ENEMY_VICTORY":
+            return "DEFEAT — ENEMY CONQUERED ALL BASES!"
+        return key or "MISSION COMPLETE!"
     if any(tok in key for tok in ("LEFT", "DISCONNECT")):
         return "OPPONENT DISCONNECTED!"
     if any(tok in key for tok in ("CLEAR", "PAINT", "COMPLETE")):
@@ -527,6 +544,28 @@ class MazeBattleApp:
         self._lb_anim_state: dict[str, dict[str, float]] = {}
         self._lb_last_render_t: float | None = None
 
+        # Ground Defense live state & visual caches
+        self.gd_difficulty: str = protocol.GD_DIFF_MEDIUM
+        self.gd_pois: list[dict[str, Any]] = []
+        self.gd_ally_tiles: set[tuple[int, int]] = set()
+        self.gd_enemy_tiles: set[tuple[int, int]] = set()
+        self.gd_enemy_dist: dict[tuple[int, int], int] = {}
+        self._gd_dist_dirty: bool = False
+        self.gd_units: list[list[Any]] = []
+        self._gd_unit_interp: dict[int, tuple[int, int, int, int, float, float]] = {}
+        self.gd_red_coins: list[list[Any]] = []
+        self.gd_heal_bubbles: list[list[Any]] = []
+        self.gd_lasers: list[tuple[int, int, int, int, float, bool]] = []
+        self._gd_local_aim_dir: str = "RIGHT"
+        self._gd_local_aim_ts: float = 0.0
+        self._gd_last_local_shot_t: float = -10.0
+        self._gd_ally_cache_key: tuple[int, int] | None = None
+        self._gd_ally_cache_surf: pygame.Surface | None = None
+        self._gd_ally_dirty_add: list[tuple[int, int]] = []
+        self._gd_ally_dirty_rem: list[tuple[int, int]] = []
+        self._last_gd_squad_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_medkit_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+
         # Pre-match 3-second countdown + red YOU callout fade state
         self._countdown_end_at: float = 0.0
         self._go_flash_until: float = 0.0
@@ -621,6 +660,27 @@ class MazeBattleApp:
         self.local_room_code = ""
         self._lb_anim_state.clear()
         self._lb_last_render_t = None
+        self._reset_gd_state()
+
+    def _reset_gd_state(self) -> None:
+        self.gd_difficulty = protocol.GD_DIFF_MEDIUM
+        self.gd_pois = []
+        self.gd_ally_tiles.clear()
+        self.gd_enemy_tiles.clear()
+        self.gd_enemy_dist.clear()
+        self._gd_dist_dirty = False
+        self.gd_units = []
+        self._gd_unit_interp.clear()
+        self.gd_red_coins = []
+        self.gd_heal_bubbles = []
+        self.gd_lasers = []
+        self._gd_local_aim_dir = "RIGHT"
+        self._gd_local_aim_ts = 0.0
+        self._gd_last_local_shot_t = -10.0
+        self._gd_ally_cache_key = None
+        self._gd_ally_cache_surf = None
+        self._gd_ally_dirty_add.clear()
+        self._gd_ally_dirty_rem.clear()
 
     def shutdown(self) -> None:
         if self._shutting_down:
@@ -873,6 +933,8 @@ class MazeBattleApp:
         eff_dev = self.dev_mode or self.lobby_dev_mode
         draft = dict(self.lobby_settings)
         draft.update(changes)
+        if draft.get("gamemode") == protocol.MODE_GROUND and "grid_size" not in changes:
+            draft["grid_size"] = max(protocol.GD_MIN_GRID, int(draft.get("grid_size", protocol.GD_MIN_GRID)))
         try:
             validated = protocol.validate_lobby_settings(draft, dev_mode=eff_dev)
         except protocol.ProtocolError as exc:
@@ -919,14 +981,18 @@ class MazeBattleApp:
                 self._pred_chain.clear()
                 gm = pkt.get("gamemode", self.gamemode)
                 board = pkt.get("leaderboard") or []
-                won = any(
-                    isinstance(row, dict)
-                    and int(row.get("rank", 99)) == 1
-                    and row.get("player_id") == self.local_player_id
-                    and (gm == protocol.MODE_TILES or bool(row.get("escaped")))
-                    for row in board
-                )
-                self.sfx.play("win" if won else "game_over")
+                if gm == protocol.MODE_GROUND:
+                    won = str(pkt.get("winner", "")).upper() == "ALLY"
+                    self.sfx.play("win" if won else "defeat")
+                else:
+                    won = any(
+                        isinstance(row, dict)
+                        and int(row.get("rank", 99)) == 1
+                        and row.get("player_id") == self.local_player_id
+                        and (gm == protocol.MODE_TILES or bool(row.get("escaped")))
+                        for row in board
+                    )
+                    self.sfx.play("win" if won else "game_over")
                 self.screen = "LEADERBOARD"
                 self.focused_id = "btn_back_lobby" if self.is_host else "btn_leave_end"
             elif ptype == "ERROR":
@@ -964,6 +1030,7 @@ class MazeBattleApp:
                 self._you_callout_fade_end = 0.0
                 self._lb_anim_state.clear()
                 self._lb_last_render_t = None
+                self._reset_gd_state()
             self.screen = "LOBBY"
             self.focused_id = "btn_copy_code"
 
@@ -993,6 +1060,19 @@ class MazeBattleApp:
         self._pred_chain.clear()
         self._lb_anim_state.clear()
         self._lb_last_render_t = None
+        self._reset_gd_state()
+
+        if self.gamemode == protocol.MODE_GROUND:
+            gd_init = pkt.get("gd_init") if isinstance(pkt.get("gd_init"), dict) else {}
+            self.gd_difficulty = str(gd_init.get("difficulty", protocol.GD_DIFF_MEDIUM))
+            self.gd_pois = list(gd_init.get("pois", []))
+            for item in gd_init.get("ally_tiles", []):
+                if isinstance(item, (list, tuple)) and len(item) >= 2:
+                    self.gd_ally_tiles.add((int(item[0]), int(item[1])))
+            for item in gd_init.get("enemy_tiles", []):
+                if isinstance(item, (list, tuple)) and len(item) >= 2:
+                    self.gd_enemy_tiles.add((int(item[0]), int(item[1])))
+            self._gd_dist_dirty = True
 
         cd = float(pkt.get("countdown_sec", protocol.COUNTDOWN_SEC))
         if cd > 0.0:
@@ -1050,6 +1130,15 @@ class MazeBattleApp:
                 self._pred_chain = [(px, py, exp) for px, py, exp in self._pred_chain[ack_idx + 1 :] if exp > now]
             elif self._pred_chain[0][2] <= now:
                 self._pred_chain.clear()
+        if self.gamemode == protocol.MODE_GROUND and me_after:
+            srv_aim = me_after.get("aim_dir")
+            if isinstance(srv_aim, str) and srv_aim in protocol.DIRECTIONS and (now - self._gd_local_aim_ts) > 0.15:
+                self._gd_local_aim_dir = srv_aim
+
+        gd_pkt = pkt.get("gd")
+        if self.gamemode == protocol.MODE_GROUND and isinstance(gd_pkt, dict):
+            self._apply_gd_state(gd_pkt, now)
+
         spawned_this_tick: set[tuple[int, int]] = set()
         collected_this_tick: set[tuple[int, int]] = set()
         played_wave_sfx = False
@@ -1088,6 +1177,29 @@ class MazeBattleApp:
             elif kind == "PLAYER_ESCAPED" and not initial:
                 if ev.get("player_id") == self.local_player_id or (my_slot is not None and ev.get("slot") == my_slot):
                     self.sfx.play("escaped")
+            elif kind == "LASER_FIRED":
+                x0, y0 = ev.get("x0"), ev.get("y0")
+                x1, y1 = ev.get("x1"), ev.get("y1")
+                if all(isinstance(v, int) for v in (x0, y0, x1, y1)):
+                    self.gd_lasers.append((int(x0), int(y0), int(x1), int(y1), now, bool(ev.get("hit"))))
+                if not initial:
+                    is_mine = ev.get("player_id") == self.local_player_id
+                    if not (is_mine and (now - self._gd_last_local_shot_t) < 0.25):
+                        self.sfx.play("laser", volume_scale=1.0 if is_mine else 0.40)
+            elif kind == "POI_CAPTURED":
+                self._gd_dist_dirty = True
+                if not initial:
+                    self.sfx.play("poi_capture")
+            elif kind == "RED_COIN_COLLECTED" and not initial:
+                is_mine = ev.get("player_id") == self.local_player_id
+                self.sfx.play("coin", volume_scale=1.0 if is_mine else 0.40)
+            elif kind == "MEDKIT_USED" and not initial:
+                is_mine = ev.get("player_id") == self.local_player_id
+                self.sfx.play("medkit", volume_scale=1.0 if is_mine else 0.45)
+            elif kind == "PLAYER_KO" and not initial:
+                self.sfx.play("ko")
+            elif kind == "PLAYER_REVIVED" and not initial:
+                self.sfx.play("revive")
 
         if self.gamemode == protocol.MODE_TILES:
             for p in self.game_players:
@@ -1104,6 +1216,68 @@ class MazeBattleApp:
                 self.fruit_spawn_anims[coord] = now
             for coord in prev_fruit_coords - new_coords - collected_this_tick:
                 self.fruit_collect_anims.append((coord[0], coord[1], now, protocol.FRUIT_RGB))
+
+    def _apply_gd_state(self, gd: dict[str, Any], now: float) -> None:
+        new_pois = gd.get("pois")
+        if isinstance(new_pois, list) and new_pois:
+            old_owners = {p.get("id"): p.get("owner") for p in self.gd_pois}
+            self.gd_pois = new_pois
+            for p in new_pois:
+                if old_owners.get(p.get("id")) != p.get("owner"):
+                    self._gd_dist_dirty = True
+                    break
+
+        for item in gd.get("ally_added", []) or ():
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                pos = (int(item[0]), int(item[1]))
+                if pos not in self.gd_ally_tiles:
+                    self.gd_ally_tiles.add(pos)
+                    self._gd_ally_dirty_add.append(pos)
+        for item in gd.get("ally_removed", []) or ():
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                pos = (int(item[0]), int(item[1]))
+                if pos in self.gd_ally_tiles:
+                    self.gd_ally_tiles.discard(pos)
+                    self._gd_ally_dirty_rem.append(pos)
+
+        enemy_changed = False
+        for item in gd.get("enemy_added", []) or ():
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                pos = (int(item[0]), int(item[1]))
+                if pos not in self.gd_enemy_tiles:
+                    self.gd_enemy_tiles.add(pos)
+                    enemy_changed = True
+        for item in gd.get("enemy_removed", []) or ():
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                pos = (int(item[0]), int(item[1]))
+                if pos in self.gd_enemy_tiles:
+                    self.gd_enemy_tiles.discard(pos)
+                    enemy_changed = True
+        if enemy_changed:
+            self._gd_dist_dirty = True
+
+        units = gd.get("units")
+        if isinstance(units, list):
+            self.gd_units = units
+            alive_uids: set[int] = set()
+            for u in units:
+                if not isinstance(u, (list, tuple)) or len(u) < 8:
+                    continue
+                uid = int(u[0])
+                ux, uy, px, py = int(u[3]), int(u[4]), int(u[5]), int(u[6])
+                spd = max(0.2, float(u[7]))
+                dur = min(1.5, max(0.08, 1.0 / spd))
+                alive_uids.add(uid)
+                prev = self._gd_unit_interp.get(uid)
+                if prev is None or (prev[2], prev[3]) != (ux, uy):
+                    self._gd_unit_interp[uid] = (px, py, ux, uy, now, dur)
+            for stale in [k for k in self._gd_unit_interp if k not in alive_uids]:
+                self._gd_unit_interp.pop(stale, None)
+
+        if isinstance(gd.get("red_coins"), list):
+            self.gd_red_coins = gd["red_coins"]
+        if isinstance(gd.get("heal_bubbles"), list):
+            self.gd_heal_bubbles = gd["heal_bubbles"]
 
     def _local_game_player(self) -> dict[str, Any] | None:
         if not self.local_player_id:
@@ -1176,7 +1350,14 @@ class MazeBattleApp:
                     self._esc_confirm_until = now + ESC_CONFIRM_WINDOW_SEC
                     self._show_toast("Press ESC again to leave match", 1.6)
                 return
-            if event.key in KEY_TO_DIRECTION:
+            if self.gamemode == protocol.MODE_GROUND:
+                if event.key in WASD_TO_DIRECTION:
+                    self._send_move_key(event.key, now)
+                elif event.key in ARROW_TO_DIRECTION:
+                    self._send_aim_key(event.key, now)
+                elif event.key == pygame.K_SPACE:
+                    self._send_shoot_key(now)
+            elif event.key in KEY_TO_DIRECTION:
                 self._send_move_key(event.key, now)
             if not ctrl_held and event.unicode:
                 self._feed_secret_char(event.unicode)
@@ -1276,9 +1457,10 @@ class MazeBattleApp:
         if ts < self._countdown_end_at:
             return
         me = self._local_game_player()
-        if me and me.get("escaped"):
+        if me and (me.get("escaped") or me.get("knocked_out")):
             return
-        direction = KEY_TO_DIRECTION.get(key)
+        key_map = WASD_TO_DIRECTION if self.gamemode == protocol.MODE_GROUND else KEY_TO_DIRECTION
+        direction = key_map.get(key)
         if not direction:
             return
 
@@ -1304,6 +1486,54 @@ class MazeBattleApp:
             self.client.send_move(direction)
         except Exception:
             pass
+
+    def _send_aim_key(self, key: int, now: float | None = None) -> None:
+        if self.client is None or self.screen != "GAME" or self.gamemode != protocol.MODE_GROUND:
+            return
+        direction = ARROW_TO_DIRECTION.get(key)
+        if not direction:
+            return
+        ts = time.monotonic() if now is None else now
+        self._gd_local_aim_dir = direction
+        self._gd_local_aim_ts = ts
+        me = self._local_game_player()
+        if me is not None:
+            me["aim_dir"] = direction
+        try:
+            self.client.send_aim(direction)
+        except Exception:
+            pass
+
+    def _send_shoot_key(self, now: float | None = None) -> None:
+        if self.client is None or self.screen != "GAME" or self.gamemode != protocol.MODE_GROUND:
+            return
+        ts = time.monotonic() if now is None else now
+        if ts < self._countdown_end_at:
+            return
+        me = self._local_game_player()
+        if me and (me.get("knocked_out") or float(me.get("reload_cd", 0.0)) > 0.0):
+            return
+        aim_dir = self._gd_local_aim_dir or (str(me.get("aim_dir", "RIGHT")) if me else "RIGHT")
+        self._gd_last_local_shot_t = ts
+        self.sfx.play("laser")
+        try:
+            self.client.send_shoot(aim_dir)
+        except Exception:
+            pass
+
+    def _on_click_use_medkit(self) -> None:
+        if self.client is not None and self.screen == "GAME" and self.gamemode == protocol.MODE_GROUND:
+            try:
+                self.client.send_use_medkit()
+            except Exception as exc:
+                self._show_toast(str(exc))
+
+    def _on_click_revive(self) -> None:
+        if self.client is not None and self.screen == "GAME" and self.gamemode == protocol.MODE_GROUND:
+            try:
+                self.client.send_revive()
+            except Exception as exc:
+                self._show_toast(str(exc))
 
     # ------------------------------------------------------------------
     # Primitive Drawing Helpers
@@ -1490,7 +1720,7 @@ class MazeBattleApp:
         # Username Panel
         id_panel = pygame.Rect(left_x, 150, content_w, 104)
         self._draw_panel(id_panel, "1. PLAYER CALLSIGN")
-        self._draw_text(f"USERNAME (1-16 CHARS) [{len(self.username_input)}/16]:", id_panel.x + 20, id_panel.y + 22, size=15, color=TEXT_MUTED)
+        self._draw_text("USERNAME:", id_panel.x + 20, id_panel.y + 22, size=15, color=TEXT_MUTED)
         self._add_input(
             "input_username",
             pygame.Rect(id_panel.x + 20, id_panel.y + 48, id_panel.width - 40, 40),
@@ -1504,14 +1734,12 @@ class MazeBattleApp:
         col_gap = 20
         col_w = (content_w - col_gap) // 2
         cards_y = 274
-        cards_h = 250
+        cards_h = 224
 
         host_panel = pygame.Rect(left_x, cards_y, col_w, cards_h)
         self._draw_panel(host_panel, "2A. HOST NEW ROOM")
-        self._draw_text("Spawns local server +", host_panel.x + 20, host_panel.y + 30, size=14, color=TEXT_MUTED, max_width=col_w - 40)
-        self._draw_text("Cloudflare Quick Tunnel code.", host_panel.x + 20, host_panel.y + 52, size=14, color=TEXT_MUTED, max_width=col_w - 40)
-        self._draw_text("* Zero port-forwarding", host_panel.x + 20, host_panel.y + 88, size=14, color=TEXT_SUCCESS, max_width=col_w - 40)
-        self._draw_text("* Overseas & LAN ready", host_panel.x + 20, host_panel.y + 112, size=14, color=TEXT_SUCCESS, max_width=col_w - 40)
+        self._draw_text("Spawns local server +", host_panel.x + 20, host_panel.y + 38, size=14, color=TEXT_MUTED, max_width=col_w - 40)
+        self._draw_text("Cloudflare Quick Tunnel code.", host_panel.x + 20, host_panel.y + 62, size=14, color=TEXT_MUTED, max_width=col_w - 40)
         self._add_button(
             "btn_host",
             pygame.Rect(host_panel.x + 20, host_panel.bottom - 64, host_panel.width - 40, 44),
@@ -1524,12 +1752,12 @@ class MazeBattleApp:
 
         join_panel = pygame.Rect(left_x + col_w + col_gap, cards_y, col_w, cards_h)
         self._draw_panel(join_panel, "2B. JOIN WITH CODE")
-        self._draw_text("ROOM CODE (MB1- OR MBL-):", join_panel.x + 20, join_panel.y + 28, size=14, color=TEXT_MUTED, max_width=col_w - 40)
+        self._draw_text("ROOM CODE:", join_panel.x + 20, join_panel.y + 30, size=14, color=TEXT_MUTED, max_width=col_w - 40)
         paste_w = 104
         code_w = join_panel.width - 40 - paste_w - 8
         self._add_input(
             "input_room_code",
-            pygame.Rect(join_panel.x + 20, join_panel.y + 54, code_w, 40),
+            pygame.Rect(join_panel.x + 20, join_panel.y + 58, code_w, 40),
             self.room_code_input,
             "Paste MB1-... code",
             enabled=not self.busy,
@@ -1537,13 +1765,12 @@ class MazeBattleApp:
         )
         self._add_button(
             "btn_paste",
-            pygame.Rect(join_panel.x + 20 + code_w + 8, join_panel.y + 54, paste_w, 40),
+            pygame.Rect(join_panel.x + 20 + code_w + 8, join_panel.y + 58, paste_w, 40),
             "[PASTE]",
             self._paste_room_code,
             enabled=not self.busy,
             font_size=14,
         )
-        self._draw_text("Tip: CTRL+V inside code box.", join_panel.x + 20, join_panel.y + 110, size=13, color=TEXT_MUTED, max_width=col_w - 40)
         self._add_button(
             "btn_join",
             pygame.Rect(join_panel.x + 20, join_panel.bottom - 64, join_panel.width - 40, 44),
@@ -1661,7 +1888,7 @@ class MazeBattleApp:
                     font_size=12,
                 )
         else:
-            self._draw_text("Share code with friends (up to 6 Tiles / 9 Escape; CTRL+C copies).", code_panel.x + 18, code_panel.y + 68, size=13, color=TEXT_MUTED)
+            self._draw_text("CTRL+C to copy room code.", code_panel.x + 18, code_panel.y + 68, size=12, color=TEXT_MUTED)
 
         # Two main columns: Players (left) and Settings (right)
         body_y = 186
@@ -1779,8 +2006,9 @@ class MazeBattleApp:
         )
 
         is_playable = protocol.is_playable_gamemode(gm)
+        min_p = protocol.min_players_for_gamemode(gm)
         player_count = len(self.lobby_players)
-        can_start = self.is_host and is_playable and (protocol.MIN_PLAYERS <= player_count <= mode_cap)
+        can_start = self.is_host and is_playable and (min_p <= player_count <= mode_cap)
         if self.is_host:
             if not is_playable:
                 start_label = "[ COMING SOON — UNPLAYABLE ]"
@@ -1792,7 +2020,7 @@ class MazeBattleApp:
                 start_label = "[ START MATCH ]"
                 start_accent = TEXT_SUCCESS
             else:
-                start_label = f"[ NEED 2+ PLAYERS ({player_count}/2) ]"
+                start_label = f"[ NEED {min_p}+ PLAYERS ({player_count}/{min_p}) ]"
                 start_accent = BORDER_DIM
             self._add_button(
                 "btn_start_match",
@@ -1902,7 +2130,7 @@ class MazeBattleApp:
             )
             if card_h >= 112:
                 self._draw_text(
-                    "Select Tiles Coloring or Escape Master to start a match.",
+                    "Select a playable gamemode above to start a match.",
                     card_rect.x + 14,
                     card_rect.y + 96,
                     size=12,
@@ -1938,9 +2166,35 @@ class MazeBattleApp:
                 self._add_button(f"{prefix}_{suffix}", pygame.Rect(rx, cy, btn_w, h), lbl, fn, enabled=editable and en, font_size=fsize)
                 rx += btn_w + gap
 
+        # Ground Defense: Difficulty row first (no Match Timer or Fruit Waves)
+        if gm == protocol.MODE_GROUND:
+            gd_diff = str(s.get("gd_difficulty", protocol.GD_DIFF_MEDIUM))
+            self._draw_text("DIFFICULTY:", x0, y + 5, size=12 if compact_v else 13, color=TEXT_MUTED, bold=True)
+            df_w = (avail_w - 12) // 3
+            for idx_d, (d_id, d_cid, d_acc) in enumerate((
+                (protocol.GD_DIFF_EASY, "set_gd_diff_easy", TEXT_SUCCESS),
+                (protocol.GD_DIFF_MEDIUM, "set_gd_diff_medium", TEXT_WARN),
+                (protocol.GD_DIFF_HARD, "set_gd_diff_hard", TEXT_ERROR),
+            )):
+                self._add_button(
+                    d_cid,
+                    pygame.Rect(ctrl_x + idx_d * (df_w + 6), y, df_w, ctrl_h),
+                    d_id,
+                    lambda target_d=d_id: self._update_setting(gd_difficulty=target_d),
+                    enabled=editable,
+                    selected=(gd_diff == d_id),
+                    accent=d_acc if gd_diff == d_id else None,
+                    font_size=11 if compact_v else 12,
+                )
+            y += row_step
+
         # 2. Maze Size
-        min_g, max_g = (10, 100) if eff_dev else (20, 50)
-        g_val = int(s.get("grid_size", 25))
+        if gm == protocol.MODE_GROUND:
+            min_g, max_g = (protocol.GD_MIN_GRID, 100) if eff_dev else (protocol.GD_MIN_GRID, 50)
+            g_val = max(min_g, int(s.get("grid_size", protocol.GD_MIN_GRID)))
+        else:
+            min_g, max_g = (10, 100) if eff_dev else (20, 50)
+            g_val = int(s.get("grid_size", 25))
         self._draw_text("MAZE SIZE:", x0, y + 5, size=12 if compact_v else 13, color=TEXT_MUTED, bold=True)
         if eff_dev:
             _stepper(
@@ -1986,6 +2240,18 @@ class MazeBattleApp:
                 fsize=11,
             )
             y += dev_step
+
+        # Ground Defense ends with Neutral Bases (3..9) — no Match Timer or Fruit Waves
+        if gm == protocol.MODE_GROUND:
+            gd_pois = int(s.get("gd_neutral_pois", 5))
+            self._draw_text("NEUTRAL BASES:", x0, y + 5, size=12 if compact_v else 13, color=TEXT_MUTED, bold=True)
+            _stepper(
+                "set_gd_poi", y, ctrl_h, f"{gd_pois} BASES", BORDER_DIM, TEXT_PRIMARY,
+                [("m1", "-1", gd_pois > protocol.GD_MIN_NEUTRAL_POIS, lambda: self._update_setting(gd_neutral_pois=max(protocol.GD_MIN_NEUTRAL_POIS, gd_pois - 1)))],
+                [("p1", "+1", gd_pois < protocol.GD_MAX_NEUTRAL_POIS, lambda: self._update_setting(gd_neutral_pois=min(protocol.GD_MAX_NEUTRAL_POIS, gd_pois + 1)))],
+                fsize=12,
+            )
+            return
 
         # 4. Match Timer (1m..5m)
         dur = int(s.get("duration_sec", 120))
@@ -2068,6 +2334,9 @@ class MazeBattleApp:
     # ------------------------------------------------------------------
 
     def _render_game(self, now: float) -> None:
+        if self.gamemode == protocol.MODE_GROUND:
+            self._render_game_ground_defense(now)
+            return
         me = self._local_game_player()
         local_escaped = bool(self.gamemode == protocol.MODE_ESCAPE and me and me.get("escaped"))
 
@@ -2321,32 +2590,482 @@ class MazeBattleApp:
             )
 
         # 9. Center 3, 2, 1 (+ brief GO!) Countdown Overlay with Zoom + Fade
-        if self._countdown_end_at > 0.0:
-            rem = self._countdown_end_at - now
-            board_cx = bx + board_px // 2
-            board_cy = by + board_px // 2
-            if rem > 0.0:
-                num = max(1, int(math.ceil(rem)))
-                if num != self._last_countdown_int:
-                    self._last_countdown_int = num
-                    self.sfx.play("countdown_tick")
-                beat_t = max(0.0, min(1.0, num - rem))
-                scale = 1.45 - 0.55 * beat_t
-                if beat_t < 0.18:
-                    alpha = int(round(255 * (beat_t / 0.18)))
-                elif beat_t > 0.75:
-                    alpha = int(round(255 * max(0.0, (1.0 - beat_t) / 0.25)))
-                else:
-                    alpha = 255
-                self._blit_countdown_text(str(num), board_cx, board_cy, scale, alpha, TEXT_WARN if num == 1 else TEXT_PRIMARY)
-            elif now < self._go_flash_until:
-                if not self._countdown_go_played:
-                    self._countdown_go_played = True
-                    self.sfx.play("countdown_go")
-                go_t = max(0.0, min(1.0, (now - self._countdown_end_at) / 0.45))
-                scale = 1.25 - 0.25 * go_t
-                alpha = int(round(255 * (1.0 - go_t)))
-                self._blit_countdown_text("GO!", board_cx, board_cy, scale, alpha, TEXT_SUCCESS)
+        self._render_countdown_overlay(bx, by, board_px, now)
+
+    def _render_you_callout(
+        self,
+        me: dict[str, Any] | None,
+        bx: int,
+        by: int,
+        edges: list[int],
+        n: int,
+        cell_px: float,
+        hud_bottom: int,
+        right_limit_x: int,
+        now: float,
+    ) -> None:
+        if not me or now >= self._you_callout_fade_end:
+            return
+        mx, my = int(me.get("x", -1)), int(me.get("y", -1))
+        if not (0 <= mx < n and 0 <= my < n):
+            return
+        if now <= self._countdown_end_at:
+            you_alpha = 255
+        else:
+            fade_rem = max(0.0, (self._you_callout_fade_end - now) / 1.6)
+            you_alpha = int(round(255 * fade_rem))
+        if you_alpha <= 0:
+            return
+        tw = max(4, edges[mx + 1] - edges[mx])
+        th = max(4, edges[my + 1] - edges[my])
+        tx = bx + edges[mx]
+        ty = by + edges[my]
+        frame_bw = max(3, round(cell_px * 0.14))
+        tile_ov = pygame.Surface((tw, th), pygame.SRCALPHA)
+        tile_ov.fill((239, 68, 68, you_alpha // 5))
+        pygame.draw.rect(tile_ov, (239, 68, 68, you_alpha), tile_ov.get_rect(), frame_bw)
+        self.surface.blit(tile_ov, (tx, ty))
+
+        you_font = self.fonts.get(20, bold=True)
+        you_surf = you_font.render("YOU", True, (244, 48, 48)).convert_alpha()
+        you_surf.set_alpha(you_alpha)
+        you_rect = you_surf.get_rect()
+        you_rect.midbottom = (tx + tw // 2, max(hud_bottom + you_rect.height + 2, ty - 4))
+        you_rect.x = max(16, min(right_limit_x - you_rect.width, you_rect.x))
+        shadow_surf = you_font.render("YOU", True, (10, 10, 12)).convert_alpha()
+        shadow_surf.set_alpha(you_alpha)
+        self.surface.blit(shadow_surf, (you_rect.x + 2, you_rect.y + 2))
+        self.surface.blit(you_surf, you_rect)
+
+    def _render_countdown_overlay(self, bx: int, by: int, board_px: int, now: float) -> None:
+        if self._countdown_end_at <= 0.0:
+            return
+        rem = self._countdown_end_at - now
+        board_cx = bx + board_px // 2
+        board_cy = by + board_px // 2
+        if rem > 0.0:
+            num = max(1, int(math.ceil(rem)))
+            if num != self._last_countdown_int:
+                self._last_countdown_int = num
+                self.sfx.play("countdown_tick")
+            beat_t = max(0.0, min(1.0, num - rem))
+            scale = 1.45 - 0.55 * beat_t
+            if beat_t < 0.18:
+                alpha = int(round(255 * (beat_t / 0.18)))
+            elif beat_t > 0.75:
+                alpha = int(round(255 * max(0.0, (1.0 - beat_t) / 0.25)))
+            else:
+                alpha = 255
+            self._blit_countdown_text(str(num), board_cx, board_cy, scale, alpha, TEXT_WARN if num == 1 else TEXT_PRIMARY)
+        elif now < self._go_flash_until:
+            if not self._countdown_go_played:
+                self._countdown_go_played = True
+                self.sfx.play("countdown_go")
+            go_t = max(0.0, min(1.0, (now - self._countdown_end_at) / 0.45))
+            scale = 1.25 - 0.25 * go_t
+            alpha = int(round(255 * (1.0 - go_t)))
+            self._blit_countdown_text("GO!", board_cx, board_cy, scale, alpha, TEXT_SUCCESS)
+
+    def _render_game_ground_defense(self, now: float) -> None:
+        me = self._local_game_player()
+
+        # 1. Minimalist Top HUD Bar (YOU: <username> | BASES: X ALLY | Y NEUTRAL | Z ENEMY | [ REVIVE ])
+        hud_rect = pygame.Rect(16, 10, self.win_w - 32, 46)
+        pygame.draw.rect(self.surface, BG_PANEL, hud_rect)
+        pygame.draw.rect(self.surface, BORDER_DEFAULT, hud_rect, 1)
+
+        if me:
+            my_meta = slot_info(int(me.get("slot", 0)))
+            draw_player_shape(self.surface, my_meta["shape"], my_meta["rgb"], hud_rect.x + 22, hud_rect.centery, 8, outline_rgb=BORDER_BRIGHT, outline_width=2)
+            uname = str(me.get("username", self.connected_username or "YOU")).upper()
+            self._draw_text(
+                f"YOU: {uname}",
+                hud_rect.x + 40,
+                hud_rect.centery,
+                size=14,
+                color=my_meta["rgb"],
+                bold=True,
+                align="midleft",
+                max_width=hud_rect.width // 3 - 44,
+            )
+
+        ally_cnt = sum(1 for p in self.gd_pois if str(p.get("owner", "")).upper() == "ALLY")
+        neut_cnt = sum(1 for p in self.gd_pois if str(p.get("owner", "")).upper() == "NEUTRAL")
+        enemy_cnt = sum(1 for p in self.gd_pois if str(p.get("owner", "")).upper() == "ENEMY")
+        self._draw_text(
+            f"BASES: {ally_cnt} ALLY | {neut_cnt} NEUTRAL | {enemy_cnt} ENEMY",
+            hud_rect.centerx,
+            hud_rect.centery,
+            size=13,
+            color=TEXT_PRIMARY,
+            bold=True,
+            align="midcenter",
+        )
+
+        # Top-right [ REVIVE ] button ONLY when local player is knocked_out AND lives > 0
+        can_self_revive = bool(me and me.get("knocked_out") and int(me.get("lives", 0)) > 0)
+        if can_self_revive:
+            self._add_button(
+                "btn_gd_revive",
+                pygame.Rect(hud_rect.right - 160, hud_rect.y + 6, 148, 34),
+                "[ REVIVE ]",
+                self._on_click_revive,
+                enabled=True,
+                accent=TEXT_SUCCESS,
+                font_size=13,
+            )
+        elif self.dev_mode:
+            self._draw_text("[DEV]", hud_rect.right - 14, hud_rect.centery, size=12, color=TEXT_WARN, bold=True, align="midright")
+
+        hud_bottom = hud_rect.bottom
+
+        # 2. Layout Geometry (Left HUD gutter + Center Maze Board + Compact 212px Right SQUAD & Medkit)
+        sb_w = 212
+        sb_x = self.win_w - 16 - sb_w
+        left_gutter = 176
+        arena_w = max(120, sb_x - 14 - left_gutter)
+        top_headroom = 24
+        avail_h = max(120, self.win_h - hud_bottom - top_headroom - 14)
+        board_px = max(120, min(arena_w, avail_h))
+        bx = left_gutter + (arena_w - board_px) // 2
+        by = hud_bottom + top_headroom + max(0, (avail_h - board_px) // 2)
+        self._last_board_rect = (bx, by, board_px)
+
+        n = max(1, self.grid_size)
+        cell_px = board_px / n
+        edges = [round(i * board_px / n) for i in range(n + 1)]
+
+        # 3. Maze Floor + Incremental Ally Tile Cache
+        pygame.draw.rect(self.surface, FLOOR_BG, pygame.Rect(bx, by, board_px, board_px))
+
+        a_key = (n, board_px)
+        if self._gd_ally_cache_key != a_key or self._gd_ally_cache_surf is None:
+            asurf = pygame.Surface((board_px, board_px))
+            asurf.fill(FLOOR_BG)
+            for tx, ty in self.gd_ally_tiles:
+                if 0 <= tx < n and 0 <= ty < n:
+                    asurf.fill(gd_gfx.GD_ALLY_TILE_RGB, pygame.Rect(edges[tx], edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]))
+            self._gd_ally_cache_surf = asurf
+            self._gd_ally_cache_key = a_key
+            self._gd_ally_dirty_add.clear()
+            self._gd_ally_dirty_rem.clear()
+        else:
+            for tx, ty in self._gd_ally_dirty_rem:
+                if 0 <= tx < n and 0 <= ty < n:
+                    self._gd_ally_cache_surf.fill(FLOOR_BG, pygame.Rect(edges[tx], edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]))
+            for tx, ty in self._gd_ally_dirty_add:
+                if 0 <= tx < n and 0 <= ty < n:
+                    self._gd_ally_cache_surf.fill(gd_gfx.GD_ALLY_TILE_RGB, pygame.Rect(edges[tx], edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]))
+            self._gd_ally_dirty_add.clear()
+            self._gd_ally_dirty_rem.clear()
+        self.surface.blit(self._gd_ally_cache_surf, (bx, by))
+
+        # 4. 2-Shade Minimalist Pulsating Zombie-Green Neoplasm (outward BFS wave from Enemy POIs)
+        if self._gd_dist_dirty:
+            self.gd_enemy_dist = gd_gfx.compute_enemy_bfs_distances(self.gd_pois, self.gd_enemy_tiles, self.walls, n)
+            self._gd_dist_dirty = False
+        wave_phase = int(now * 4)
+        for pos in self.gd_enemy_tiles:
+            tx, ty = pos
+            if 0 <= tx < n and 0 <= ty < n:
+                dist = self.gd_enemy_dist.get(pos, tx + ty)
+                col = gd_gfx.GD_ENEMY_GREEN_PULSE if ((dist - wave_phase) % 3 == 0) else gd_gfx.GD_ENEMY_GREEN_BASE
+                self.surface.fill(col, pygame.Rect(bx + edges[tx], by + edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]))
+
+        # 5. Connected White-Line Walls (cached)
+        cache_key = (id(self.walls), n, board_px)
+        if self._wall_cache_key != cache_key or self._wall_cache_surf is None:
+            self._wall_cache_surf = build_wall_surface(self.walls, n, board_px)
+            self._wall_cache_key = cache_key
+        self.surface.blit(self._wall_cache_surf, (bx, by))
+
+        # 6. 5x5 Green Medkit Healing Bubbles (translucent green over tiles & walls)
+        for b in self.gd_heal_bubbles:
+            if not isinstance(b, (list, tuple)) or len(b) < 3:
+                continue
+            hx, hy, rad = int(b[0]), int(b[1]), int(b[2])
+            x0, y0 = max(0, hx - rad), max(0, hy - rad)
+            x1, y1 = min(n, hx + rad + 1), min(n, hy + rad + 1)
+            if x0 < x1 and y0 < y1:
+                br = pygame.Rect(bx + edges[x0], by + edges[y0], edges[x1] - edges[x0], edges[y1] - edges[y0])
+                ov = pygame.Surface((br.width, br.height), pygame.SRCALPHA)
+                ov.fill((74, 222, 128, 38))
+                self.surface.blit(ov, br.topleft)
+                pygame.draw.rect(self.surface, gd_gfx.GD_HEAL_GREEN, br, 1)
+
+        # 7. Simple POIs (team outline + Minesweeper flag + small HP/capture bar above flag)
+        for poi in self.gd_pois:
+            if isinstance(poi, dict):
+                gd_gfx.draw_poi_overlay(self.surface, bx, by, edges, n, poi)
+
+        # 8. Red Coins on Map
+        coin_r = max(4, min(8, int(round(cell_px * 0.34))))
+        for rc in self.gd_red_coins:
+            if not isinstance(rc, (list, tuple)) or len(rc) < 3:
+                continue
+            rx, ry = int(rc[1]), int(rc[2])
+            if 0 <= rx < n and 0 <= ry < n:
+                rcx = bx + (edges[rx] + edges[rx + 1]) // 2
+                rcy = by + (edges[ry] + edges[ry + 1]) // 2
+                gd_gfx.draw_pixel_coin(self.surface, rcx, rcy, coin_r, "red")
+
+        # 9. Smoothly Interpolated AI Units
+        ally_r = max(3, int(round(cell_px * 0.28)))
+        enemy_r = max(4, int(round(cell_px * 0.34)))
+        for u in self.gd_units:
+            if not isinstance(u, (list, tuple)) or len(u) < 8:
+                continue
+            uid, team_int, lvl = int(u[0]), int(u[1]), int(u[2])
+            ux, uy = int(u[3]), int(u[4])
+            interp = self._gd_unit_interp.get(uid)
+            if interp is not None:
+                fx, fy, tx, ty, t0, dur = interp
+                frac = max(0.0, min(1.0, (now - t0) / dur)) if dur > 0 else 1.0
+                gx_f = fx + (tx - fx) * frac
+                gy_f = fy + (ty - fy) * frac
+            else:
+                gx_f, gy_f = float(ux), float(uy)
+            if not (-0.5 <= gx_f < n + 0.5 and -0.5 <= gy_f < n + 0.5):
+                continue
+            ucx = int(round(bx + (gx_f + 0.5) * cell_px))
+            ucy = int(round(by + (gy_f + 0.5) * cell_px))
+            if team_int == 0:
+                gd_gfx.draw_ally_unit_shape(self.surface, ucx, ucy, ally_r)
+            else:
+                gd_gfx.draw_enemy_unit_shape(self.surface, lvl, ucx, ucy, enemy_r)
+
+        # 10. Players (Team Shape + White Outline + Directional '^' Aim Caret, or KO marker)
+        wall_lw = max(1, min(4, round(cell_px * 0.11)))
+        outline_w = 1 if cell_px < 11 else max(2, min(4, round(cell_px * 0.085)))
+        player_r = max(3, int((cell_px - wall_lw) * 0.40) - (1 if outline_w >= 2 else 0))
+        ordered_players = sorted(self.game_players, key=lambda p: 1 if p.get("player_id") == self.local_player_id else 0)
+        for p in ordered_players:
+            px, py = int(p.get("x", -1)), int(p.get("y", -1))
+            if not (0 <= px < n and 0 <= py < n):
+                continue
+            cx = bx + (edges[px] + edges[px + 1]) // 2
+            cy = by + (edges[py] + edges[py + 1]) // 2
+            is_you = p.get("player_id") == self.local_player_id
+            s_meta = slot_info(int(p.get("slot", 0)))
+            is_ko = bool(p.get("knocked_out", False))
+            if is_ko:
+                dim_rgb = dim_tile_rgb(s_meta["rgb"], weight=0.45)
+                draw_player_shape(self.surface, s_meta["shape"], dim_rgb, cx, cy, player_r, outline_rgb=BORDER_DIM, outline_width=1)
+                xr = max(4, player_r + 2)
+                pygame.draw.line(self.surface, TEXT_ERROR, (cx - xr, cy - xr), (cx + xr, cy + xr), 2)
+                pygame.draw.line(self.surface, TEXT_ERROR, (cx + xr, cy - xr), (cx - xr, cy + xr), 2)
+                self._draw_text("KO", cx, max(by + 2, cy - player_r - 13), size=10, color=TEXT_ERROR, bold=True, align="center")
+            else:
+                draw_player_shape(
+                    self.surface,
+                    s_meta["shape"],
+                    s_meta["rgb"],
+                    cx,
+                    cy,
+                    player_r,
+                    outline_rgb=BORDER_BRIGHT,
+                    outline_width=outline_w + (1 if is_you and cell_px >= 12 else 0),
+                )
+                aim_dir = self._gd_local_aim_dir if is_you else str(p.get("aim_dir", "RIGHT"))
+                reload_ready = float(p.get("reload_cd", 0.0)) <= 0.0
+                gd_gfx.draw_aim_caret(self.surface, cx, cy, player_r, aim_dir, reload_ready=reload_ready)
+
+        # 11. Instant Laser Beams (cyan outer + white core + hit spark fading over 0.18s)
+        alive_lasers: list[tuple[int, int, int, int, float, bool]] = []
+        for x0, y0, x1, y1, start_t, hit in self.gd_lasers:
+            dt = now - start_t
+            if dt < gd_gfx.GD_LASER_DURATION:
+                alive_lasers.append((x0, y0, x1, y1, start_t, hit))
+                fade = max(0.0, 1.0 - dt / gd_gfx.GD_LASER_DURATION)
+                sx = bx + (edges[max(0, min(n - 1, x0))] + edges[max(0, min(n - 1, x0)) + 1]) // 2
+                sy = by + (edges[max(0, min(n - 1, y0))] + edges[max(0, min(n - 1, y0)) + 1]) // 2
+                ex = bx + (edges[max(0, min(n - 1, x1))] + edges[max(0, min(n - 1, x1)) + 1]) // 2
+                ey = by + (edges[max(0, min(n - 1, y1))] + edges[max(0, min(n - 1, y1)) + 1]) // 2
+                outer_w = max(2, int(round(6 * fade)))
+                inner_w = max(1, int(round(2 * fade)))
+                pygame.draw.line(self.surface, TEXT_ACCENT, (sx, sy), (ex, ey), outer_w)
+                pygame.draw.line(self.surface, BORDER_BRIGHT, (sx, sy), (ex, ey), inner_w)
+                if hit:
+                    ring_r = max(3, int(round(4 + (1.0 - fade) * 8)))
+                    pygame.draw.circle(self.surface, (254, 240, 138), (ex, ey), ring_r, 2)
+        self.gd_lasers = alive_lasers
+
+        # 12. Bottom-Left HUD (Hearts + Vertical 10-Segment HP Bar + Coins + Host ABORT)
+        self._render_gd_left_hud(me)
+
+        # 13. Right-Hand Static SQUAD Sidebar + Bottom-Right Medkit Shop Button
+        self._render_gd_right_sidebar(sb_x, hud_bottom + 10, sb_w, me)
+
+        # 14. Red YOU Spawn Callout + 3-2-1-GO Countdown Overlay
+        self._render_you_callout(me, bx, by, edges, n, cell_px, hud_bottom, sb_x - 8, now)
+        self._render_countdown_overlay(bx, by, board_px, now)
+
+    def _render_gd_left_hud(self, me: dict[str, Any] | None) -> None:
+        hud_x = 20
+        abort_top = self.win_h - 46
+        bar_h = min(178, max(120, self.win_h - 320))
+        bar_bottom = abort_top - 34
+        bar_top = bar_bottom - bar_h
+        hp_label_y = bar_top - 22
+
+        max_lives = gd_gfx.GD_DIFFICULTY_MAX_LIVES.get(self.gd_difficulty, 2)
+        lives = int(me.get("lives", max_lives)) if me else max_lives
+        for i in range(max_lives):
+            gd_gfx.draw_pixel_heart(self.surface, hud_x + i * 19, hp_label_y - 24, scale=2, filled=(i < lives))
+
+        self._draw_text("HP", hud_x, hp_label_y, size=14, color=TEXT_PRIMARY, bold=True)
+        gd_gfx.draw_pixel_heart(self.surface, hud_x + 32, hp_label_y + 2, scale=2, filled=True)
+
+        bar_outer = pygame.Rect(hud_x, bar_top, 42, bar_h)
+        pygame.draw.rect(self.surface, (14, 16, 20), bar_outer)
+        pygame.draw.rect(self.surface, BORDER_BRIGHT, bar_outer, 2)
+
+        is_ko = bool(me and me.get("knocked_out"))
+        hp_pct = 0 if is_ko else max(0, min(100, int(round(float(me.get("hp", 100.0)))) if me else 100))
+        hp_col = TEXT_SUCCESS if hp_pct > 50 else (TEXT_WARN if hp_pct > 25 else TEXT_ERROR)
+        hi_col = (180, 255, 205) if hp_pct > 50 else ((254, 240, 138) if hp_pct > 25 else (254, 202, 202))
+
+        segs = 10
+        seg_gap = 3
+        inner_h = bar_outer.height - 10
+        seg_h = max(4, (inner_h - seg_gap * (segs - 1)) // segs)
+        for s_idx in range(segs):
+            sy = bar_outer.bottom - 5 - (s_idx + 1) * seg_h - s_idx * seg_gap
+            s_rect = pygame.Rect(bar_outer.x + 5, sy, bar_outer.width - 10, seg_h)
+            threshold = (s_idx + 1) * 10
+            if hp_pct >= threshold:
+                pygame.draw.rect(self.surface, hp_col, s_rect)
+                pygame.draw.rect(self.surface, hi_col, (s_rect.x, s_rect.y, s_rect.width, 2))
+            elif hp_pct > s_idx * 10:
+                frac = (hp_pct - s_idx * 10) / 10.0
+                ph = max(2, round(s_rect.height * frac))
+                pygame.draw.rect(self.surface, (32, 36, 44), s_rect)
+                pygame.draw.rect(self.surface, hp_col, (s_rect.x, s_rect.bottom - ph, s_rect.width, ph))
+            else:
+                pygame.draw.rect(self.surface, (26, 30, 36), s_rect)
+
+        self._draw_text("KO" if is_ko else f"{hp_pct}%", bar_outer.centerx, bar_outer.bottom + 6, size=13, color=TEXT_ERROR if is_ko else hp_col, bold=True, align="center")
+
+        y_coins = int(me.get("yellow_coins", 0)) if me else 0
+        r_coins = int(me.get("red_coins", 0)) if me else 0
+        coin_y = bar_outer.bottom - 40
+        self._draw_text(str(y_coins), bar_outer.right + 28, coin_y - 20, size=14, color=TEXT_WARN, bold=True, align="center")
+        gd_gfx.draw_pixel_coin(self.surface, bar_outer.right + 28, coin_y + 4, 9, "yellow")
+
+        self._draw_text(str(r_coins), bar_outer.right + 76, coin_y - 20, size=14, color=protocol.FRUIT_RGB, bold=True, align="center")
+        gd_gfx.draw_pixel_coin(self.surface, bar_outer.right + 76, coin_y + 4, 9, "red")
+
+        if self.is_host:
+            self._add_button(
+                "btn_abort_game",
+                pygame.Rect(16, abort_top, 152, 34),
+                "[ ABORT GAME ]",
+                self._on_click_abort_game,
+                accent=TEXT_ERROR,
+                font_size=12,
+            )
+
+    def _render_gd_right_sidebar(self, sb_x: int, sb_y: int, sb_w: int, me: dict[str, Any] | None) -> None:
+        # Bottom-right Medkit Shop Button
+        med_h = 98 if self.win_h >= 740 else 84
+        med_rect = pygame.Rect(sb_x, self.win_h - 14 - med_h, sb_w, med_h)
+        self._last_gd_medkit_rect = med_rect
+
+        # Static SQUAD sidebar above Medkit (fixed slot order, scales cleanly for up to 9 players)
+        squad_bottom = med_rect.top - 10
+        self._last_gd_squad_rect = pygame.Rect(sb_x, sb_y, sb_w, max(40, squad_bottom - sb_y))
+        self._draw_text("SQUAD", sb_x + 2, sb_y, size=12, color=TEXT_MUTED, bold=True)
+
+        squad_players = sorted(self.game_players, key=lambda p: int(p.get("slot", 0)))
+        rows_top = sb_y + 18
+        avail_squad_h = max(36, squad_bottom - rows_top)
+        count = max(1, len(squad_players))
+        gap = 4 if avail_squad_h >= count * 42 else 2
+        card_h = min(42, max(30, (avail_squad_h - gap * max(0, count - 1)) // count))
+        compact_card = card_h < 38
+
+        for idx_p, p in enumerate(squad_players):
+            ry = rows_top + idx_p * (card_h + gap)
+            if ry + card_h > squad_bottom + 2:
+                break
+            card = pygame.Rect(sb_x, ry, sb_w, card_h)
+            s_meta = slot_info(int(p.get("slot", 0)))
+            is_you = p.get("player_id") == self.local_player_id
+            is_ko = bool(p.get("knocked_out", False))
+            hp = 0 if is_ko else max(0, min(100, int(round(float(p.get("hp", 100.0))))))
+            rcoins = int(p.get("red_coins", 0))
+
+            pygame.draw.rect(self.surface, (18, 24, 34) if is_you else (14, 16, 20), card)
+            pygame.draw.rect(self.surface, s_meta["rgb"] if is_you else (46, 54, 66), card, 1)
+            if is_you:
+                pygame.draw.rect(self.surface, s_meta["rgb"], (card.x, card.y, 3, card.height))
+
+            icx = card.x + 15
+            icy = card.y + (11 if compact_card else 14)
+            draw_player_shape(self.surface, s_meta["shape"], s_meta["rgb"], icx, icy, 5, outline_rgb=BORDER_BRIGHT, outline_width=1)
+
+            uname = str(p.get("username", f"P{idx_p + 1}"))[:10]
+            self._draw_text(
+                uname,
+                card.x + 28,
+                card.y + (3 if compact_card else 6),
+                size=10 if compact_card else 11,
+                color=TEXT_ERROR if is_ko else TEXT_PRIMARY,
+                bold=is_you,
+                max_width=card.width - 74,
+            )
+            gd_gfx.draw_pixel_coin(self.surface, card.right - 26, icy, 5, "red")
+            self._draw_text(str(rcoins), card.right - 8, card.y + (3 if compact_card else 6), size=10 if compact_card else 11, color=(253, 164, 175), bold=True, align="right")
+
+            bar_y = card.bottom - (12 if compact_card else 16)
+            hbar = pygame.Rect(card.x + 28, bar_y, 98, 7 if compact_card else 9)
+            pygame.draw.rect(self.surface, (26, 30, 38), hbar)
+            if not is_ko and hp > 0:
+                hcol = TEXT_SUCCESS if hp > 50 else (TEXT_WARN if hp > 25 else TEXT_ERROR)
+                pygame.draw.rect(self.surface, hcol, (hbar.x + 1, hbar.y + 1, int((hbar.width - 2) * (hp / 100.0)), hbar.height - 2))
+            pygame.draw.rect(self.surface, BORDER_DIM, hbar, 1)
+            status_txt = "KO" if is_ko else f"{hp}%"
+            status_col = TEXT_ERROR if (is_ko or hp <= 25) else (TEXT_WARN if hp <= 50 else TEXT_SUCCESS)
+            self._draw_text(status_txt, card.right - 8, bar_y - 2, size=10 if compact_card else 11, color=status_col, bold=True, align="right")
+
+        # Medkit Button (clickable when alive, cd <= 0, yellow >= 100, red >= 1)
+        is_ko_me = bool(me and me.get("knocked_out"))
+        med_cd = max(0.0, float(me.get("medkit_cd", 0.0))) if me else 0.0
+        y_coins = int(me.get("yellow_coins", 0)) if me else 0
+        r_coins = int(me.get("red_coins", 0)) if me else 0
+        can_buy = bool(me and not is_ko_me and med_cd <= 0.0 and y_coins >= 100 and r_coins >= 1)
+
+        self.controls.append(UIControl(cid="btn_gd_medkit", rect=med_rect, kind="button", enabled=can_buy, on_activate=self._on_click_use_medkit))
+        hovered = can_buy and med_rect.collidepoint(self.mouse_pos)
+        bg = (22, 34, 28) if hovered else ((16, 22, 20) if can_buy else (14, 15, 18))
+        bd = BORDER_BRIGHT if hovered else (TEXT_SUCCESS if can_buy else (90, 100, 114))
+        pygame.draw.rect(self.surface, bg, med_rect)
+        pygame.draw.rect(self.surface, bd, med_rect, 2 if can_buy else 1)
+
+        sprite_scale = 3 if med_h >= 94 else 2
+        med_sprite = gd_gfx.get_medkit_sprite(scale=sprite_scale)
+        self.surface.blit(med_sprite, med_sprite.get_rect(center=(med_rect.centerx, med_rect.y + (38 if med_h >= 94 else 32))))
+
+        cy_cost = med_rect.bottom - 16
+        y_col = TEXT_WARN if y_coins >= 100 else BORDER_DIM
+        r_col = protocol.FRUIT_RGB if r_coins >= 1 else BORDER_DIM
+        gd_gfx.draw_pixel_coin(self.surface, med_rect.centerx - 44, cy_cost, 6, "yellow")
+        self._draw_text("100", med_rect.centerx - 32, cy_cost, size=12, color=y_col, bold=True, align="midleft")
+        gd_gfx.draw_pixel_coin(self.surface, med_rect.centerx + 22, cy_cost, 6, "red")
+        self._draw_text("1", med_rect.centerx + 34, cy_cost, size=12, color=r_col, bold=True, align="midleft")
+
+        # PvZ Cooldown Curtain Overlay (sweeps upward from bottom as med_cd -> 0)
+        if med_cd > 0.0:
+            cd_frac = max(0.0, min(1.0, med_cd / gd_gfx.GD_MEDKIT_CD_MAX))
+            shade_h = max(1, int(round((med_rect.height - 2) * cd_frac)))
+            shade = pygame.Surface((med_rect.width - 2, shade_h), pygame.SRCALPHA)
+            shade.fill((6, 7, 10, 192))
+            self.surface.blit(shade, (med_rect.x + 1, med_rect.y + 1))
+            line_y = min(med_rect.bottom - 2, med_rect.y + 1 + shade_h)
+            pygame.draw.line(self.surface, BORDER_BRIGHT, (med_rect.x + 1, line_y), (med_rect.right - 2, line_y), 1)
+            cd_txt = str(max(1, int(math.ceil(med_cd))))
+            self._draw_text(cd_txt, med_rect.centerx + 2, med_rect.centery - 2, size=20, color=(10, 10, 12), display=True, align="midcenter")
+            self._draw_text(cd_txt, med_rect.centerx, med_rect.centery - 4, size=20, color=TEXT_PRIMARY, display=True, align="midcenter")
 
     def _render_live_leaderboard(self, lb_rect: pygame.Rect, now: float) -> None:
         ranked = compute_live_rankings(self.game_players, self.gamemode)
@@ -2506,20 +3225,63 @@ class MazeBattleApp:
 
         cx = self.win_w // 2
         header = format_gameover_header(reason, gm)
-        header_col = TEXT_SUCCESS if "!" in header and "TIME" not in header else TEXT_WARN
-        self._draw_text(header, cx, 72, size=24, color=header_col, bold=True, align="center", display=True)
-        mode_name = "TILES COLORING" if gm == protocol.MODE_TILES else "ESCAPE MASTER"
-        self._draw_text(f"GAMEMODE: {mode_name}", cx, 114, size=15, color=TEXT_ACCENT, bold=True, align="center")
+        if gm == protocol.MODE_GROUND:
+            won_gd = str(data.get("winner", "")).upper() == "ALLY" or reason.upper() == "ALLY_VICTORY"
+            header_col = TEXT_SUCCESS if won_gd else TEXT_ERROR
+            dur_sec = float(data.get("duration_sec", 0.0))
+            sub_line = f"GAMEMODE: GROUND DEFENSE  |  DURATION: {format_countdown(dur_sec)}"
+            panel_title = "SQUAD MISSION REPORT"
+        else:
+            header_col = TEXT_SUCCESS if "!" in header and "TIME" not in header else TEXT_WARN
+            mode_name = "TILES COLORING" if gm == protocol.MODE_TILES else "ESCAPE MASTER"
+            sub_line = f"GAMEMODE: {mode_name}"
+            panel_title = "FINAL LEADERBOARD"
+
+        self._draw_text(header, cx, 72, size=20 if gm == protocol.MODE_GROUND else 24, color=header_col, bold=True, align="center", display=True, max_width=self.win_w - 48)
+        self._draw_text(sub_line, cx, 114, size=15, color=TEXT_ACCENT, bold=True, align="center")
 
         table_w = min(920, self.win_w - 64)
         table_x = cx - table_w // 2
         table_h = max(320, self.win_h - 238)
         table_rect = pygame.Rect(table_x, 150, table_w, table_h)
-        self._draw_panel(table_rect, "FINAL LEADERBOARD")
+        self._draw_panel(table_rect, panel_title)
 
         entries = board[:protocol.MAX_PLAYERS]
         if not entries:
             self._draw_text("No player results recorded.", cx, table_rect.centery, size=16, color=TEXT_MUTED, align="midcenter")
+        elif gm == protocol.MODE_GROUND:
+            hy = table_rect.y + 20
+            c_player = table_rect.x + 24
+            c_kills = table_rect.right - 340
+            c_clean = table_rect.right - 220
+            c_bases = table_rect.right - 120
+            c_rev = table_rect.right - 24
+            self._draw_text("PLAYER", c_player, hy, size=13, color=TEXT_MUTED, bold=True)
+            self._draw_text("KILLS", c_kills, hy, size=13, color=TEXT_MUTED, bold=True, align="right")
+            self._draw_text("CLEANSED", c_clean, hy, size=13, color=TEXT_MUTED, bold=True, align="right")
+            self._draw_text("BASES", c_bases, hy, size=13, color=TEXT_MUTED, bold=True, align="right")
+            self._draw_text("REVIVES", c_rev, hy, size=13, color=TEXT_MUTED, bold=True, align="right")
+            pygame.draw.line(self.surface, BORDER_DIM, (table_rect.x + 18, hy + 22), (table_rect.right - 18, hy + 22), 1)
+
+            avail_rows_h = table_rect.height - 56
+            gap = 4 if len(entries) > 6 else 8
+            row_h = min(54, max(30, (avail_rows_h - gap * max(0, len(entries) - 1)) // max(1, len(entries))))
+            for idx, entry in enumerate(entries):
+                ry = hy + 30 + idx * (row_h + gap)
+                r_rect = pygame.Rect(table_rect.x + 18, ry, table_rect.width - 36, row_h)
+                is_you = entry.get("player_id") == self.local_player_id
+                s_meta = slot_info(int(entry.get("slot", 0)))
+                pygame.draw.rect(self.surface, (18, 28, 38) if is_you else BG_INPUT, r_rect)
+                pygame.draw.rect(self.surface, BORDER_BRIGHT if is_you else BORDER_DIM, r_rect, 2 if is_you else 1)
+                draw_player_shape(self.surface, s_meta["shape"], s_meta["rgb"], r_rect.x + 20, r_rect.centery, 8 if row_h < 38 else 10, outline_rgb=BORDER_BRIGHT, outline_width=1)
+                uname = str(entry.get("username", f"Player {idx + 1}"))
+                name_txt = f"{uname} (YOU)" if is_you else uname
+                fsz = 13 if row_h < 38 else 15
+                self._draw_text(name_txt, r_rect.x + 42, r_rect.centery, size=fsz, color=TEXT_PRIMARY, bold=is_you, align="midleft", max_width=max(120, c_kills - r_rect.x - 105))
+                self._draw_text(str(int(entry.get("kills", 0))), c_kills, r_rect.centery, size=fsz, color=TEXT_WARN, bold=True, align="midright")
+                self._draw_text(str(int(entry.get("tiles_cleansed", 0))), c_clean, r_rect.centery, size=fsz, color=TEXT_ACCENT, bold=True, align="midright")
+                self._draw_text(str(int(entry.get("pois_captured", 0))), c_bases, r_rect.centery, size=fsz, color=TEXT_SUCCESS, bold=True, align="midright")
+                self._draw_text(str(int(entry.get("revives", 0))), c_rev, r_rect.centery, size=fsz, color=protocol.FRUIT_RGB, bold=True, align="midright")
         elif len(entries) > 5 and table_rect.height < len(entries) * 46 + 64:
             # Compact 2-column grid for small window heights with 6..9 players
             cols = 2
