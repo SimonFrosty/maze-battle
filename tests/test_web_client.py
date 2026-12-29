@@ -130,7 +130,16 @@ function dispatchWindowKey(code, key = "", repeat = false) {{
   const evt = {{ code, key, repeat, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {{}} }};
   for (const fn of (windowListeners.keydown || [])) fn(evt);
 }}
-const performance = {{ now: () => 1000 }};
+function dispatchWindowKeyUp(code, key = "") {{
+  const evt = {{ code, key, preventDefault() {{}} }};
+  for (const fn of (windowListeners.keyup || [])) fn(evt);
+}}
+function dispatchWindowBlur() {{
+  for (const fn of (windowListeners.blur || [])) fn({{}});
+}}
+let fakeNowMs = 1000;
+function setNowSec(sec) {{ fakeNowMs = Number(sec) * 1000; }}
+const performance = {{ now: () => fakeNowMs }};
 const requestAnimationFrame = () => nextRafId++;
 const cancelAnimationFrame = (id) => {{ cancelledRafs.push(id); }};
 const WebSocket = {{ OPEN: 1, CONNECTING: 0 }};
@@ -828,6 +837,584 @@ class WebClientTests(unittest.TestCase):
         self.assertTrue(res["buyAllyDisabledAtCap"], "Buy Ally must disable at 10/POI ally unit cap")
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
+
+    def test_v1_3_2_version_and_constant_speed_pulse_trail(self) -> None:
+        self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.2</title>", self.html)
+        self.assertIn("WEB CLIENT v1.3.2", self.html)
+
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
+            const flatPath = [];
+            for (let x = 0; x < 10; x++) flatPath.push(x, 5);
+
+            const pulseRects = [];
+            const origGetCtx = el.canvas.getContext.bind(el.canvas);
+            el.canvas.getContext = () => {
+              const ctx = origGetCtx();
+              let curFill = "";
+              return new Proxy(ctx, {
+                set(target, prop, val) {
+                  if (prop === "fillStyle") curFill = val;
+                  target[prop] = val;
+                  return true;
+                },
+                get(target, prop) {
+                  if (prop === "fillRect") {
+                    return (x, y, w, h) => {
+                      if (curFill === GD_ENEMY_GREEN_PULSE) pulseRects.push([x, y, w, h]);
+                    };
+                  }
+                  return target[prop];
+                },
+              });
+            };
+
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 12,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 1, y: 1, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [[1, 0.0, flatPath]], red_coins: [], heal_bubbles: [] },
+              },
+            });
+
+            // MEDIUM = 3.0 tiles/s; 9 steps -> estDur = 3.0s; at dt=1.0s, liveProg = 1/3 -> headIdx = 3 -> 4 tiles (3,2,1,0)
+            pulseRects.length = 0;
+            setNowSec(11.0);
+            drawMazeFrame();
+            const medCount = pulseRects.length;
+            const medXs = pulseRects.map((r) => r[0]);
+
+            // HARD = 5.0 tiles/s; 9 steps -> estDur = 1.8s; at dt=1.0s, liveProg = 5/9 -> headIdx = 5 -> 4 tiles (5,4,3,2)
+            state.gdDifficulty = "HARD";
+            pulseRects.length = 0;
+            drawMazeFrame();
+            const hardCount = pulseRects.length;
+            const hardXs = pulseRects.map((r) => r[0]);
+
+            return {
+              appVersion: typeof APP_VERSION !== "undefined" ? APP_VERSION : null,
+              pulseSpeeds: typeof GD_PULSE_SPEED_BY_DIFF !== "undefined" ? GD_PULSE_SPEED_BY_DIFF : null,
+              medCount,
+              hardCount,
+              hardFurtherRight: hardXs.length > 0 && medXs.length > 0 && hardXs[0] > medXs[0],
+            };
+            """,
+        )
+        self.assertEqual(res["appVersion"], "v1.3.2")
+        self.assertEqual(res["pulseSpeeds"], {"EASY": 2.0, "MEDIUM": 3.0, "HARD": 5.0})
+        self.assertEqual(res["medCount"], 4)
+        self.assertEqual(res["hardCount"], 4)
+        self.assertTrue(res["hardFurtherRight"])
+
+    def test_hold_to_move_all_gamemodes_and_keyup_blur_stop(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+
+            // 1. Ground Defense: WASD hold-to-move (0.35s delay -> 0.25s interval)
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 12,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 2, y: 2, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+            sentPackets.length = 0;
+
+            dispatchWindowKey("KeyD", "d", false);
+            dispatchWindowKey("KeyD", "d", true); // OS repeat ignored
+            const gdAfterInitial = sentPackets.filter((p) => p.type === "MOVE").map((p) => p.direction);
+
+            setNowSec(10.34);
+            processHeldInputs(10.34);
+            const gdBeforeDelay = sentPackets.filter((p) => p.type === "MOVE").length;
+
+            setNowSec(10.35);
+            processHeldInputs(10.35);
+            const gdAtDelay = sentPackets.filter((p) => p.type === "MOVE").length;
+
+            setNowSec(10.59);
+            processHeldInputs(10.59);
+            const gdBeforeInterval = sentPackets.filter((p) => p.type === "MOVE").length;
+
+            setNowSec(10.60);
+            processHeldInputs(10.60);
+            const gdAtInterval = sentPackets.filter((p) => p.type === "MOVE").length;
+
+            // Latest held key wins (KeyS over KeyD), releasing KeyS falls back to KeyD
+            setNowSec(10.65);
+            dispatchWindowKey("KeyS", "s", false);
+            dispatchWindowKeyUp("KeyS", "s");
+            setNowSec(11.00);
+            processHeldInputs(11.00);
+            const gdStackDirs = sentPackets.filter((p) => p.type === "MOVE").slice(-2).map((p) => p.direction);
+
+            // Releasing KeyD stops all movement
+            dispatchWindowKeyUp("KeyD", "d");
+            const gdBeforeStop = sentPackets.filter((p) => p.type === "MOVE").length;
+            setNowSec(12.0);
+            processHeldInputs(12.0);
+            const gdAfterStop = sentPackets.filter((p) => p.type === "MOVE").length;
+
+            // 2. Tiles Coloring: Arrows hold-to-move + blur clears held keys
+            setNowSec(20.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_TILES,
+              grid_size: 12,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 120,
+              countdown_sec: 0,
+              initial_painted: [],
+              state: {
+                remaining_sec: 120,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 2, y: 2, score: 1, escaped: false, escape_ms: null }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 143,
+                events: [],
+              },
+            });
+            sentPackets.length = 0;
+
+            dispatchWindowKey("ArrowRight", "ArrowRight", false);
+            setNowSec(20.35);
+            processHeldInputs(20.35);
+            setNowSec(20.60);
+            processHeldInputs(20.60);
+            const tilesCountBeforeBlur = sentPackets.filter((p) => p.type === "MOVE" && p.direction === "RIGHT").length;
+
+            dispatchWindowBlur();
+            setNowSec(21.50);
+            processHeldInputs(21.50);
+            const tilesCountAfterBlur = sentPackets.filter((p) => p.type === "MOVE" && p.direction === "RIGHT").length;
+
+            return {
+              gdAfterInitial,
+              gdBeforeDelay,
+              gdAtDelay,
+              gdBeforeInterval,
+              gdAtInterval,
+              gdStackDirs,
+              gdStopped: gdAfterStop === gdBeforeStop,
+              tilesCountBeforeBlur,
+              tilesStoppedOnBlur: tilesCountAfterBlur === tilesCountBeforeBlur,
+            };
+            """,
+        )
+        self.assertEqual(res["gdAfterInitial"], ["RIGHT"])
+        self.assertEqual(res["gdBeforeDelay"], 1)
+        self.assertEqual(res["gdAtDelay"], 2)
+        self.assertEqual(res["gdBeforeInterval"], 2)
+        self.assertEqual(res["gdAtInterval"], 3)
+        self.assertEqual(res["gdStackDirs"], ["DOWN", "RIGHT"])
+        self.assertTrue(res["gdStopped"])
+        self.assertEqual(res["tilesCountBeforeBlur"], 3)
+        self.assertTrue(res["tilesStoppedOnBlur"])
+
+    def test_rapid_tap_space_vs_held_space_shooting(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 2, y: 2, hp: 100, lives: 2, knocked_out: false, reload_cd: 0, aim_dir: "RIGHT" }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+
+            // 1. Rapid-tap Space at 5 shots/sec (every 0.20s)
+            sentPackets.length = 0;
+            for (let i = 0; i < 5; i++) {
+              setNowSec(10.0 + i * 0.20);
+              dispatchWindowKey("Space", " ", false);
+              dispatchWindowKeyUp("Space", " ");
+            }
+            const rapidTapShots = sentPackets.filter((p) => p.type === "SHOOT").length;
+
+            // 2. Held Space fires at 2 shots/sec (0.50s interval), ignoring OS key repeat
+            sentPackets.length = 0;
+            setNowSec(20.0);
+            dispatchWindowKey("Space", " ", false);
+            dispatchWindowKey("Space", " ", true);
+            const heldAfterInitial = sentPackets.filter((p) => p.type === "SHOOT").length;
+
+            setNowSec(20.49);
+            processHeldInputs(20.49);
+            const heldBefore50 = sentPackets.filter((p) => p.type === "SHOOT").length;
+
+            setNowSec(20.50);
+            processHeldInputs(20.50);
+            const heldAt50 = sentPackets.filter((p) => p.type === "SHOOT").length;
+
+            setNowSec(21.00);
+            processHeldInputs(21.00);
+            const heldAt100 = sentPackets.filter((p) => p.type === "SHOOT").length;
+
+            dispatchWindowKeyUp("Space", " ");
+            setNowSec(22.00);
+            processHeldInputs(22.00);
+            const heldAfterRelease = sentPackets.filter((p) => p.type === "SHOOT").length;
+
+            return { rapidTapShots, heldAfterInitial, heldBefore50, heldAt50, heldAt100, heldAfterRelease };
+            """,
+        )
+        self.assertEqual(res["rapidTapShots"], 5)
+        self.assertEqual(res["heldAfterInitial"], 1)
+        self.assertEqual(res["heldBefore50"], 1)
+        self.assertEqual(res["heldAt50"], 2)
+        self.assertEqual(res["heldAt100"], 3)
+        self.assertEqual(res["heldAfterRelease"], 3)
+
+    def test_gd_shop_hotkeys_digit_and_numpad(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: {
+                difficulty: "EASY",
+                pois: [{ id: 0, x: 2, y: 2, radius: 1, is_center: false, owner: "ALLY", hp: 100, capture_progress: 0, capturing_team: null }],
+                ally_tiles: [],
+                enemy_tiles: [],
+              },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{
+                  player_id: "p1", username: "Host", slot: 0, x: 2, y: 2,
+                  hp: 100, lives: 3, knocked_out: false, yellow_coins: 0, red_coins: 0, medkit_cd: 0, ally_buy_cd: 0,
+                }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: {
+                  pois: [{ id: 0, x: 2, y: 2, radius: 1, is_center: false, owner: "ALLY", hp: 100, capture_progress: 0, capturing_team: null }],
+                  units: [], pulses: [], red_coins: [], heal_bubbles: [],
+                },
+              },
+            });
+
+            // Disabled when coins are 0
+            sentPackets.length = 0;
+            dispatchWindowKey("Digit1", "1", false);
+            dispatchWindowKey("Numpad1", "1", false);
+            dispatchWindowKey("Digit2", "2", false);
+            dispatchWindowKey("Numpad2", "2", false);
+            const sentWhenDisabled = sentPackets.length;
+
+            // Enabled when coins are sufficient; OS repeat ignored
+            state.gamePlayers[0].yellow_coins = 400;
+            state.gamePlayers[0].red_coins = 2;
+            renderHud();
+            dispatchWindowKey("Digit1", "1", false);
+            dispatchWindowKey("Digit1", "1", true);
+            dispatchWindowKey("Numpad1", "1", false);
+            dispatchWindowKey("Digit2", "2", false);
+            dispatchWindowKey("Digit2", "2", true);
+            dispatchWindowKey("Numpad2", "2", false);
+
+            return {
+              sentWhenDisabled,
+              medkitCount: sentPackets.filter((p) => p.type === "USE_MEDKIT").length,
+              buyAllyCount: sentPackets.filter((p) => p.type === "BUY_ALLY_UNIT").length,
+            };
+            """,
+        )
+        self.assertEqual(res["sentWhenDisabled"], 0)
+        self.assertEqual(res["medkitCount"], 2)
+        self.assertEqual(res["buyAllyCount"], 2)
+
+    def test_gd_smooth_hp_animation_hud_and_squad_sidebar(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [
+                  { player_id: "p1", username: "Simon", slot: 0, x: 2, y: 2, hp: 100, lives: 2, knocked_out: false },
+                  { player_id: "p2", username: "Ally", slot: 1, x: 3, y: 2, hp: 100, lives: 2, knocked_out: false },
+                ],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+
+            stepGdDisplayHp(10.0);
+            const startHudText = el.gdHpPct.textContent;
+            const startSquadText = state.gdSquadNodes.get("p1").pctEl.textContent;
+
+            // Server hit: 100 -> 80
+            state.gamePlayers[0].hp = 80;
+            renderHud();
+            stepGdDisplayHp(10.05);
+            const midDisp = state.gdDisplayHp.get("p1");
+            const midHudText = el.gdHpPct.textContent;
+            const midSquadText = state.gdSquadNodes.get("p1").pctEl.textContent;
+            const midSquadWidth = parseFloat(state.gdSquadNodes.get("p1").fill.style.width);
+
+            let t = 10.05;
+            for (let i = 0; i < 30; i++) {
+              t += 1 / 60;
+              stepGdDisplayHp(t);
+            }
+            const endHudText = el.gdHpPct.textContent;
+            const endSquadText = state.gdSquadNodes.get("p1").pctEl.textContent;
+
+            // Healing glides smoothly upward: 80 -> 100
+            state.gamePlayers[0].hp = 100;
+            t += 0.05;
+            stepGdDisplayHp(t);
+            const healMidDisp = state.gdDisplayHp.get("p1");
+            for (let i = 0; i < 30; i++) {
+              t += 1 / 60;
+              stepGdDisplayHp(t);
+            }
+            const healEndHudText = el.gdHpPct.textContent;
+
+            // KO glides down and displays "KO" once dispHp <= 0.5
+            state.gamePlayers[0].hp = 0;
+            state.gamePlayers[0].knocked_out = true;
+            t += 0.05;
+            stepGdDisplayHp(t);
+            const koMidText = el.gdHpPct.textContent;
+            for (let i = 0; i < 120; i++) {
+              t += 1 / 60;
+              stepGdDisplayHp(t);
+            }
+            const koEndHudText = el.gdHpPct.textContent;
+            const koEndSquadText = state.gdSquadNodes.get("p1").pctEl.textContent;
+
+            return {
+              startHudText,
+              startSquadText,
+              midDisp,
+              midHudText,
+              midSquadText,
+              midSquadWidth,
+              endHudText,
+              endSquadText,
+              healMidDisp,
+              healEndHudText,
+              koMidText,
+              koEndHudText,
+              koEndSquadText,
+            };
+            """,
+        )
+        self.assertEqual(res["startHudText"], "100%")
+        self.assertEqual(res["startSquadText"], "100%")
+        self.assertGreater(res["midDisp"], 80.0)
+        self.assertLess(res["midDisp"], 100.0)
+        self.assertNotIn(res["midHudText"], ("100%", "80%"))
+        self.assertEqual(res["midHudText"], res["midSquadText"])
+        self.assertGreater(res["midSquadWidth"], 80.0)
+        self.assertLess(res["midSquadWidth"], 100.0)
+        self.assertEqual(res["endHudText"], "80%")
+        self.assertEqual(res["endSquadText"], "80%")
+        self.assertGreater(res["healMidDisp"], 80.0)
+        self.assertLess(res["healMidDisp"], 100.0)
+        self.assertEqual(res["healEndHudText"], "100%")
+        self.assertNotEqual(res["koMidText"], "KO")
+        self.assertEqual(res["koEndHudText"], "KO")
+        self.assertEqual(res["koEndSquadText"], "KO")
+
+    def test_gd_new_combat_spawn_and_local_only_hurt_sfx(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            const played = [];
+            sfx.play = (cue) => played.push(cue);
+
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [
+                  { player_id: "p1", username: "Simon", slot: 0, x: 2, y: 2, hp: 100, lives: 2, knocked_out: false },
+                  { player_id: "p2", username: "Teammate", slot: 1, x: 3, y: 2, hp: 100, lives: 2, knocked_out: false },
+                ],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+            played.length = 0;
+
+            // 1. New server events trigger ally_hit_poi, enemy_hit_poi, stray_spawn
+            setNowSec(11.0);
+            applyStateUpdate({
+              players: [
+                { player_id: "p1", username: "Simon", slot: 0, x: 2, y: 2, hp: 100, lives: 2, knocked_out: false },
+                { player_id: "p2", username: "Teammate", slot: 1, x: 3, y: 2, hp: 60, lives: 2, knocked_out: false },
+              ],
+              events: [
+                { kind: "ALLY_HIT_POI", poi_id: 1 },
+                { kind: "ENEMY_HIT_POI", poi_id: 0 },
+                { kind: "STRAY_BATCH_SPAWN", count: 3 },
+              ],
+            }, false);
+            const afterEventsAndTeammateHit = played.slice();
+
+            // 2. Local player HP drop triggers player_hurt
+            played.length = 0;
+            setNowSec(12.0);
+            applyStateUpdate({
+              players: [
+                { player_id: "p1", username: "Simon", slot: 0, x: 2, y: 2, hp: 80, lives: 2, knocked_out: false },
+                { player_id: "p2", username: "Teammate", slot: 1, x: 3, y: 2, hp: 60, lives: 2, knocked_out: false },
+              ],
+              events: [],
+            }, false);
+            const afterLocalHit1 = played.slice();
+
+            // 3. Drop within < 0.18s is rate-limited
+            played.length = 0;
+            setNowSec(12.10);
+            applyStateUpdate({
+              players: [
+                { player_id: "p1", username: "Simon", slot: 0, x: 2, y: 2, hp: 70, lives: 2, knocked_out: false },
+                { player_id: "p2", username: "Teammate", slot: 1, x: 3, y: 2, hp: 60, lives: 2, knocked_out: false },
+              ],
+              events: [],
+            }, false);
+            const afterRateLimitedHit = played.slice();
+
+            // 4. Drop after >= 0.18s triggers player_hurt again
+            played.length = 0;
+            setNowSec(12.20);
+            applyStateUpdate({
+              players: [
+                { player_id: "p1", username: "Simon", slot: 0, x: 2, y: 2, hp: 50, lives: 2, knocked_out: false },
+                { player_id: "p2", username: "Teammate", slot: 1, x: 3, y: 2, hp: 60, lives: 2, knocked_out: false },
+              ],
+              events: [],
+            }, false);
+            const afterLocalHit2 = played.slice();
+
+            return {
+              volumes: sfx.volumes,
+              wavSources: sfx.wavSources || null,
+              afterEventsAndTeammateHit,
+              afterLocalHit1,
+              afterRateLimitedHit,
+              afterLocalHit2,
+            };
+            """,
+        )
+        for cue in ("stray_spawn", "ally_hit_poi", "enemy_hit_poi", "player_hurt"):
+            self.assertIn(cue, res["volumes"])
+        self.assertAlmostEqual(res["volumes"]["stray_spawn"], 0.65, places=2)
+        self.assertIsNotNone(res["wavSources"])
+        self.assertIn("stray_spawn.wav", res["wavSources"].get("stray_spawn", ""))
+        self.assertEqual(res["afterEventsAndTeammateHit"], ["ally_hit_poi", "enemy_hit_poi", "stray_spawn"])
+        self.assertEqual(res["afterLocalHit1"], ["player_hurt"])
+        self.assertEqual(res["afterRateLimitedHit"], [])
+        self.assertEqual(res["afterLocalHit2"], ["player_hurt"])
 
 
 if __name__ == "__main__":

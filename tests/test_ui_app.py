@@ -1276,7 +1276,7 @@ class HeadlessUIAppTests(unittest.TestCase):
                         {"id": 1, "x": 8, "y": 5, "span": 3, "is_center": False, "owner": "ENEMY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
                     ],
                     "ally_tiles": [[3, 5]],
-                    "enemy_tiles": [[5, 5], [6, 5], [7, 5]],
+                    "enemy_tiles": [[3, 5], [4, 5], [5, 5], [6, 5], [7, 5]],
                     "max_enemy_level": 5,
                 },
                 "state": {
@@ -1330,8 +1330,8 @@ class HeadlessUIAppTests(unittest.TestCase):
         # Render after 0.28s spawn finishes (now=20.35), with p1 moved off (6,5) so pulse pixel check is unobstructed
         self.app.game_players[0]["x"] = 1
         self.app.game_players[0]["y"] = 1
-        # Keep pulse strictly at (5,5) head (progress=0.95 -> head_idx=2 -> tile (5,5); base tile (7,5) stays GREEN_BASE)
-        self.app.gd_pulses = [[1, 0.95, [7, 5, 6, 5, 5, 5]]]
+        # Keep pulse strictly at (3,5) head on 5-tile path (head_idx=4 -> 4-tile trail covers indices 4,3,2,1; index 0 (7,5) stays GREEN_BASE)
+        self.app.gd_pulses = [[1, 1.0, [7, 5, 6, 5, 5, 5, 4, 5, 3, 5]]]
         self.app._gd_pulses_updated_at = 20.35
         self.app.render_frame(20.35)
         bx, by, board_px = self.app._last_board_rect
@@ -1345,10 +1345,11 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(self.app.surface.get_at((u_cx, u_cy))[:3], gd_gfx.GD_ALLY_AI_FILL)
         self.assertEqual(self.app.surface.get_at((prev_cx, prev_cy))[:3], ui_app.FLOOR_BG)
 
-        # Active pulse head (5, 5) is bright GREEN_PULSE while non-pulse tile (7, 5) is calm GREEN_BASE
-        head_px = self.app.surface.get_at((bx + edges[5] + 6, by + edges[5] + 6))[:3]
+        # Active 4-tile pulse trail covers (3,5), (4,5), (5,5), (6,5) in GREEN_PULSE while (7,5) is calm GREEN_BASE
+        for tx_glow in (3, 4, 5, 6):
+            glow_px = self.app.surface.get_at((bx + edges[tx_glow] + 6, by + edges[5] + 6))[:3]
+            self.assertEqual(glow_px, gd_gfx.GD_ENEMY_GREEN_PULSE, f"Expected pulse glow on ({tx_glow}, 5)")
         base_px = self.app.surface.get_at((bx + edges[7] + 6, by + edges[5] + 6))[:3]
-        self.assertEqual(head_px, gd_gfx.GD_ENEMY_GREEN_PULSE)
         self.assertEqual(base_px, gd_gfx.GD_ENEMY_GREEN_BASE)
 
         # 3. Dual Shop gating: 150Y + 1R -> Medkit (needs 250Y) DISABLED, Buy Ally (needs 100Y) ENABLED
@@ -1396,6 +1397,438 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertTrue(any(c in ("coin", "button") for c in played))
         # Despawned unit 101 pruned from _gd_unit_spawn_at
         self.assertNotIn(101, self.app._gd_unit_spawn_at)
+
+    def test_constant_speed_four_tile_pulse_trail_scales_with_difficulty(self) -> None:
+        import ui_gd_render as gd_gfx
+
+        self.app.local_player_id = "p1"
+        path_flat = []
+        enemy_tiles = []
+        for x in range(10):
+            path_flat.extend([x, 4])
+            enemy_tiles.append([x, 4])
+
+        # EASY speed = 2.0 tiles/sec, 9 steps -> est_dur = 4.5s.
+        # At dt = 2.0s from progress=0.0 -> live_prog = 4/9 -> head_idx = 4 -> 4-tile trail covers x=4,3,2,1 (0 and 5+ are BASE).
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_EASY,
+                    "pois": [],
+                    "ally_tiles": [],
+                    "enemy_tiles": enemy_tiles,
+                    "max_enemy_level": 4,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [
+                        {"player_id": "p1", "username": "P1", "slot": 0, "x": 0, "y": 0, "hp": 100.0, "lives": 3, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {"pulses": [[1, 0.0, path_flat]]},
+                },
+            },
+            now=10.0,
+        )
+        self.app.render_frame(12.0)  # dt = 2.0s at 2.0 tiles/sec -> head at x=4
+        bx, by, board_px = self.app._last_board_rect
+        edges = [round(i * board_px / 10) for i in range(11)]
+        for x in (1, 2, 3, 4):
+            self.assertEqual(self.app.surface.get_at((bx + edges[x] + 6, by + edges[4] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_PULSE)
+        for x in (0, 5, 6):
+            self.assertEqual(self.app.surface.get_at((bx + edges[x] + 6, by + edges[4] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+
+    def test_hold_to_move_across_tiles_coloring_and_ground_defense_stops_on_keyup(self) -> None:
+        import pygame
+
+        moves: list[str] = []
+
+        class StubClient:
+            def send_move(self, direction: str) -> None:
+                moves.append(direction)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubClient()
+        self.app.local_player_id = "p1"
+        self.assertEqual(pygame.key.get_repeat(), (0, 0))
+
+        # 1. Tiles Coloring (Arrows + WASD both hold-move: immediate tap, 0.35s delay, then 0.25s interval)
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 120,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 120.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 5, "score": 1, "escaped": False, "escape_ms": None}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 99,
+                    "events": [],
+                },
+            },
+            now=1.0,
+        )
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT, mod=0, unicode=""), now=2.0)
+        self.assertEqual(moves, ["RIGHT"])
+        # Before 0.35s initial delay -> no repeat yet
+        self.app.render_frame(2.30)
+        self.assertEqual(moves, ["RIGHT"])
+        # At 0.35s -> 2nd move fires (update player x so prediction chain stays aligned)
+        self.app.game_players[0]["x"] = 2
+        self.app.render_frame(2.35)
+        self.assertEqual(moves, ["RIGHT", "RIGHT"])
+        # Before next 0.25s (2.55 < 2.60) -> no move yet
+        self.app.render_frame(2.55)
+        self.assertEqual(moves, ["RIGHT", "RIGHT"])
+        # At 2.60 -> 3rd move fires
+        self.app.game_players[0]["x"] = 3
+        self.app.render_frame(2.60)
+        self.assertEqual(moves, ["RIGHT", "RIGHT", "RIGHT"])
+        # KEYUP stops hold-to-move cleanly
+        self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_RIGHT, mod=0))
+        self.app.render_frame(3.50)
+        self.assertEqual(moves, ["RIGHT", "RIGHT", "RIGHT"])
+
+        # 2. Ground Defense: WASD hold-to-move works (latest held key wins) and stops on KEYUP
+        moves.clear()
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {"difficulty": protocol.GD_DIFF_MEDIUM, "pois": [], "ally_tiles": [], "enemy_tiles": [], "max_enemy_level": 5},
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 5, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                },
+            },
+            now=5.0,
+        )
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=6.0)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_w, mod=0, unicode="w"), now=6.1)
+        self.assertEqual(moves, ["RIGHT", "UP"])
+        self.app.game_players[0]["x"] = 6
+        self.app.game_players[0]["y"] = 4
+        # 0.35s after pressing W -> repeats UP
+        self.app.render_frame(6.45)
+        self.assertEqual(moves, ["RIGHT", "UP", "UP"])
+        # Release W while still holding D -> resumes RIGHT on next 0.25s beat
+        self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_w, mod=0))
+        self.app.game_players[0]["y"] = 3
+        self.app.render_frame(6.70)
+        self.assertEqual(moves, ["RIGHT", "UP", "UP", "RIGHT"])
+        self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_d, mod=0))
+        self.app.render_frame(7.50)
+        self.assertEqual(moves, ["RIGHT", "UP", "UP", "RIGHT"])
+
+    def test_rapid_tap_space_5_per_sec_vs_held_space_2_per_sec(self) -> None:
+        import pygame
+
+        shoots: list[str | None] = []
+
+        class StubGDClient:
+            def send_shoot(self, direction: str | None = None) -> None:
+                shoots.append(direction)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubGDClient()
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {"difficulty": protocol.GD_DIFF_MEDIUM, "pois": [], "ally_tiles": [], "enemy_tiles": [], "max_enemy_level": 5},
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 2, "y": 2, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                },
+            },
+            now=1.0,
+        )
+
+        # Rapid tapping every 0.20s fires 5 shots/sec
+        for tap_t in (2.0, 2.2, 2.4, 2.6, 2.8):
+            self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=tap_t)
+            self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_SPACE, mod=0))
+        self.assertEqual(len(shoots), 5)
+
+        # Holding Space fires immediately at 4.0, then every 0.50s (4.5, 5.0) = 2 shots/sec
+        shoots.clear()
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=4.0)
+        self.assertEqual(len(shoots), 1)
+        self.app.render_frame(4.45)
+        self.assertEqual(len(shoots), 1)
+        self.app.render_frame(4.50)
+        self.assertEqual(len(shoots), 2)
+        self.app.render_frame(4.95)
+        self.assertEqual(len(shoots), 2)
+        self.app.render_frame(5.00)
+        self.assertEqual(len(shoots), 3)
+        self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_SPACE, mod=0))
+        self.app.render_frame(6.00)
+        self.assertEqual(len(shoots), 3)
+
+    def test_ground_defense_shop_hotkeys_1_and_2_with_eligibility_gates(self) -> None:
+        import pygame
+
+        medkits: list[bool] = []
+        allies: list[bool] = []
+        played: list[str] = []
+
+        class StubGDClient:
+            def send_use_medkit(self) -> None:
+                medkits.append(True)
+
+            def send_buy_ally_unit(self) -> None:
+                allies.append(True)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubGDClient()
+        self.app.sfx.play = lambda name, volume_scale=1.0: played.append(name)  # type: ignore[method-assign]
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [{"id": 0, "x": 1, "y": 5, "span": 3, "is_center": False, "owner": "ALLY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None}],
+                    "ally_tiles": [],
+                    "enemy_tiles": [],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 300, "red_coins": 2, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {"units": []},
+                },
+            },
+            now=1.0,
+        )
+        played.clear()
+
+        # Eligible: K_1 and K_KP1 trigger Medkit; K_2 and K_KP2 trigger Buy Ally
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, mod=0, unicode="1"), now=2.0)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_KP1, mod=0, unicode="1"), now=2.1)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, mod=0, unicode="2"), now=2.2)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_KP2, mod=0, unicode="2"), now=2.3)
+        self.assertEqual(len(medkits), 2)
+        self.assertEqual(len(allies), 2)
+        self.assertEqual(played.count("button"), 4)
+
+        # Ineligible states: insufficient coins, cooldown, or 10/POI ally cap block hotkeys silently
+        medkits.clear()
+        allies.clear()
+        played.clear()
+        self.app.game_players[0]["yellow_coins"] = 200  # <250 for medkit
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, mod=0, unicode="1"), now=2.4)
+        self.assertEqual(medkits, [])
+
+        self.app.gd_units = [[300 + i, 0, 1, 1, 5, 1, 5, 0.0] for i in range(10)]  # at 10/POI cap
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, mod=0, unicode="2"), now=2.5)
+        self.assertEqual(allies, [])
+        self.assertEqual(played, [])
+
+    def test_smooth_animated_hp_bar_rolling_numbers_and_new_combat_sfx(self) -> None:
+        played: list[str] = []
+        self.app.sfx.play = lambda name, volume_scale=1.0: played.append(name)  # type: ignore[method-assign]
+        self.app.local_player_id = "p1"
+
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {"difficulty": protocol.GD_DIFF_MEDIUM, "pois": [], "ally_tiles": [], "enemy_tiles": [], "max_enemy_level": 5},
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [
+                        {"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 1, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                        {"player_id": "p2", "username": "Bob", "slot": 1, "x": 2, "y": 2, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                },
+            },
+            now=10.0,
+        )
+        played.clear()
+
+        # First frame initializes display_hp to 100.0
+        self.app.render_frame(10.0)
+        self.assertAlmostEqual(self.app._gd_display_hp["p1"], 100.0, places=2)
+        self.assertAlmostEqual(self.app._gd_display_hp["p2"], 100.0, places=2)
+
+        # Teammate Bob takes damage + new POI/stray events -> NO local player_hurt, YES combat/spawn SFX
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 200,
+                "players": [
+                    {"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 1, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                    {"player_id": "p2", "username": "Bob", "slot": 1, "x": 2, "y": 2, "hp": 80.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                ],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [
+                    {"kind": "ALLY_HIT_POI", "poi_id": 1},
+                    {"kind": "ENEMY_HIT_POI", "poi_id": 0},
+                    {"kind": "STRAY_BATCH_SPAWN", "count": 3},
+                ],
+                "gd": {},
+            },
+            now=10.2,
+        )
+        self.assertNotIn("player_hurt", played)
+        for cue in ("ally_hit_poi", "enemy_hit_poi", "stray_spawn"):
+            self.assertIn(cue, played)
+
+        # Local player Alice drops 100 -> 80 -> triggers local "player_hurt" (rate-limited >= 0.18s)
+        played.clear()
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 300,
+                "players": [
+                    {"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 1, "hp": 80.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                    {"player_id": "p2", "username": "Bob", "slot": 1, "x": 2, "y": 2, "hp": 80.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                ],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+            },
+            now=10.3,
+        )
+        self.assertEqual(played, ["player_hurt"])
+        # Another immediate tick 0.05s later is rate-limited
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 350,
+                "players": [
+                    {"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 1, "hp": 79.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                    {"player_id": "p2", "username": "Bob", "slot": 1, "x": 2, "y": 2, "hp": 80.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                ],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+            },
+            now=10.35,
+        )
+        self.assertEqual(played, ["player_hurt"])
+
+        # Smooth HP animation: reset Alice target to 80 and advance dt=0.08s -> intermediate value strictly between 80 and 100
+        self.app.game_players[0]["hp"] = 80.0
+        self.app._gd_display_hp["p1"] = 100.0
+        self.app._gd_hp_anim_last_ts = 10.3
+        drawn_texts: list[str] = []
+        orig_draw_text = self.app._draw_text
+
+        def _cap(text: str, *args, **kwargs):
+            drawn_texts.append(text)
+            return orig_draw_text(text, *args, **kwargs)
+
+        self.app._draw_text = _cap  # type: ignore[method-assign]
+        self.app.render_frame(10.38)
+        mid_hp = self.app._gd_display_hp["p1"]
+        self.assertGreater(mid_hp, 80.0)
+        self.assertLess(mid_hp, 100.0)
+        self.assertIn(f"{int(round(mid_hp))}%", drawn_texts)
+
+        # Advance 0.5s at 60 FPS -> settles cleanly on 80.0
+        t = 10.38
+        for _ in range(30):
+            t += 1.0 / 60.0
+            self.app.render_frame(t)
+        self.assertAlmostEqual(self.app._gd_display_hp["p1"], 80.0, places=2)
 
 
 if __name__ == "__main__":

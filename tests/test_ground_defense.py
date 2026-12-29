@@ -237,23 +237,24 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual((evts1[0]["x1"], evts1[0]["y1"]), (32, 5))
         self.assertEqual(evts1[0]["hit"], "enemy_unit")
 
-        # Reload cooldown (1.0s) blocks immediate second shot
-        self.assertEqual(match.apply_shoot("p1", "RIGHT", now=t0 + 1.5), [])
+        # Reload cooldown (0.20s = 5 shots/sec) blocks immediate shot at +0.10s, allows shot at +0.22s
+        self.assertAlmostEqual(p1.reload_cd, 0.20, places=3)
+        self.assertEqual(match.apply_shoot("p1", "RIGHT", now=t0 + 1.1), [])
 
-        # Shot 2 after 1.0s reload kills lvl-1 enemy unit
-        match.tick(now=t0 + 2.1)
+        # Shot 2 after 0.20s reload kills lvl-1 enemy unit
+        match.tick(now=t0 + 1.25)
         match.pulses.clear()
         match.enemy_tiles.intersection_update({(32, 4), (32, 5), (33, 5), (34, 5)})
-        evts2 = match.apply_shoot("p1", "RIGHT", now=t0 + 2.1)
+        evts2 = match.apply_shoot("p1", "RIGHT", now=t0 + 1.25)
         self.assertEqual(evts2[0]["hit"], "enemy_unit")
         self.assertNotIn(enemy.uid, {u.uid for u in match.units})
         self.assertEqual(p1.kills, 1)
 
         # Shot 3 hits Enemy tile (32, 5) -> destroys (32, 5) AND cuts off (33, 5) & (34, 5)!
-        match.tick(now=t0 + 3.2)
+        match.tick(now=t0 + 1.50)
         match.pulses.clear()
         match.enemy_tiles.intersection_update({(32, 4), (32, 5), (33, 5), (34, 5)})
-        evts3 = match.apply_shoot("p1", "RIGHT", now=t0 + 3.2)
+        evts3 = match.apply_shoot("p1", "RIGHT", now=t0 + 1.50)
         self.assertEqual(evts3[0]["hit"], "enemy_tile")
         self.assertNotIn((32, 5), match.enemy_tiles)
         self.assertNotIn((33, 5), match.enemy_tiles)
@@ -502,9 +503,9 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(p1.red_coins, 0)
         self.assertAlmostEqual(p1.medkit_cd, 30.0, places=2)
 
-        # After 2.0s inside 5x5 bubble (even behind a wall), heals +30 HP (40 -> 70), Ally POI stays 60 HP
+        # After 2.0s inside 5x5 bubble (even behind a wall), heals +45 HP at 22.5 HP/s (40 -> 85), Ally POI stays 60 HP
         match.tick(now=t0 + 4.0)
-        self.assertAlmostEqual(p1.hp, 70.0, places=1)
+        self.assertAlmostEqual(p1.hp, 85.0, places=1)
         self.assertEqual(ally_poi.hp, 60.0)
 
         # Medkit cooldown blocks immediate reuse even with coins
@@ -621,38 +622,128 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertTrue(0.0 <= pl0[1] <= 1.0)
         self.assertGreaterEqual(len(pl0[2]), 4)  # flat [x0, y0, x1, y1, ...]
 
-        # Verify pulse duration is clamped in [0.5, 1.0] and infects target upon arrival
+        # Verify constant-speed pulse duration = steps / speed_tps and infects target upon arrival
         first_pulse = match.pulses[0]
-        self.assertTrue(0.5 <= first_pulse.duration <= 1.0)
+        expected_dur = max(1, len(first_pulse.path) - 1) / protocol.GD_PULSE_SPEED_BY_DIFF[protocol.GD_DIFF_EASY]
+        self.assertAlmostEqual(first_pulse.duration, expected_dur, places=5)
         target = first_pulse.target
         match.tick(now=first_pulse.start_at + first_pulse.duration + 0.05)
         self.assertIn(target, match.enemy_tiles)
 
-        # Severing the trail mid-flight causes the pulse to fizzle out without infecting target
+        # Mid-path break-point fallback infection: T2 broken while heading to T4 -> pulse infects T2 and stops!
         e_poi = next(p for p in match.pois if p.owner == "ENEMY")
-        # Build a 3-tile tendril from e_poi (32, 17 -> zone [31..33] x [16..18]) down to (32, 21)
+        # e_poi at (32, 17) [zone y=16..18]; trail T1=(32,19), T2=(32,20), T3=(32,21) -> target T4=(32,22)
         match.pulses.clear()
         match.enemy_tiles.clear()
         match._add_enemy_tile((32, 19))
         match._add_enemy_tile((32, 20))
-        fizzle_target = (32, 21)
-        fizzle_path = [(e_poi.x, e_poi.y), (32, 18), (32, 19), (32, 20), fizzle_target]
+        match._add_enemy_tile((32, 21))
+        t4 = (32, 22)
+        path = [(e_poi.x, e_poi.y), (32, 18), (32, 19), (32, 20), (32, 21), t4]
+        speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF[protocol.GD_DIFF_EASY]
+        pulse_start = t0 + 5.0
         match.pulses.append(
             gd.NeoplasmPulse(
                 pid=999,
                 poi_id=e_poi.id,
-                path=fizzle_path,
-                flat_path=[c for pt in fizzle_path for c in pt],
-                target=fizzle_target,
-                start_at=t0 + 5.0,
-                duration=0.6,
+                path=path,
+                flat_path=[c for pt in path for c in pt],
+                target=t4,
+                start_at=pulse_start,
+                duration=(len(path) - 1) / speed_tps,
             )
         )
-        # Sever (32, 19) before pulse arrives -> (32, 20) collapses too, so pulse fizzles!
-        match._destroy_enemy_tile((32, 19))
+        # Destroy T2=(32,20) (which also collapses T3=(32,21), leaving T1=(32,19) connected!)
+        match._destroy_enemy_tile((32, 20))
         self.assertNotIn((32, 20), match.enemy_tiles)
-        match.tick(now=t0 + 5.7)
-        self.assertNotIn(fizzle_target, match.enemy_tiles)
+        self.assertNotIn((32, 21), match.enemy_tiles)
+        # Advance pulse to reach index 3 -> (32,20) at t = pulse_start + 3 / speed_tps
+        match.tick(now=pulse_start + 3.05 / speed_tps)
+        self.assertIn((32, 20), match.enemy_tiles)
+        self.assertNotIn(t4, match.enemy_tiles)
+        self.assertNotIn(999, {pl.pid for pl in match.pulses})
+
+    def test_pulse_range_caps_dot_events_and_sound_cues(self) -> None:
+        # 1. Spread vicinity limit N//3 and max corridor steps N//2 (35x35 -> max_radius=11, max_steps=17)
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_HARD)
+        e_poi = next(p for p in match.pois if p.owner == "ENEMY")
+        max_radius = match.width // 3
+        max_steps = match.width // 2
+        # Build a long straight enemy tendril extending beyond max_radius and max_steps from e_poi (32, 2) leftward
+        match.enemy_tiles.clear()
+        match.pulses.clear()
+        for x in range(e_poi.x - 2, 5, -1):
+            match._add_enemy_tile((x, e_poi.y))
+        for _ in range(30):
+            if not match._launch_neoplasm_pulse(e_poi, match.start_time + 1.0):
+                break
+        self.assertGreater(len(match.pulses), 8, "Artificial 8-pulse cap must be removed")
+        for pl in match.pulses:
+            tx, ty = pl.target
+            self.assertLessEqual(max(abs(tx - e_poi.x), abs(ty - e_poi.y)), max_radius)
+            self.assertLessEqual(len(pl.path) - 1, max_steps)
+            self.assertAlmostEqual(
+                pl.duration,
+                (len(pl.path) - 1) / protocol.GD_PULSE_SPEED_BY_DIFF[protocol.GD_DIFF_HARD],
+                places=5,
+            )
+
+        # 2. Infected green tile DoT is doubled to 20.0 HP/s
+        p1 = match.players[0]
+        p1.x, p1.y = 15, 15
+        p1.hp = 100.0
+        match.units.clear()
+        match._add_enemy_tile((15, 15))
+        match.tick(now=match.start_time + 1.0)
+        p1.hp = 100.0
+        match.tick(now=match.start_time + 2.0)
+        self.assertAlmostEqual(p1.hp, 80.0, places=1)
+
+        # 3. Explicit events: ALLY_HIT_POI, ENEMY_HIT_POI, and STRAY_BATCH_SPAWN
+        evts_ally: list[dict] = []
+        a_unit = match._spawn_unit("ALLY", e_poi.x, e_poi.y, 1, "ALLY", "poi", speed=0.0)
+        match._resolve_unit_interactions(a_unit, evts_ally)
+        self.assertTrue(
+            any(e["kind"] == "ALLY_HIT_POI" and e["poi_id"] == e_poi.id for e in evts_ally),
+            f"Missing ALLY_HIT_POI in {evts_ally}",
+        )
+
+        ally_poi = next(p for p in match.pois if p.owner == "ALLY")
+        evts_enemy: list[dict] = []
+        e_unit = match._spawn_unit("ENEMY", ally_poi.x, ally_poi.y, 1, "CAPTURER", "poi", speed=0.0)
+        match._resolve_unit_interactions(e_unit, evts_enemy)
+        self.assertTrue(
+            any(e["kind"] == "ENEMY_HIT_POI" and e["poi_id"] == ally_poi.id for e in evts_enemy),
+            f"Missing ENEMY_HIT_POI in {evts_enemy}",
+        )
+
+        neutral_poi = next(p for p in match.pois if p.owner == "NEUTRAL")
+        evts_neutral: list[dict] = []
+        e_unit2 = match._spawn_unit("ENEMY", neutral_poi.x, neutral_poi.y, 1, "CAPTURER", "poi", speed=0.0)
+        match._resolve_unit_interactions(e_unit2, evts_neutral)
+        self.assertTrue(
+            any(e["kind"] == "ENEMY_HIT_POI" and e["poi_id"] == neutral_poi.id for e in evts_neutral),
+            f"Missing ENEMY_HIT_POI for Neutral capture in {evts_neutral}",
+        )
+
+        match.units.clear()
+        match._add_enemy_tile((20, 20))
+        match._stray_spawn_timer = 0.01
+        stray_evts = match.tick(now=match.start_time + 2.05)
+        batch_evts = [e for e in stray_evts if e["kind"] == "STRAY_BATCH_SPAWN"]
+        self.assertEqual(len(batch_evts), 1)
+        self.assertGreaterEqual(batch_evts[0]["count"], 3)
+
+        # 4. SoundBank has stray_spawn, ally_hit_poi, enemy_hit_poi, player_hurt cues & volumes
+        import sound_fx
+
+        for cue in ("stray_spawn", "ally_hit_poi", "enemy_hit_poi", "player_hurt"):
+            self.assertIn(cue, sound_fx.SoundBank._VOLUMES)
+        self.assertAlmostEqual(sound_fx.SoundBank._VOLUMES["stray_spawn"], 0.65, places=2)
+        bank = sound_fx.SoundBank()
+        if bank.enabled:
+            for cue in ("stray_spawn", "ally_hit_poi", "enemy_hit_poi", "player_hurt"):
+                self.assertIn(cue, bank.sounds)
 
     def test_flag_center_only_ai_hits_and_attacker_flag_capture(self) -> None:
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)

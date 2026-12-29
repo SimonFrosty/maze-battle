@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.2.0</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.3.2</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -1200,7 +1200,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.2.0</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.2</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-sfx-toggle" aria-pressed="true">[ SFX: ON ]</button>
@@ -1212,7 +1212,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.2.0 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
+        <p class="hero-sub">WEB CLIENT v1.3.2 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
       </div>
 
       <div class="panel">
@@ -1404,8 +1404,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.2.0)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.3.2)
     // ------------------------------------------------------------------
+    const APP_VERSION = "v1.3.2";
     const PROTOCOL_VERSION = 1;
     const MAX_PACKET_BYTES = 4096;
     const MIN_PLAYERS = 2;
@@ -1468,6 +1469,10 @@
     const GD_DIFF_MEDIUM = "MEDIUM";
     const GD_DIFF_HARD = "HARD";
     const GD_DIFF_MAX_LIVES = { EASY: 3, MEDIUM: 2, HARD: 1 };
+    const GD_PULSE_SPEED_BY_DIFF = { EASY: 2.0, MEDIUM: 3.0, HARD: 5.0 };
+    const HOLD_MOVE_DELAY_SEC = 0.35;
+    const HOLD_MOVE_INTERVAL_SEC = 0.25;
+    const HOLD_SHOOT_INTERVAL_SEC = 0.50;
     const GD_ALLY_TILE_COLOR = "rgb(27, 83, 108)";
     const GD_ENEMY_GREEN_BASE = "rgb(36, 98, 44)";
     const GD_ENEMY_GREEN_PULSE = "rgb(78, 188, 84)";
@@ -2259,6 +2264,12 @@
         this.ctx = null;
         this.buffers = {};
         this.loadingStarted = false;
+        this.wavSources = {
+          move: "./sfx/harddrop.wav",
+          move_fail: "./sfx/movefail.wav",
+          button: "./sfx/erase1.wav",
+          stray_spawn: "./sfx/stray_spawn.wav",
+        };
         this.volumes = {
           move: 0.95,
           move_fail: 0.28,
@@ -2279,6 +2290,10 @@
           ko: 0.80,
           revive: 0.82,
           defeat: 0.78,
+          stray_spawn: 0.65,
+          ally_hit_poi: 0.78,
+          enemy_hit_poi: 0.80,
+          player_hurt: 0.82,
         };
       }
 
@@ -2293,9 +2308,9 @@
         }
         if (!this.loadingStarted) {
           this.loadingStarted = true;
-          this._loadWav("move", "./sfx/harddrop.wav");
-          this._loadWav("move_fail", "./sfx/movefail.wav");
-          this._loadWav("button", "./sfx/erase1.wav");
+          for (const [cue, url] of Object.entries(this.wavSources)) {
+            this._loadWav(cue, url);
+          }
         }
       }
 
@@ -2349,6 +2364,10 @@
           ko: [[[329.63], 0.08, 0.28], [[277.18], 0.085, 0.27], [[220, 146.83], 0.20, 0.29]],
           revive: [[[440], 0.048, 0.26], [[554.37], 0.048, 0.28], [[880], 0.055, 0.30], [[1108.73, 1318.51], 0.165, 0.31]],
           defeat: [[[440], 0.105, 0.27], [[392], 0.105, 0.26], [[329.63], 0.12, 0.26], [[220, 261.63], 0.30, 0.28]],
+          stray_spawn: [[[110, 164.81], 0.14, 0.28], [[98, 146.83], 0.22, 0.30]],
+          ally_hit_poi: [[[880], 0.045, 0.26], [[1108.73], 0.048, 0.28], [[1318.51, 1760], 0.12, 0.30]],
+          enemy_hit_poi: [[[196, 130.81], 0.09, 0.30], [[146.83, 98], 0.18, 0.32]],
+          player_hurt: [[[240, 170], 0.045, 0.30], [[135], 0.075, 0.28]],
         };
         const seq = synthNotes[cue];
         if (!seq) return;
@@ -2427,8 +2446,12 @@
       fruitSpawnAnims: new Map(), // "x,y" -> startSec
       fruitCollectAnims: [], // {x, y, startSec, color}
 
-      // Prediction & ESC double-tap
+      // Prediction, held inputs & ESC double-tap
       predChain: [],
+      heldMoveKeys: [],
+      moveRepeatNextAt: 0,
+      spaceHeld: false,
+      spaceRepeatNextAt: 0,
       escConfirmUntil: 0,
 
       // Canvas caches
@@ -2462,6 +2485,10 @@
       gdAllyDirtyAdd: [],
       gdAllyDirtyRem: [],
       gdSquadNodes: new Map(),
+      gdDisplayHp: new Map(),
+      gdHpAnimLastSec: null,
+      gdLastLocalHp: null,
+      gdLastHurtSfxAt: 0,
 
       // Leaderboard
       gameOverData: null,
@@ -2574,17 +2601,20 @@
       el.screenLeaderboard.classList.toggle("hidden", next !== "LEADERBOARD");
 
       const subtitles = {
-        TITLE: "WEB CLIENT v1.2.0",
+        TITLE: `WEB CLIENT ${APP_VERSION}`,
         LOBBY: "ROOM LOBBY",
         GAME: "ARENA LIVE",
         LEADERBOARD: "MATCH RESULTS",
       };
-      el.topbarTitle.textContent = `MAZE BATTLE // ${subtitles[next] || "WEB CLIENT v1.2.0"}`;
+      el.topbarTitle.textContent = `MAZE BATTLE // ${subtitles[next] || `WEB CLIENT ${APP_VERSION}`}`;
 
       if (next === "GAME") {
         startGameLoop();
       } else {
         stopGameLoop();
+        clearHeldInputs();
+        state.gdDisplayHp.clear();
+        state.gdHpAnimLastSec = null;
       }
     }
 
@@ -2629,6 +2659,7 @@
       state.roomCode = "";
       state.localRoomCode = "";
       state.lobbyDevMode = false;
+      clearHeldInputs();
       resetLiveLeaderboard();
       resetGdState();
       el.btnAbortGame.classList.add("hidden");
@@ -2847,6 +2878,7 @@
 
       // Cleanly tear down active match state on Host ABORT_GAME or Return to Lobby
       stopGameLoop();
+      clearHeldInputs();
       state.escConfirmUntil = 0;
       state.predChain = [];
       state.serverCountdown = 0;
@@ -3089,6 +3121,7 @@
       state.paintedDirtyQueue = [];
       state.escConfirmUntil = 0;
       state.predChain = [];
+      clearHeldInputs();
       state.serverCountdown = 0;
       state.lastCountdownDigit = 0;
       state.goAnimStart = null;
@@ -3193,6 +3226,17 @@
         if ((now - state.gdLocalAimTs) > 0.15) state.gdLocalAimDir = me.aim_dir;
       }
 
+      if (state.gamemode === MODE_GROUND && me) {
+        const curLocalHp = me.knocked_out ? 0 : Number(me.hp ?? 100);
+        if (!initial && state.gdLastLocalHp !== null && (state.gdLastLocalHp - curLocalHp) >= 0.5) {
+          if ((now - state.gdLastHurtSfxAt) >= 0.18) {
+            sfx.play("player_hurt");
+            state.gdLastHurtSfxAt = now;
+          }
+        }
+        state.gdLastLocalHp = curLocalHp;
+      }
+
       if (state.gamemode === MODE_GROUND && pkt.gd && typeof pkt.gd === "object") {
         applyGdState(pkt.gd, now);
       }
@@ -3245,12 +3289,18 @@
             }
             if (!initial) {
               const isMine = ev.player_id === state.localPlayerId;
-              if (!(isMine && (now - state.gdLastLocalShotT) < 0.25)) {
+              if (!(isMine && (now - state.gdLastLocalShotT) < 0.19)) {
                 sfx.play("laser", isMine ? 1.0 : 0.40);
               }
             }
           } else if (kind === "POI_CAPTURED") {
             if (!initial) sfx.play("poi_capture");
+          } else if (kind === "ALLY_HIT_POI" && !initial) {
+            sfx.play("ally_hit_poi");
+          } else if (kind === "ENEMY_HIT_POI" && !initial) {
+            sfx.play("enemy_hit_poi");
+          } else if (kind === "STRAY_BATCH_SPAWN" && !initial) {
+            sfx.play("stray_spawn");
           } else if (kind === "RED_COIN_COLLECTED" && !initial) {
             const isMine = ev.player_id === state.localPlayerId;
             sfx.play("coin", isMine ? 1.0 : 0.40);
@@ -3321,6 +3371,10 @@
       state.gdAllyDirtyAdd = [];
       state.gdAllyDirtyRem = [];
       state.gdSquadNodes.clear();
+      state.gdDisplayHp.clear();
+      state.gdHpAnimLastSec = null;
+      state.gdLastLocalHp = null;
+      state.gdLastHurtSfxAt = 0;
     }
 
     function applyGdState(gd, now) {
@@ -3436,20 +3490,17 @@
         }
 
         const isKo = Boolean(me && me.knocked_out);
-        const hpPct = isKo ? 0 : Math.max(0, Math.min(100, Math.round(Number(me ? (me.hp ?? 100) : 100))));
-        const hpCol = hpPct > 50 ? "var(--text-success)" : (hpPct > 25 ? "var(--text-warn)" : "var(--text-error)");
-        for (let s = 0; s < 10; s++) {
-          const fillEl = el.gdHpBar.children[s] && el.gdHpBar.children[s].children[0];
-          if (!fillEl) continue;
-          const threshold = (s + 1) * 10;
-          let pct = 0;
-          if (hpPct >= threshold) pct = 100;
-          else if (hpPct > s * 10) pct = Math.round(((hpPct - s * 10) / 10) * 100);
-          fillEl.style.height = `${pct}%`;
-          fillEl.style.background = hpCol;
+        const targetHp = isKo ? 0 : Math.max(0, Math.min(100, Number(me ? (me.hp ?? 100) : 100)));
+        let dispHp = targetHp;
+        if (me) {
+          const myPid = String(me.player_id);
+          if (state.gdDisplayHp.has(myPid)) {
+            dispHp = state.gdDisplayHp.get(myPid);
+          } else {
+            state.gdDisplayHp.set(myPid, targetHp);
+          }
         }
-        el.gdHpPct.textContent = isKo ? "KO" : `${hpPct}%`;
-        el.gdHpPct.style.color = isKo ? "var(--text-error)" : hpCol;
+        applyGdLocalHpVisuals(dispHp, isKo);
 
         const yCoins = me ? Math.floor(Number(me.yellow_coins || 0)) : 0;
         const rCoins = me ? Math.floor(Number(me.red_coins || 0)) : 0;
@@ -3518,6 +3569,60 @@
       el.liveLbRows.style.minHeight = "";
     }
 
+    function applyGdLocalHpVisuals(dispHp, isKo) {
+      const clamped = Math.max(0, Math.min(100, Number(dispHp) || 0));
+      const showKo = Boolean(isKo && clamped <= 0.5);
+      const hpInt = Math.round(clamped);
+      const hpCol = clamped > 50 ? "var(--text-success)" : (clamped > 25 ? "var(--text-warn)" : "var(--text-error)");
+      for (let s = 0; s < 10; s++) {
+        const fillEl = el.gdHpBar.children[s] && el.gdHpBar.children[s].children[0];
+        if (!fillEl) continue;
+        const threshold = (s + 1) * 10;
+        let pct = 0;
+        if (clamped >= threshold) pct = 100;
+        else if (clamped > s * 10) pct = Math.round(((clamped - s * 10) / 10) * 100);
+        fillEl.style.height = `${pct}%`;
+        fillEl.style.background = hpCol;
+      }
+      el.gdHpPct.textContent = showKo ? "KO" : `${hpInt}%`;
+      el.gdHpPct.style.color = showKo ? "var(--text-error)" : hpCol;
+    }
+
+    function stepGdDisplayHp(nowSec) {
+      if (state.gamemode !== MODE_GROUND) return;
+      const dt = state.gdHpAnimLastSec === null ? 0 : Math.max(0, Math.min(0.1, nowSec - state.gdHpAnimLastSec));
+      state.gdHpAnimLastSec = nowSec;
+
+      const activePids = new Set();
+      for (let i = 0; i < state.gamePlayers.length; i++) {
+        const p = state.gamePlayers[i];
+        const pid = String(p.player_id ?? i);
+        activePids.add(pid);
+        const targetHp = p.knocked_out ? 0 : Math.max(0, Math.min(100, Number(p.hp ?? 100)));
+        let cur = state.gdDisplayHp.get(pid);
+        if (cur === undefined) {
+          cur = targetHp;
+        } else if (dt > 0 && cur !== targetHp) {
+          const diff = targetHp - cur;
+          const step = Math.max(45 * dt, Math.abs(diff) * (1 - Math.exp(-10 * dt)));
+          if (Math.abs(diff) <= step) cur = targetHp;
+          else cur += Math.sign(diff) * step;
+        }
+        state.gdDisplayHp.set(pid, cur);
+      }
+      for (const pid of Array.from(state.gdDisplayHp.keys())) {
+        if (!activePids.has(pid)) state.gdDisplayHp.delete(pid);
+      }
+
+      const me = localGamePlayer();
+      if (me) {
+        const myPid = String(me.player_id);
+        const myDisp = state.gdDisplayHp.get(myPid) ?? (me.knocked_out ? 0 : Number(me.hp ?? 100));
+        applyGdLocalHpVisuals(myDisp, Boolean(me.knocked_out));
+      }
+      renderGdSquadSidebar();
+    }
+
     function renderGdSquadSidebar() {
       const players = [...state.gamePlayers].sort((a, b) => Number(a.slot || 0) - Number(b.slot || 0));
       const activePids = new Set(players.map((p, i) => String(p.player_id ?? i)));
@@ -3539,7 +3644,15 @@
         const meta = slotInfo(slot);
         const isYou = p.player_id === state.localPlayerId;
         const isKo = Boolean(p.knocked_out);
-        const hp = isKo ? 0 : Math.max(0, Math.min(100, Math.round(Number(p.hp ?? 100))));
+        const targetHp = isKo ? 0 : Math.max(0, Math.min(100, Number(p.hp ?? 100)));
+        let dispHp = state.gdDisplayHp.get(pid);
+        if (dispHp === undefined) {
+          dispHp = targetHp;
+          state.gdDisplayHp.set(pid, dispHp);
+        }
+        const clampedHp = Math.max(0, Math.min(100, dispHp));
+        const showKo = Boolean(isKo && clampedHp <= 0.5);
+        const hpInt = Math.round(clampedHp);
         const rCoins = Math.floor(Number(p.red_coins || 0));
 
         let rec = state.gdSquadNodes.get(pid);
@@ -3578,7 +3691,7 @@
           card.appendChild(top);
           card.appendChild(bot);
           el.liveLbRows.appendChild(card);
-          rec = { slot, card, nameEl, rcoinNum, fill, pctEl, lastName: "", lastR: "", lastStatus: "", lastHp: -1 };
+          rec = { slot, card, nameEl, rcoinNum, fill, pctEl, lastName: "", lastR: "", lastStatus: "", lastHpWidth: "", lastHpCol: "" };
           state.gdSquadNodes.set(pid, rec);
         }
 
@@ -3587,7 +3700,7 @@
           rec.nameEl.textContent = uname;
           rec.lastName = uname;
         }
-        rec.nameEl.style.color = isKo ? "var(--text-error)" : "var(--text-primary)";
+        rec.nameEl.style.color = showKo ? "var(--text-error)" : "var(--text-primary)";
         rec.nameEl.style.fontWeight = isYou ? "700" : "400";
 
         const rStr = String(rCoins);
@@ -3595,12 +3708,14 @@
           rec.rcoinNum.textContent = rStr;
           rec.lastR = rStr;
         }
-        const statusStr = isKo ? "KO" : `${hp}%`;
-        const hCol = isKo || hp <= 25 ? "var(--text-error)" : (hp <= 50 ? "var(--text-warn)" : "var(--text-success)");
-        if (rec.lastHp !== hp) {
-          rec.fill.style.width = `${hp}%`;
+        const statusStr = showKo ? "KO" : `${hpInt}%`;
+        const hCol = showKo || clampedHp <= 25 ? "var(--text-error)" : (clampedHp <= 50 ? "var(--text-warn)" : "var(--text-success)");
+        const hpWidth = `${clampedHp.toFixed(1)}%`;
+        if (rec.lastHpWidth !== hpWidth || rec.lastHpCol !== hCol) {
+          rec.fill.style.width = hpWidth;
           rec.fill.style.background = hCol;
-          rec.lastHp = hp;
+          rec.lastHpWidth = hpWidth;
+          rec.lastHpCol = hCol;
         }
         if (rec.lastStatus !== statusStr) {
           rec.pctEl.textContent = statusStr;
@@ -3990,8 +4105,14 @@
       stopGameLoop();
       const tick = () => {
         if (state.screen !== "GAME") return;
+        const nowSec = performance.now() / 1000;
+        processHeldInputs(nowSec);
         drawMazeFrame();
-        updateLiveLeaderboard(performance.now() / 1000);
+        if (state.gamemode === MODE_GROUND) {
+          stepGdDisplayHp(nowSec);
+        } else {
+          updateLiveLeaderboard(nowSec);
+        }
         state.rafId = requestAnimationFrame(tick);
       };
       state.rafId = requestAnimationFrame(tick);
@@ -4090,9 +4211,10 @@
           }
         }
 
-        // Purposeful active pulses traveling from Enemy POIs to frontier target tiles
+        // Purposeful active pulses traveling at constant speed with a 4-tile glowing trail
         if (state.gdPulses.length > 0) {
           const dtPulse = Math.max(0, now - state.gdLastStateAt);
+          const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 3.0;
           ctx.fillStyle = GD_ENEMY_GREEN_PULSE;
           for (const pulse of state.gdPulses) {
             if (!Array.isArray(pulse) || pulse.length < 3) continue;
@@ -4101,10 +4223,11 @@
             if (!Array.isArray(flat) || flat.length < 2) continue;
             const numPts = Math.floor(flat.length / 2);
             if (numPts <= 0) continue;
-            const estDur = Math.max(0.5, Math.min(1.0, 0.5 + 0.025 * numPts));
+            const steps = Math.max(1, numPts - 1);
+            const estDur = steps / speedTps;
             const liveProg = Math.max(0, Math.min(1, prog0 + dtPulse / estDur));
             const headIdx = Math.min(numPts - 1, Math.max(0, Math.round(liveProg * (numPts - 1))));
-            for (const idx of [headIdx, headIdx - 1]) {
+            for (const idx of [headIdx, headIdx - 1, headIdx - 2, headIdx - 3]) {
               if (idx < 0 || idx >= numPts) continue;
               const pxTile = Number(flat[idx * 2]);
               const pyTile = Number(flat[idx * 2 + 1]);
@@ -4511,8 +4634,32 @@
     }
 
     // ------------------------------------------------------------------
-    // Controls: Tap-Only WASD/Arrows, Prediction, Double-ESC, D-Pad
+    // Controls: Hold-to-Move, Rapid/Hold Shoot, Shop Hotkeys, Double-ESC
     // ------------------------------------------------------------------
+    function clearHeldInputs() {
+      state.heldMoveKeys = [];
+      state.moveRepeatNextAt = 0;
+      state.spaceHeld = false;
+      state.spaceRepeatNextAt = 0;
+    }
+
+    function processHeldInputs(nowSec) {
+      if (state.screen !== "GAME" || !state.connected || state.serverCountdown > 0) return;
+      const me = localGamePlayer();
+      if (me && (me.escaped || me.knocked_out)) return;
+
+      if (state.heldMoveKeys.length > 0 && nowSec >= state.moveRepeatNextAt) {
+        const top = state.heldMoveKeys[state.heldMoveKeys.length - 1];
+        state.moveRepeatNextAt = nowSec + HOLD_MOVE_INTERVAL_SEC;
+        sendMove(top.dir, nowSec);
+      }
+
+      if (state.gamemode === MODE_GROUND && state.spaceHeld && nowSec >= state.spaceRepeatNextAt) {
+        state.spaceRepeatNextAt = nowSec + HOLD_SHOOT_INTERVAL_SEC;
+        sendShoot(nowSec);
+      }
+    }
+
     function canStepFrom(x0, y0, dir) {
       const info = DIRECTIONS[dir];
       if (!info || x0 < 0 || x0 >= state.gridSize || y0 < 0 || y0 >= state.gridSize) return false;
@@ -4526,7 +4673,7 @@
       return true;
     }
 
-    function sendMove(dir) {
+    function sendMove(dir, nowSec = performance.now() / 1000) {
       if (state.screen !== "GAME" || !state.connected) return;
       if (state.serverCountdown > 0) return;
       const me = localGamePlayer();
@@ -4534,7 +4681,7 @@
       const delta = DIRECTIONS[dir];
       if (!delta) return;
 
-      const now = performance.now() / 1000;
+      const now = nowSec;
       if (me && state.walls.length === state.gridSize) {
         const sx = Number(me.x || 0);
         const sy = Number(me.y || 0);
@@ -4570,7 +4717,7 @@
       sendPacket({ type: "AIM", direction: dir });
     }
 
-    function sendShoot() {
+    function sendShoot(nowSec = performance.now() / 1000) {
       if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
       if (state.serverCountdown > 0) return;
       const me = localGamePlayer();
@@ -4580,7 +4727,7 @@
         return;
       }
       const aimDir = state.gdLocalAimDir || (me && me.aim_dir) || "RIGHT";
-      state.gdLastLocalShotT = performance.now() / 1000;
+      state.gdLastLocalShotT = nowSec;
       sfx.play("laser");
       sendPacket({ type: "SHOOT", direction: aimDir });
     }
@@ -4768,7 +4915,11 @@
           if (moveDir) {
             e.preventDefault();
             if (e.repeat) return;
-            sendMove(moveDir);
+            const nowSec = performance.now() / 1000;
+            state.heldMoveKeys = state.heldMoveKeys.filter((k) => k.code !== e.code);
+            state.heldMoveKeys.push({ code: e.code, dir: moveDir });
+            state.moveRepeatNextAt = nowSec + HOLD_MOVE_DELAY_SEC;
+            sendMove(moveDir, nowSec);
             return;
           }
           const aimDir = ARROW_TO_DIR[e.code];
@@ -4781,15 +4932,34 @@
           if (e.code === "Space") {
             e.preventDefault();
             if (e.repeat) return;
-            sendShoot();
+            const nowSec = performance.now() / 1000;
+            state.spaceHeld = true;
+            state.spaceRepeatNextAt = nowSec + HOLD_SHOOT_INTERVAL_SEC;
+            sendShoot(nowSec);
+            return;
+          }
+          if (e.code === "Digit1" || e.code === "Numpad1") {
+            e.preventDefault();
+            if (e.repeat) return;
+            if (!el.btnMedkit.disabled) el.btnMedkit.click();
+            return;
+          }
+          if (e.code === "Digit2" || e.code === "Numpad2") {
+            e.preventDefault();
+            if (e.repeat) return;
+            if (!el.btnBuyAlly.disabled) el.btnBuyAlly.click();
             return;
           }
         } else {
           const dir = KEY_TO_DIR[e.code];
           if (dir) {
             e.preventDefault();
-            if (e.repeat) return; // Tap-only control: holding key moves 1 tile only
-            sendMove(dir);
+            if (e.repeat) return;
+            const nowSec = performance.now() / 1000;
+            state.heldMoveKeys = state.heldMoveKeys.filter((k) => k.code !== e.code);
+            state.heldMoveKeys.push({ code: e.code, dir });
+            state.moveRepeatNextAt = nowSec + HOLD_MOVE_DELAY_SEC;
+            sendMove(dir, nowSec);
             return;
           }
         }
@@ -4808,6 +4978,22 @@
       }
     });
 
+    window.addEventListener("keyup", (e) => {
+      if (e.code === "Space") {
+        state.spaceHeld = false;
+      }
+      if (state.heldMoveKeys.length > 0) {
+        const idx = state.heldMoveKeys.findIndex((k) => k.code === e.code);
+        if (idx >= 0) {
+          state.heldMoveKeys.splice(idx, 1);
+          if (state.heldMoveKeys.length === 0) {
+            state.moveRepeatNextAt = 0;
+          }
+        }
+      }
+    });
+
+    window.addEventListener("blur", clearHeldInputs);
     window.addEventListener("pointerdown", () => sfx.unlock(), { passive: true });
     window.addEventListener("beforeunload", () => cleanupConnection());
   </script>

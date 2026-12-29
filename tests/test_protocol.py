@@ -192,6 +192,14 @@ class ProtocolContractTests(unittest.TestCase):
             protocol.VALID_GD_DIFFICULTIES,
             {protocol.GD_DIFF_EASY, protocol.GD_DIFF_MEDIUM, protocol.GD_DIFF_HARD},
         )
+        self.assertEqual(
+            protocol.GD_PULSE_SPEED_BY_DIFF,
+            {
+                protocol.GD_DIFF_EASY: 2.0,
+                protocol.GD_DIFF_MEDIUM: 3.0,
+                protocol.GD_DIFF_HARD: 5.0,
+            },
+        )
         defaults = protocol.default_lobby_settings()
         self.assertEqual(defaults["gd_difficulty"], protocol.GD_DIFF_MEDIUM)
         self.assertEqual(defaults["gd_neutral_pois"], 5)

@@ -80,6 +80,10 @@ class SoundBank:
         "ko": 0.80,
         "revive": 0.82,
         "defeat": 0.78,
+        "stray_spawn": 0.65,
+        "ally_hit_poi": 0.78,
+        "enemy_hit_poi": 0.84,
+        "player_hurt": 0.76,
     }
 
     def __init__(self, sfx_dir: Path | None = None) -> None:
@@ -100,6 +104,10 @@ class SoundBank:
             "move": (base_dir / "harddrop.wav", [((150.0, 92.0), 0.075, 5200)]),
             "move_fail": (base_dir / "movefail.wav", [((195.0,), 0.060, 4800), ((145.0,), 0.075, 4600)]),
             "button": (base_dir / "erase1.wav", [((440.0, 880.0), 0.095, 5000)]),
+            "stray_spawn": (
+                base_dir / "stray_spawn.wav",
+                [((110.0, 164.81), 0.140, 6200), ((98.0, 146.83), 0.240, 6600)],
+            ),
         }
         for cue, (wav_path, fallback_notes) in file_cues.items():
             snd = self._load_file_or_synth(wav_path, fallback_notes)
@@ -188,6 +196,19 @@ class SoundBank:
                 ((392.0,), 0.105, 5800),
                 ((329.63,), 0.120, 5800),
                 ((220.0, 261.63), 0.300, 6200),
+            ],
+            "ally_hit_poi": [
+                ((554.37, 880.0), 0.042, 6000),
+                ((659.25, 1108.73), 0.048, 6400),
+                ((880.0, 1318.51), 0.115, 6800),
+            ],
+            "enemy_hit_poi": [
+                ((146.83, 110.0), 0.090, 6800),
+                ((110.0, 82.41), 0.175, 7000),
+            ],
+            "player_hurt": [
+                ((311.13, 185.0), 0.040, 6400),
+                ((196.0, 130.81), 0.065, 6200),
             ],
         }
         for cue, notes in synth_cues.items():
