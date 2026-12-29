@@ -278,6 +278,35 @@ class ProtocolContractTests(unittest.TestCase):
             "BUY_ALLY_UNIT",
         )
 
+    def test_maze_gen_v1_v2_setting_validation_rules(self):
+        self.assertEqual(protocol.MAZE_GEN_V1, "V1")
+        self.assertEqual(protocol.MAZE_GEN_V2, "V2")
+        self.assertEqual(protocol.VALID_MAZE_GENS, ("V1", "V2"))
+        self.assertEqual(protocol.default_lobby_settings()["maze_gen"], protocol.MAZE_GEN_V1)
+
+        # Normal mode (dev_mode=False): Tiles & Escape always forced to V1 even if V2 is requested
+        for mode in (protocol.MODE_TILES, protocol.MODE_ESCAPE):
+            cfg_default = protocol.validate_lobby_settings({"gamemode": mode}, dev_mode=False)
+            self.assertEqual(cfg_default["maze_gen"], protocol.MAZE_GEN_V1)
+            cfg_forced = protocol.validate_lobby_settings({"gamemode": mode, "maze_gen": protocol.MAZE_GEN_V2}, dev_mode=False)
+            self.assertEqual(cfg_forced["maze_gen"], protocol.MAZE_GEN_V1)
+
+            # Dev mode (dev_mode=True): allows V1 or V2 (default V1), rejects invalid values
+            cfg_dev_default = protocol.validate_lobby_settings({"gamemode": mode}, dev_mode=True)
+            self.assertEqual(cfg_dev_default["maze_gen"], protocol.MAZE_GEN_V1)
+            cfg_dev_v2 = protocol.validate_lobby_settings({"gamemode": mode, "maze_gen": protocol.MAZE_GEN_V2}, dev_mode=True)
+            self.assertEqual(cfg_dev_v2["maze_gen"], protocol.MAZE_GEN_V2)
+            with self.assertRaises(protocol.ProtocolError):
+                protocol.validate_lobby_settings({"gamemode": mode, "maze_gen": "V99"}, dev_mode=True)
+
+        # Ground Defense ALWAYS forces V2 (whether dev_mode is False or True)
+        for dev in (False, True):
+            cfg_gd = protocol.validate_lobby_settings(
+                {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "maze_gen": protocol.MAZE_GEN_V1},
+                dev_mode=dev,
+            )
+            self.assertEqual(cfg_gd["maze_gen"], protocol.MAZE_GEN_V2)
+
 
 if __name__ == "__main__":
     unittest.main()

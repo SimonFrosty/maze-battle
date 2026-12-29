@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.3.6</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.3.7</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -1270,7 +1270,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.6</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.7</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-sfx-toggle" aria-pressed="true">[ SFX: ON ]</button>
@@ -1282,7 +1282,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.3.6 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
+        <p class="hero-sub">WEB CLIENT v1.3.7 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
       </div>
 
       <div class="panel">
@@ -1485,9 +1485,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.3.6)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.3.7)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.3.6";
+    const APP_VERSION = "v1.3.7";
     const PROTOCOL_VERSION = 1;
     const MAX_PACKET_BYTES = 4096;
     const MIN_PLAYERS = 2;
@@ -1591,7 +1591,20 @@
 
     const DEV_STAT_SPECS = [
       { key: "atk_cap", label: "RATIO", def: true, fmt: (s) => `ATK ${Number(s.atk_pct ?? 0)}% / CAP ${Number(s.cap_pct ?? 0)}%` },
-      { key: "enemy_lvl", label: "E-LVL", def: true, fmt: (s) => `L${Number(s.enemy_level ?? 0)}/${Number(s.max_enemy_level ?? 0)} (UNIQ ${Number(s.unique_enemy_pois ?? 0)})` },
+      {
+        key: "enemy_lvl",
+        label: "E-LVL",
+        def: true,
+        fmt: (d) => {
+          const hi = Number(d.enemy_level || 0);
+          if (hi <= 0) return "NONE";
+          const lo = Number(d.enemy_level_min != null ? d.enemy_level_min : hi);
+          const mx = Number(d.max_enemy_level || 5);
+          const cnt = Array.isArray(d.enemy_poi_levels) ? d.enemy_poi_levels.length : null;
+          const suffix = cnt !== null ? ` (${cnt}P)` : "";
+          return lo === hi ? `L${hi}/${mx}${suffix}` : `L${lo}-L${hi}/${mx}${suffix}`;
+        },
+      },
       { key: "stray_wave", label: "BATCH", def: true, fmt: (s) => `LAST ${Number(s.last_stray_batch ?? 0)} | NEXT ${Number(s.next_stray_sec ?? 0).toFixed(1)}s` },
       { key: "enemy_units", label: "E-AI", def: true, fmt: (s) => `POI ${Number(s.enemy_poi_units ?? 0)}/${Number(s.enemy_poi_cap ?? 0)} | STR ${Number(s.stray_units ?? 0)}/${Number(s.stray_cap ?? 0)}` },
       { key: "ally_units", label: "A-AI", def: false, fmt: (s) => `${Number(s.ally_units ?? 0)}/${Number(s.ally_poi_cap ?? 0)} (BUY ${Number(s.ally_buy_cap ?? 0)})` },
@@ -1599,12 +1612,14 @@
       { key: "poi_timers", label: "SPAWN", def: false, fmt: (s) => `E ${Number(s.next_enemy_poi_spawn ?? 0).toFixed(1)}s | A ${Number(s.next_ally_poi_spawn ?? 0).toFixed(1)}s` },
       { key: "coverage", label: "TILES", def: false, fmt: (s) => `E ${Number(s.enemy_tile_pct ?? 0).toFixed(1)}% | A ${Number(s.ally_tile_pct ?? 0).toFixed(1)}%` },
       { key: "economy", label: "ECON", def: false, fmt: (s) => `${Number(s.yellow_pool_rate ?? 0).toFixed(1)}Y/s | RED ${Number(s.next_red_coin_sec ?? 0).toFixed(1)}s` },
-      { key: "server_perf", label: "ENG", def: false, fmt: (s) => `${Number(s.tick_ms ?? 0).toFixed(2)}ms | ${String(s.maze_kind ?? "").slice(0, 4)}` },
+      { key: "server_perf", label: "ENG", def: false, fmt: (d) => `${Number(d.tick_ms || 0).toFixed(2)}ms | ${String(d.maze_kind || "V2").slice(0, 7)}` },
     ];
 
     const DENSITY_SPARSE = "SPARSE";
     const DENSITY_DENSE = "DENSE";
     const DENSITY_CUSTOM = "CUSTOM";
+    const MAZE_GEN_V1 = "V1";
+    const MAZE_GEN_V2 = "V2";
 
     const WALL_UP = 1;
     const WALL_RIGHT = 2;
@@ -1852,6 +1867,7 @@
         max_waves: 0,
         gd_difficulty: GD_DIFF_MEDIUM,
         gd_neutral_pois: 5,
+        maze_gen: MAZE_GEN_V1,
       };
     }
 
@@ -3195,6 +3211,9 @@
           ]);
         } else {
           rows.push(["OBJECTIVE", "BLUE START -> GREEN EXIT (FASTEST TIME WINS)"]);
+        }
+        if (state.devMode || state.lobbyDevMode) {
+          rows.push(["MAZE GEN", String(s.maze_gen || MAZE_GEN_V1)]);
         }
       }
 

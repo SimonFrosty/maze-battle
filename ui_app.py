@@ -72,7 +72,17 @@ def _format_gd_dev_stat(key: str, stats: dict[str, Any] | None) -> str:
     if key == "atk_cap":
         return f"ATK {int(stats.get('atk_pct', 0))}% / CAP {int(stats.get('cap_pct', 0))}%"
     if key == "enemy_lvl":
-        return f"L{int(stats.get('enemy_level', 1))}/{int(stats.get('max_enemy_level', 5))} (UNIQ {int(stats.get('unique_enemy_pois', 0))})"
+        hi = int(stats.get("enemy_level") or 0)
+        raw_lo = stats.get("enemy_level_min")
+        lo = hi if raw_lo is None else int(raw_lo)
+        mx = int(stats.get("max_enemy_level") or 5)
+        lvls = stats.get("enemy_poi_levels")
+        if hi <= 0:
+            return "NONE"
+        suffix = f" ({len(lvls)}P)" if isinstance(lvls, list) else ""
+        if lo == hi:
+            return f"L{hi}/{mx}{suffix}"
+        return f"L{lo}-L{hi}/{mx}{suffix}"
     if key == "stray_wave":
         return f"LAST {int(stats.get('last_stray_batch', 0))} | NEXT {float(stats.get('next_stray_sec', 0.0)):.1f}s"
     if key == "enemy_units":
@@ -88,7 +98,7 @@ def _format_gd_dev_stat(key: str, stats: dict[str, Any] | None) -> str:
     if key == "economy":
         return f"{float(stats.get('yellow_pool_rate', 0.0)):.1f}Y/s | RED {float(stats.get('next_red_coin_sec', 0.0)):.1f}s"
     if key == "server_perf":
-        return f"{float(stats.get('tick_ms', 0.0)):.2f}ms | {str(stats.get('maze_kind', ''))[:4]}"
+        return f"{float(stats.get('tick_ms', 0.0)):.2f}ms | {str(stats.get('maze_kind', 'V2'))[:7]}"
     return "--"
 
 SPAWN_ANIM_SEC = 0.28
@@ -558,6 +568,7 @@ class MazeBattleApp:
         self.lobby_dev_mode = False
         self.lobby_players: list[dict[str, Any]] = []
         self.lobby_settings: dict[str, Any] = protocol.default_lobby_settings()
+        self._non_gd_maze_gen: str = protocol.MAZE_GEN_V1
 
         # Active match state
         self.gamemode = protocol.MODE_TILES
@@ -725,6 +736,7 @@ class MazeBattleApp:
         self.lobby_players = []
         self.room_code = ""
         self.local_room_code = ""
+        self._non_gd_maze_gen = protocol.MAZE_GEN_V1
         self._lb_anim_state.clear()
         self._lb_last_render_t = None
         self._clear_held_inputs()
@@ -1021,9 +1033,13 @@ class MazeBattleApp:
         if not self.is_host or self.client is None:
             return
         eff_dev = self.dev_mode or self.lobby_dev_mode
+        prev_gm = self.lobby_settings.get("gamemode", protocol.MODE_TILES)
         draft = dict(self.lobby_settings)
         draft.update(changes)
-        if draft.get("gamemode") == protocol.MODE_GROUND and "grid_size" not in changes:
+        next_gm = draft.get("gamemode", prev_gm)
+        if prev_gm == protocol.MODE_GROUND and next_gm != protocol.MODE_GROUND and "maze_gen" not in changes:
+            draft["maze_gen"] = self._non_gd_maze_gen
+        if next_gm == protocol.MODE_GROUND and "grid_size" not in changes:
             draft["grid_size"] = max(protocol.GD_MIN_GRID, int(draft.get("grid_size", protocol.GD_MIN_GRID)))
         try:
             validated = protocol.validate_lobby_settings(draft, dev_mode=eff_dev)
@@ -1034,6 +1050,8 @@ class MazeBattleApp:
         if len(self.lobby_players) > new_cap:
             self._show_toast(f"Tiles Coloring supports at most {new_cap} players (currently {len(self.lobby_players)} in lobby).")
             return
+        if validated["gamemode"] != protocol.MODE_GROUND:
+            self._non_gd_maze_gen = str(validated.get("maze_gen", protocol.MAZE_GEN_V1))
         self.lobby_settings = validated
         try:
             self.client.send_update_settings(validated, dev_mode=eff_dev)
@@ -2540,21 +2558,21 @@ class MazeBattleApp:
         label_col_w = min(172, max(116, int(rect.width * 0.30)))
         ctrl_x = x0 + label_col_w
         avail_w = max(140, rect.right - 18 - ctrl_x)
-        y = rect.y + (16 if compact_v else 22)
-        row_step = 32 if compact_v else 44
-        ctrl_h = 24 if compact_v else 30
-        dev_h = 22 if compact_v else 26
-        dev_step = 28 if compact_v else 34
+        y = rect.y + (12 if compact_v else 22)
+        row_step = 28 if compact_v else 44
+        ctrl_h = 22 if compact_v else 30
+        dev_h = 20 if compact_v else 26
+        dev_step = 25 if compact_v else 34
 
         # 1. Scalable 5-Gamemode Grid (2 columns x 3 rows, full settings panel width)
         self._draw_text("GAMEMODE:", x0, y, size=12 if compact_v else 13, color=TEXT_MUTED, bold=True)
-        y += 16 if compact_v else 19
+        y += 14 if compact_v else 19
         gm = s.get("gamemode", protocol.MODE_TILES)
         over_tiles_cap = len(self.lobby_players) > protocol.TILES_MAX_PLAYERS
         gm_gap_x = 8
-        gm_gap_y = 4 if compact_v else 6
+        gm_gap_y = 3 if compact_v else 6
         gm_col_w = (full_w - gm_gap_x) // 2
-        gm_row_h = 22 if compact_v else 28
+        gm_row_h = 20 if compact_v else 28
         for idx, meta in enumerate(protocol.GAMEMODE_CATALOG):
             col_i = idx % 2
             row_i = idx // 2
@@ -2731,6 +2749,33 @@ class MazeBattleApp:
                 [("p1", "+1%", c_dens < 85, lambda: self._update_setting(custom_density=min(85, c_dens + 1))),
                  ("p5", "+5%", c_dens < 85, lambda: self._update_setting(custom_density=min(85, c_dens + 5)))],
                 fsize=11,
+            )
+            y += dev_step
+
+        # Dev-only Maze Generator toggle (Tiles Coloring & Escape Master only; Ground Defense always uses V2)
+        if eff_dev and gm in (protocol.MODE_TILES, protocol.MODE_ESCAPE):
+            cur_mg = str(s.get("maze_gen", protocol.MAZE_GEN_V1)).upper()
+            self._draw_text("MAZE GEN:", x0, y + 4, size=11 if compact_v else 12, color=TEXT_WARN, bold=True)
+            mg_w = (avail_w - 8) // 2
+            self._add_button(
+                "btn_maze_gen_v1",
+                pygame.Rect(ctrl_x, y, mg_w, dev_h),
+                "[ V1 ]",
+                lambda: self._update_setting(maze_gen=protocol.MAZE_GEN_V1),
+                enabled=editable,
+                selected=(cur_mg == protocol.MAZE_GEN_V1),
+                accent=TEXT_WARN if cur_mg == protocol.MAZE_GEN_V1 else None,
+                font_size=11 if compact_v else 12,
+            )
+            self._add_button(
+                "btn_maze_gen_v2",
+                pygame.Rect(ctrl_x + mg_w + 8, y, avail_w - mg_w - 8, dev_h),
+                "[ V2 ]",
+                lambda: self._update_setting(maze_gen=protocol.MAZE_GEN_V2),
+                enabled=editable,
+                selected=(cur_mg == protocol.MAZE_GEN_V2),
+                accent=TEXT_WARN if cur_mg == protocol.MAZE_GEN_V2 else None,
+                font_size=11 if compact_v else 12,
             )
             y += dev_step
 

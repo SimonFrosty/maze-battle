@@ -50,14 +50,15 @@ def _gd_settings(
 
 
 class GroundDefenseMazeGeneratorTests(unittest.TestCase):
-    def test_symmetric_equal_distance_maze_across_sizes_and_densities(self) -> None:
-        # Easy (3 Ally, 1 Enemy) & Medium (3 Ally, 2 Enemy) use 4-way symmetric equal-distance mazes
+    def test_non_mirrored_v2_maze_fair_corner_spread_and_starter_layouts_easy_medium(self) -> None:
+        # Easy (3 Ally, 1 Enemy) & Medium (3 Ally, 2 Enemy) use non-mirrored V2 wide-avenue mazes with <=50% corner spread
         cases = [
             (35, protocol.DENSITY_SPARSE, protocol.GD_DIFF_EASY, 5),
             (40, protocol.DENSITY_SPARSE, protocol.GD_DIFF_MEDIUM, 5),
             (40, protocol.DENSITY_DENSE, protocol.GD_DIFF_MEDIUM, 6),
             (50, protocol.DENSITY_DENSE, protocol.GD_DIFF_EASY, 3),
         ]
+        saw_non_mirrored = False
         for idx, (size, density, diff, n_stray) in enumerate(cases):
             with self.subTest(size=size, density=density, diff=diff, n_stray=n_stray):
                 match = gd.GroundDefenseMatch(
@@ -67,10 +68,9 @@ class GroundDefenseMazeGeneratorTests(unittest.TestCase):
                 )
                 n = match.width
                 mid = n // 2
-                arm = n - 3 - mid
-                lo, hi = mid - arm, mid + arm
+                lo, hi = 2, n - 3
                 self.assertEqual(n, size)
-                self.assertEqual(match.maze_kind, "SYMMETRIC")
+                self.assertIn(match.maze_kind, ("V2", "V2-ASYM"))
 
                 expected_enemy = 1 if diff == protocol.GD_DIFF_EASY else 2
                 self.assertEqual(len(match.pois), 1 + 3 + expected_enemy + n_stray)
@@ -88,6 +88,15 @@ class GroundDefenseMazeGeneratorTests(unittest.TestCase):
                                 bool(match.walls[y][x] & protocol.WALL_DOWN),
                                 bool(match.walls[y + 1][x] & protocol.WALL_UP),
                             )
+
+                # Non-mirrored check across left/right halves
+                for y in range(1, mid):
+                    for x in range(1, mid):
+                        if bool(match.walls[y][x] & protocol.WALL_RIGHT) != bool(match.walls[y][n - 1 - x] & protocol.WALL_LEFT):
+                            saw_non_mirrored = True
+                            break
+                    if saw_non_mirrored:
+                        break
 
                 # 100% of n^2 cells are reachable; Center POI strictly fixed at (mid, mid)
                 center_poi = next(p for p in match.pois if p.is_center)
@@ -109,9 +118,13 @@ class GroundDefenseMazeGeneratorTests(unittest.TestCase):
                             if ty + 1 <= poi.y + half:
                                 self.assertFalse(match.walls[ty][tx] & protocol.WALL_DOWN)
 
-                # Exact equal shortest-path distance from Center to all 4 symmetric corner coordinates
+                # Center-to-4-corner distances stay roughly fair (<= 50% spread: max <= 1.5 * min)
                 corner_dists = [dists[(lo, lo)], dists[(hi, lo)], dists[(lo, hi)], dists[(hi, hi)]]
-                self.assertEqual(len(set(corner_dists)), 1, f"Corner distances unequal: {corner_dists}")
+                self.assertLessEqual(
+                    max(corner_dists),
+                    min(corner_dists) * 1.5,
+                    f"Corner distance spread exceeded 50%: {corner_dists}",
+                )
 
                 ally_pois = [p for p in match.pois if p.owner == "ALLY"]
                 enemy_pois = [p for p in match.pois if p.owner == "ENEMY"]
@@ -131,6 +144,8 @@ class GroundDefenseMazeGeneratorTests(unittest.TestCase):
                 if diff == protocol.GD_DIFF_MEDIUM:
                     e0, e1 = enemy_pois[0], enemy_pois[1]
                     self.assertGreaterEqual(max(abs(e0.x - e1.x), abs(e0.y - e1.y)), hi - lo - 2)
+
+        self.assertTrue(saw_non_mirrored, "Easy/Medium Ground Defense mazes must be non-mirrored V2")
 
         # Across multiple seeds, Ally team randomly spawns on different map sides (not locked to LEFT)
         sides_seen: set[str] = set()
@@ -156,7 +171,7 @@ class GroundDefenseMazeGeneratorTests(unittest.TestCase):
         non_ally_neutral = 0
         total_neutral = 0
         saw_asymmetric = False
-        for seed in range(1, 20):
+        for seed in range(1, 16):
             size = 35 if seed % 2 == 1 else 40
             density = protocol.DENSITY_SPARSE if seed % 3 != 0 else protocol.DENSITY_DENSE
             match = gd.GroundDefenseMatch(
@@ -166,13 +181,16 @@ class GroundDefenseMazeGeneratorTests(unittest.TestCase):
             )
             n = match.width
             mid = n // 2
-            self.assertEqual(match.maze_kind, "ASYMMETRIC")
+            self.assertIn(match.maze_kind, ("V2", "V2-ASYM"))
             self.assertEqual(len(match.pois), 1 + 2 + 3 + 6)
 
             center_poi = next(p for p in match.pois if p.is_center)
             self.assertEqual((center_poi.x, center_poi.y), (mid, mid))
             dists = _bfs(match.walls, (mid, mid))
             self.assertEqual(len(dists), n * n)
+
+            corner_dists = [dists[(2, 2)], dists[(n - 3, 2)], dists[(2, n - 3)], dists[(n - 3, n - 3)]]
+            self.assertLessEqual(max(corner_dists), min(corner_dists) * 1.5)
 
             # Check non-symmetric wall matrix on Hard
             for y in range(1, mid):
@@ -434,49 +452,66 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(match.apply_shoot("p1", "RIGHT", now=t0 + 17.0), [])
         self.assertEqual(p1.reload_cd, 0.0)
 
-    def test_enemy_capturer_poi_damage_unique_level_scaling_and_ratio(self) -> None:
-        for diff, expected_dmg, max_lvl in (
-            (protocol.GD_DIFF_EASY, 40.0, 4),
-            (protocol.GD_DIFF_MEDIUM, 50.0, 5),
-            (protocol.GD_DIFF_HARD, 100.0, 6),
+    def test_enemy_capturer_poi_damage_per_poi_time_leveling_and_atk_cap_ratio(self) -> None:
+        step_schedules = {
+            protocol.GD_DIFF_EASY: (15.0, 30.0, 40.0, 60.0),
+            protocol.GD_DIFF_MEDIUM: (10.0, 20.0, 30.0, 40.0),
+            protocol.GD_DIFF_HARD: (10.0, 15.0, 20.0, 20.0),
+        }
+        for diff, expected_dmg in (
+            (protocol.GD_DIFF_EASY, 40.0),
+            (protocol.GD_DIFF_MEDIUM, 50.0),
+            (protocol.GD_DIFF_HARD, 100.0),
         ):
             with self.subTest(difficulty=diff):
                 match = self._open_match(num_players=1, difficulty=diff)
-                self.assertEqual(match.enemy_unit_level, 1)
-                self.assertEqual(match.max_enemy_level, max_lvl)
-                self.assertAlmostEqual(match.attacker_probability(), 0.20, places=5)
+                self.assertEqual(match.max_enemy_level, 5)
+                self.assertAlmostEqual(match.attacker_probability(), 0.10, places=5)
 
-                # Enemy Capturer 1-hits Neutral POI on ALL difficulties
-                neutral_poi = next(p for p in match.pois if p.owner == "NEUTRAL")
-                cap1 = match._spawn_unit(
-                    team="ENEMY",
-                    x=neutral_poi.x,
-                    y=neutral_poi.y,
-                    level=1,
-                    role="CAPTURER",
-                    source="poi",
-                )
-                match._resolve_unit_interactions(cap1)
-                self.assertEqual(neutral_poi.owner, "ENEMY")
-                self.assertNotIn(cap1.uid, {u.uid for u in match.units})
-                # Unique new POI captured -> enemy_unit_level += 1 and attacker_prob rises to 30%
-                self.assertEqual(match.enemy_unit_level, 2)
-                self.assertAlmostEqual(match.attacker_probability(), 0.30, places=5)
+                # Starting Enemy POIs begin at L1 and do NOT expose enemy_level/level_timer in public to_dict()
+                e_poi = next(p for p in match.pois if p.owner == "ENEMY")
+                self.assertEqual(e_poi.enemy_level, 1)
+                self.assertEqual(e_poi.level_timer, 0.0)
+                pub_dict = e_poi.to_dict()
+                self.assertNotIn("enemy_level", pub_dict)
+                self.assertNotIn("level_timer", pub_dict)
 
-                # Re-capturing the SAME POI again does NOT double-increment level!
-                neutral_poi.owner = "NEUTRAL"
-                cap_repeat = match._spawn_unit(
-                    team="ENEMY",
-                    x=neutral_poi.x,
-                    y=neutral_poi.y,
-                    level=1,
-                    role="CAPTURER",
-                    source="poi",
-                )
-                match._resolve_unit_interactions(cap_repeat)
-                self.assertEqual(match.enemy_unit_level, 2)
+                # Time-based per-POI leveling L1 -> L2 -> L3 -> L4 -> L5 (capped at 5)
+                t = match.start_time
+                match.players[0].x, match.players[0].y = 15, 15
+                match.units.clear()
+                for p in match.pois:
+                    p.spawn_timer = -9999.0  # Keep AI from capturing POIs during the 120s leveling check
+                match._stray_spawn_timer = 9999.0
+                for target_lvl, step_sec in enumerate(step_schedules[diff], start=2):
+                    t += step_sec - 0.25
+                    match.tick(now=t)
+                    self.assertEqual(e_poi.enemy_level, target_lvl - 1)
+                    t += 0.26
+                    match.tick(now=t)
+                    self.assertEqual(e_poi.enemy_level, target_lvl)
+                # Further time keeps enemy_level capped at 5
+                t += 120.0
+                match.tick(now=t)
+                self.assertEqual(e_poi.enemy_level, 5)
+
+                # Unit spawned from this L5 POI uses poi.enemy_level (L5)
+                e_poi.spawn_timer = 29.95
+                match.units.clear()
+                t += 0.1
+                match.tick(now=t)
+                spawned = [u for u in match.units if u.team == "ENEMY" and u.source == "poi" and (u.home_x, u.home_y) == (e_poi.x, e_poi.y)]
+                self.assertTrue(any(u.level == 5 for u in spawned))
+
+                # Neutralizing and re-capturing resets poi.enemy_level back to 1
+                match._flip_poi_to_neutral(e_poi, [])
+                self.assertEqual(e_poi.enemy_level, 1)
+                self.assertEqual(e_poi.level_timer, 0.0)
+                match._flip_poi_to_enemy(e_poi, [])
+                self.assertEqual(e_poi.enemy_level, 1)
 
                 # Enemy Capturer hitting Ally POI deals -40 / -50 / -100 HP and dies; at <=0 flips to NEUTRAL first!
+                match.units.clear()
                 ally_poi = next(p for p in match.pois if p.owner == "ALLY" and (p.x, p.y) != (match.players[0].x, match.players[0].y))
                 cap2 = match._spawn_unit(
                     team="ENEMY",
@@ -490,34 +525,33 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 if expected_dmg >= 100.0:
                     self.assertEqual(ally_poi.owner, "NEUTRAL")
                     self.assertEqual(ally_poi.hp, 0.0)
-                    # 1 additional Enemy unit on the NEUTRAL flag captures it to ENEMY
-                    cap2_fin = match._spawn_unit(
-                        team="ENEMY",
-                        x=ally_poi.x,
-                        y=ally_poi.y,
-                        level=1,
-                        role="CAPTURER",
-                        source="poi",
-                    )
+                    cap2_fin = match._spawn_unit("ENEMY", ally_poi.x, ally_poi.y, 1, "CAPTURER", "poi")
                     match._resolve_unit_interactions(cap2_fin)
                     self.assertEqual(ally_poi.owner, "ENEMY")
                 else:
                     self.assertEqual(ally_poi.owner, "ALLY")
                     self.assertEqual(ally_poi.hp, 100.0 - expected_dmg)
 
-        # Verify attacker probability caps at 70% and drops back when Enemy loses POIs
+        # Verify dynamic ATK/CAP ratio scales linearly from 10% (initial) to 70% (total_pois - 1) and drops back
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY)
+        total = len(match.pois)
+        self.assertAlmostEqual(match.attacker_probability(), 0.10, places=5)
+        # Flip POIs until Enemy holds total - 1 POIs
         for poi in match.pois:
-            if poi.owner != "ENEMY":
-                match._flip_poi_to_enemy(poi)
-                if len([p for p in match.pois if p.owner == "ENEMY"]) >= 8:
-                    break
-        self.assertLessEqual(match.enemy_unit_level, 4)
+            if poi.owner != "ENEMY" and sum(1 for p in match.pois if p.owner == "ENEMY") < total - 1:
+                poi.owner = "ENEMY"
         self.assertAlmostEqual(match.attacker_probability(), 0.70, places=5)
+        # Midpoint check: holding half of extra POIs yields ~40%
         for poi in match.pois:
-            if poi.owner == "ENEMY":
-                poi.owner = "ALLY"
-        self.assertAlmostEqual(match.attacker_probability(), 0.20, places=5)
+            poi.owner = "NEUTRAL"
+        for poi in match.pois[: match.initial_enemy_pois]:
+            poi.owner = "ENEMY"
+        self.assertAlmostEqual(match.attacker_probability(), 0.10, places=5)
+        half_extra = (total - 1 - match.initial_enemy_pois) // 2
+        for poi in match.pois[match.initial_enemy_pois : match.initial_enemy_pois + half_extra]:
+            poi.owner = "ENEMY"
+        expected_mid = 0.10 + 0.60 * (half_extra / max(1, total - 1 - match.initial_enemy_pois))
+        self.assertAlmostEqual(match.attacker_probability(), expected_mid, places=5)
 
     def test_ally_ai_cleanse_limit_and_unit_collision(self) -> None:
         match = self._open_match(num_players=1)
@@ -727,29 +761,94 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
 
         # After 30s, Ally and Enemy POIs spawn units respecting per-POI caps
         p1.x, p1.y = 0, 0
-        match.tick(now=t0 + 30.1)
+        match.units.clear()
+        for poi in match.pois:
+            if poi.owner in ("ALLY", "ENEMY"):
+                poi.spawn_timer = 29.95
+        match.tick(now=t0 + 5.15)
         ally_units = [u for u in match.units if u.team == "ALLY"]
         poi_enemies = [u for u in match.units if u.team == "ENEMY" and u.source == "poi"]
         self.assertGreaterEqual(len(ally_units), 1)
         self.assertGreaterEqual(len(poi_enemies), 1)
 
-        # Stray infected-tile batch spawns Level-1-only units and respects separate cap 40
-        match.enemy_unit_level = 5
-        match._stray_spawn_timer = 0.05
-        # Ensure infected tiles exist
+        # Stray infected-tile batch spawns Level-1-only units, scales with Ally POIs (8..15 Med), and respects cap 50
+        match.units.clear()
+        for poi in match.pois:
+            if poi.owner == "ENEMY":
+                poi.enemy_level = 5
+        match._stray_spawn_timer = 0.02
         for i in range(10):
             match._add_enemy_tile((20 + i, 20))
-        match.tick(now=t0 + 30.2)
+        match.tick(now=t0 + 5.20)
         stray_enemies = [u for u in match.units if u.team == "ENEMY" and u.source == "stray"]
-        self.assertGreaterEqual(len(stray_enemies), 3)
+        self.assertTrue(8 <= len(stray_enemies) <= 15, f"Medium stray batch {len(stray_enemies)} outside [8, 15]")
         self.assertTrue(all(u.level == 1 for u in stray_enemies))
 
-        # Fill stray units up to 39, trigger another batch -> capped at exactly 40
-        while len([u for u in match.units if u.team == "ENEMY" and u.source == "stray"]) < 39:
+        # Fill stray units up to 48, trigger another batch -> capped at exactly 50
+        while len([u for u in match.units if u.team == "ENEMY" and u.source == "stray"]) < 48:
             match._spawn_unit("ENEMY", 20, 20, 1, "ATTACKER", "stray", speed=0.0)
         match._stray_spawn_timer = 0.01
-        match.tick(now=t0 + 30.25)
-        self.assertLessEqual(len([u for u in match.units if u.team == "ENEMY" and u.source == "stray"]), 40)
+        match.tick(now=t0 + 5.25)
+        self.assertEqual(len([u for u in match.units if u.team == "ENEMY" and u.source == "stray"]), 50)
+
+    def test_stray_batch_ally_scaling_and_frontier_biased_spawns(self) -> None:
+        bounds = {
+            protocol.GD_DIFF_EASY: (5, 10),
+            protocol.GD_DIFF_MEDIUM: (8, 15),
+            protocol.GD_DIFF_HARD: (10, 25),
+        }
+        for diff, (min_b, max_b) in bounds.items():
+            with self.subTest(difficulty=diff):
+                # 0 Ally POIs -> min_b
+                m_low = self._open_match(num_players=1, difficulty=diff)
+                m_low.players[0].x, m_low.players[0].y = 0, 0
+                for poi in m_low.pois:
+                    if poi.owner == "ALLY":
+                        poi.owner = "NEUTRAL"
+                m_low.units.clear()
+                m_low._add_enemy_tile((20, 20))
+                m_low._stray_spawn_timer = 0.01
+                evts_low = m_low.tick(now=m_low.start_time + 0.02)
+                cnt_low = next(e["count"] for e in evts_low if e["kind"] == "STRAY_BATCH_SPAWN")
+                self.assertEqual(cnt_low, min_b)
+
+                # total - 1 Ally POIs -> max_b
+                m_high = self._open_match(num_players=1, difficulty=diff)
+                m_high.players[0].x, m_high.players[0].y = 0, 0
+                kept_enemy = next(p for p in m_high.pois if p.owner == "ENEMY")
+                for poi in m_high.pois:
+                    if poi.id != kept_enemy.id:
+                        poi.owner = "ALLY"
+                m_high.units.clear()
+                m_high._add_enemy_tile((20, 20))
+                m_high._stray_spawn_timer = 0.01
+                evts_high = m_high.tick(now=m_high.start_time + 0.02)
+                cnt_high = next(e["count"] for e in evts_high if e["kind"] == "STRAY_BATCH_SPAWN")
+                self.assertEqual(cnt_high, max_b)
+
+        # Frontier-biased spawn placement: spawns come from the closest ~30% band to Ally POIs
+        m_fb = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_HARD)
+        for poi in m_fb.pois:
+            poi.owner = "NEUTRAL"
+        m_fb.pois[0].owner = "ALLY"
+        m_fb.pois[0].x, m_fb.pois[0].y = 2, 17
+        m_fb.pois[1].owner = "ENEMY"
+        m_fb.pois[1].x, m_fb.pois[1].y = 32, 17
+        m_fb._rebuild_poi_caches()
+        m_fb.players[0].x, m_fb.players[0].y = 0, 0
+        m_fb.units.clear()
+        m_fb.enemy_tiles.clear()
+        # 100 infected tiles spread from x=10..29 (near) to x=30..34 (far) across rows y=15..19
+        for x in range(10, 30):
+            for y in range(15, 20):
+                m_fb._add_enemy_tile((x, y))
+        m_fb._stray_spawn_timer = 0.01
+        m_fb.tick(now=m_fb.start_time + 0.02)
+        strays = [u for u in m_fb.units if u.team == "ENEMY" and u.source == "stray"]
+        self.assertGreaterEqual(len(strays), 10)
+        # All stray spawns should originate from the closest 30% band (x <= 16 out of x=10..29!)
+        for u in strays:
+            self.assertLessEqual(u.home_x, 16, f"Stray spawned too far from Ally frontier: home=({u.home_x},{u.home_y})")
 
     def test_per_poi_neoplasm_pulses_travel_infect_and_fizzle_when_severed(self) -> None:
         for diff, expected_rate in (
@@ -1113,6 +1212,8 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
             "atk_pct",
             "cap_pct",
             "enemy_level",
+            "enemy_level_min",
+            "enemy_poi_levels",
             "max_enemy_level",
             "unique_enemy_pois",
             "last_stray_batch",
@@ -1138,12 +1239,15 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         }
         self.assertEqual(set(stats.keys()), expected_keys)
         self.assertEqual(stats["atk_pct"] + stats["cap_pct"], 100)
-        self.assertEqual(stats["maze_kind"], "ASYMMETRIC")
-        self.assertEqual(stats["stray_cap"], 40)
+        self.assertIn(stats["maze_kind"], ("V2", "V2-ASYM"))
+        self.assertEqual(stats["max_enemy_level"], 5)
+        self.assertEqual(stats["enemy_level_min"], 1)
+        self.assertEqual(stats["enemy_poi_levels"], [1, 1, 1])
+        self.assertEqual(stats["stray_cap"], 50)
         self.assertEqual(stats["enemy_poi_cap"], 24)  # 3 Enemy POIs * 8
         self.assertEqual(stats["ally_poi_cap"], 10)   # 2 Ally POIs * 5
         self.assertEqual(stats["ally_buy_cap"], 20)   # 2 Ally POIs * 10
-        self.assertGreaterEqual(stats["last_stray_batch"], 3)
+        self.assertGreaterEqual(stats["last_stray_batch"], 10)
         self.assertAlmostEqual(stats["pulse_rate"], 3.0, places=2)
         self.assertAlmostEqual(stats["pulse_speed"], 5.0, places=2)
         self.assertGreaterEqual(stats["tick_ms"], 0.0)
@@ -1151,7 +1255,7 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         protocol.encode_packet(stats)
 
         m_easy = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY)
-        self.assertEqual(m_easy.get_dev_stats_payload()["maze_kind"], "SYMMETRIC")
+        self.assertIn(m_easy.get_dev_stats_payload()["maze_kind"], ("V2", "V2-ASYM"))
 
     def test_flag_center_only_ai_hits_and_attacker_flag_capture(self) -> None:
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)

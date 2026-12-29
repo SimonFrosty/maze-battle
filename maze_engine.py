@@ -94,8 +94,313 @@ def resolve_target_wall_ratio(settings: dict[str, Any], rng: random.Random) -> f
     raise ValueError(f"Unsupported density_mode: {mode!r}")
 
 
-def generate_maze(grid_size: int, target_wall_ratio: float, rng: random.Random) -> list[list[int]]:
+def generate_maze_v2(
+    grid_size: int,
+    target_wall_ratio: float,
+    rng: random.Random,
+    wide_avenues: bool = False,
+) -> list[list[int]]:
+    """Generate an N x N V2 maze with strong corridor straightness momentum, stub cleanup, and optional wide avenues."""
+    n = int(grid_size)
+    if not (10 <= n <= 100):
+        raise ValueError(f"grid_size must be 10..100, got {n}")
+
+    clamped_ratio = min(0.85, max(0.05, float(target_wall_ratio)))
+    e_total = 2 * n * (n - 1)
+    e_max = (n - 1) * (n - 1)
+    max_ratio = e_max / e_total
+
+    if clamped_ratio <= max_ratio * 0.92:
+        target_walls = round(e_total * clamped_ratio)
+    else:
+        span = max(1e-6, 0.85 - max_ratio * 0.92)
+        t = min(1.0, max(0.0, (clamped_ratio - max_ratio * 0.92) / span))
+        target_walls = round(e_max * (0.92 + 0.08 * t))
+    target_walls = max(1, min(e_max, target_walls))
+
+    walls = [[0] * n for _ in range(n)]
+    for y in range(n):
+        mask_row = walls[y]
+        for x in range(n):
+            m = 0
+            if y > 0:
+                m |= protocol.WALL_UP
+            if x + 1 < n:
+                m |= protocol.WALL_RIGHT
+            if y + 1 < n:
+                m |= protocol.WALL_DOWN
+            if x > 0:
+                m |= protocol.WALL_LEFT
+            mask_row[x] = m
+
+    def open_border(x1: int, y1: int, x2: int, y2: int) -> None:
+        if x2 == x1 + 1:
+            walls[y1][x1] &= ~protocol.WALL_RIGHT
+            walls[y2][x2] &= ~protocol.WALL_LEFT
+        elif x2 == x1 - 1:
+            walls[y1][x1] &= ~protocol.WALL_LEFT
+            walls[y2][x2] &= ~protocol.WALL_RIGHT
+        elif y2 == y1 + 1:
+            walls[y1][x1] &= ~protocol.WALL_DOWN
+            walls[y2][x2] &= ~protocol.WALL_UP
+        elif y2 == y1 - 1:
+            walls[y1][x1] &= ~protocol.WALL_UP
+            walls[y2][x2] &= ~protocol.WALL_DOWN
+
+    # Phase A: High-momentum spanning tree (~78% straight continuation bias) -> long 3-6+ tile corridors
+    visited = [[False] * n for _ in range(n)]
+    sx0, sy0 = rng.randrange(n), rng.randrange(n)
+    visited[sy0][sx0] = True
+    active: list[tuple[int, int, tuple[int, int] | None]] = [(sx0, sy0, None)]
+    while active:
+        idx = len(active) - 1 if rng.random() < 0.88 else rng.randrange(len(active))
+        cx, cy, prev_dir = active[idx]
+        cands = [
+            (dx, dy)
+            for dx, dy in _CARDINAL_STEPS
+            if 0 <= cx + dx < n and 0 <= cy + dy < n and not visited[cy + dy][cx + dx]
+        ]
+        if cands:
+            if prev_dir is not None and prev_dir in cands and rng.random() < 0.78:
+                chosen_dir = prev_dir
+            else:
+                chosen_dir = cands[0] if len(cands) == 1 else rng.choice(cands)
+            nx, ny = cx + chosen_dir[0], cy + chosen_dir[1]
+            visited[ny][nx] = True
+            open_border(cx, cy, nx, ny)
+            active.append((nx, ny, chosen_dir))
+        else:
+            active[idx] = active[-1]
+            active.pop()
+
+    # Phase B: Dual-tree pruning prioritizing 1-tile comb stubs while blocking 3x3 plazas when wide_avenues=False
+    def has_vertex_wall(vx1: int, vy1: int, vx2: int, vy2: int) -> bool:
+        if vy1 == vy2:
+            lo_x = vx1 if vx1 < vx2 else vx2
+            return 0 <= lo_x < n and 0 < vy1 < n and bool(walls[vy1][lo_x] & protocol.WALL_UP)
+        lo_y = vy1 if vy1 < vy2 else vy2
+        return 0 < vx1 < n and 0 <= lo_y < n and bool(walls[lo_y][vx1] & protocol.WALL_LEFT)
+
+    def erase_vertex_wall(vx1: int, vy1: int, vx2: int, vy2: int) -> None:
+        if vy1 == vy2:
+            lo_x = vx1 if vx1 < vx2 else vx2
+            open_border(lo_x, vy1 - 1, lo_x, vy1)
+        else:
+            lo_y = vy1 if vy1 < vy2 else vy2
+            open_border(vx1 - 1, lo_y, vx1, lo_y)
+
+    seen_v = [[False] * (n + 1) for _ in range(n + 1)]
+    parent_v: list[list[tuple[int, int] | None]] = [[None] * (n + 1) for _ in range(n + 1)]
+    child_cnt = [[0] * (n + 1) for _ in range(n + 1)]
+    alive = [[False] * (n + 1) for _ in range(n + 1)]
+    dq: deque[tuple[int, int]] = deque()
+
+    for i in range(n + 1):
+        for bx, by in ((i, 0), (i, n), (0, i), (n, i)):
+            if not seen_v[by][bx]:
+                seen_v[by][bx] = True
+                alive[by][bx] = True
+                dq.append((bx, by))
+
+    while dq:
+        vx, vy = dq.popleft()
+        for dx, dy in _CARDINAL_STEPS:
+            ux, uy = vx + dx, vy + dy
+            if 0 < ux < n and 0 < uy < n and not seen_v[uy][ux] and has_vertex_wall(vx, vy, ux, uy):
+                seen_v[uy][ux] = True
+                alive[uy][ux] = True
+                parent_v[uy][ux] = (vx, vy)
+                child_cnt[vy][vx] += 1
+                dq.append((ux, uy))
+
+    protected = [[False] * (n + 1) for _ in range(n + 1)]
+    anchors = (
+        (max(1, n // 3), max(1, n // 3)),
+        (min(n - 1, (2 * n) // 3), max(1, n // 3)),
+        (max(1, n // 3), min(n - 1, (2 * n) // 3)),
+        (min(n - 1, (2 * n) // 3), min(n - 1, (2 * n) // 3)),
+        (n // 2, n // 2),
+    )
+    for ax, ay in anchors:
+        cur_p: tuple[int, int] | None = (ax, ay)
+        while cur_p is not None:
+            cx, cy = cur_p
+            if not (0 < cx < n and 0 < cy < n) or protected[cy][cx]:
+                break
+            protected[cy][cx] = True
+            cur_p = parent_v[cy][cx]
+
+    def _is_comb_stub(vx: int, vy: int) -> bool:
+        par = parent_v[vy][vx]
+        if par is None:
+            return False
+        px, py = par
+        if px in (0, n) or py in (0, n):
+            return True
+        if child_cnt[py][px] >= 2:
+            return True
+        gpar = parent_v[py][px]
+        if gpar is not None:
+            # Perpendicular bend from parent->grandparent indicates a 1-tile jagged stub
+            return (vx - px) != (px - gpar[0]) or (vy - py) != (py - gpar[1])
+        return False
+
+    def _makes_3x3_plaza(vx: int, vy: int) -> bool:
+        # A 3x3 cell square is wall-less iff all 4 interior vertices of its 2x2 vertex quad are dead (degree 0)
+        for ox in (vx - 1, vx):
+            if not (1 <= ox and ox + 1 < n):
+                continue
+            for oy in (vy - 1, vy):
+                if not (1 <= oy and oy + 1 < n):
+                    continue
+                other_alive = False
+                for qx in (ox, ox + 1):
+                    for qy in (oy, oy + 1):
+                        if (qx, qy) != (vx, vy) and alive[qy][qx]:
+                            other_alive = True
+                            break
+                    if other_alive:
+                        break
+                if not other_alive:
+                    return True
+        return False
+
+    comb_leaves: list[tuple[int, int]] = []
+    free_leaves: list[tuple[int, int]] = []
+    spine_leaves: list[tuple[int, int]] = []
+
+    def _enqueue_leaf(vx: int, vy: int) -> None:
+        if _is_comb_stub(vx, vy) and not protected[vy][vx]:
+            comb_leaves.append((vx, vy))
+        elif not protected[vy][vx]:
+            free_leaves.append((vx, vy))
+        else:
+            spine_leaves.append((vx, vy))
+
+    for vy in range(1, n):
+        for vx in range(1, n):
+            if parent_v[vy][vx] is not None and child_cnt[vy][vx] == 0:
+                _enqueue_leaf(vx, vy)
+
+    wall_edges = e_max
+    # Peel down to target_walls (and on Dense still peel a few pure 1-tile comb stubs to eliminate jaggedness)
+    min_stub_peels = max(2, n // 4) if wall_edges <= target_walls else 0
+    peels_done = 0
+
+    while (wall_edges > target_walls or peels_done < min_stub_peels) and (comb_leaves or free_leaves or spine_leaves):
+        if wall_edges <= target_walls:
+            pool = comb_leaves
+            if not pool:
+                break
+        else:
+            pool = comb_leaves if comb_leaves else (free_leaves if free_leaves else spine_leaves)
+
+        idx = rng.randrange(len(pool))
+        lx, ly = pool[idx]
+        pool[idx] = pool[-1]
+        pool.pop()
+
+        par = parent_v[ly][lx]
+        if par is None or child_cnt[ly][lx] != 0:
+            continue
+        if not wide_avenues and _makes_3x3_plaza(lx, ly):
+            continue
+
+        parent_v[ly][lx] = None
+        alive[ly][lx] = False
+        px, py = par
+        erase_vertex_wall(lx, ly, px, py)
+        wall_edges -= 1
+        peels_done += 1
+        if 0 < px < n and 0 < py < n:
+            child_cnt[py][px] -= 1
+            if child_cnt[py][px] == 0 and parent_v[py][px] is not None:
+                _enqueue_leaf(px, py)
+
+    if not wide_avenues:
+        return walls
+
+    # Phase C (Ground Defense ONLY): carve clean 2-3 tile wide tactical avenues & pockets, then remove stray floating 1-3 edge sticks
+    def open_rect(x0: int, y0: int, x1: int, y1: int) -> None:
+        cx0, cx1 = max(1, x0), min(n - 2, x1)
+        cy0, cy1 = max(1, y0), min(n - 2, y1)
+        for ty in range(cy0, cy1 + 1):
+            for tx in range(cx0, cx1 + 1):
+                if tx < cx1:
+                    open_border(tx, ty, tx + 1, ty)
+                if ty < cy1:
+                    open_border(tx, ty, tx, ty + 1)
+
+    # 2 horizontal avenues + 2 vertical avenues (width 2..3) + 2 tactical 3x3 pockets
+    q_lo, q_hi = max(3, n // 5), min(n - 6, (4 * n) // 5)
+    for band in (n // 3, (2 * n) // 3):
+        hy = max(3, min(n - 5, band + rng.randint(-3, 3)))
+        h_thick = rng.choice((2, 3))
+        hx0 = rng.randint(2, max(3, n // 4))
+        hx1 = rng.randint(min(n - 3, (3 * n) // 4), n - 3)
+        open_rect(hx0, hy, hx1, hy + h_thick - 1)
+
+        vx = max(3, min(n - 5, band + rng.randint(-3, 3)))
+        v_thick = rng.choice((2, 3))
+        vy0 = rng.randint(2, max(3, n // 4))
+        vy1 = rng.randint(min(n - 3, (3 * n) // 4), n - 3)
+        open_rect(vx, vy0, vx + v_thick - 1, vy1)
+
+    for _ in range(2):
+        px = rng.randint(q_lo, max(q_lo, q_hi))
+        py = rng.randint(q_lo, max(q_lo, q_hi))
+        open_rect(px, py, px + 2, py + 2)
+
+    # Strip short floating wall components (<= 3 edges) detached from outer border so avenues have zero 1-tile sticks
+    v_adj: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for y in range(n):
+        for x in range(n):
+            if y > 0 and (walls[y][x] & protocol.WALL_UP):
+                u, v = (x, y), (x + 1, y)
+                v_adj.setdefault(u, []).append(v)
+                v_adj.setdefault(v, []).append(u)
+            if x > 0 and (walls[y][x] & protocol.WALL_LEFT):
+                u, v = (x, y), (x, y + 1)
+                v_adj.setdefault(u, []).append(v)
+                v_adj.setdefault(v, []).append(u)
+
+    vis_v: set[tuple[int, int]] = set()
+    for start_v in list(v_adj.keys()):
+        if start_v in vis_v:
+            continue
+        comp_v: list[tuple[int, int]] = []
+        comp_edges: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+        touches_border = False
+        q_c = deque([start_v])
+        vis_v.add(start_v)
+        while q_c:
+            cur = q_c.popleft()
+            comp_v.append(cur)
+            if cur[0] in (0, n) or cur[1] in (0, n):
+                touches_border = True
+            for nxt in v_adj.get(cur, ()):
+                edge = (cur, nxt) if cur < nxt else (nxt, cur)
+                comp_edges.add(edge)
+                if nxt not in vis_v:
+                    vis_v.add(nxt)
+                    q_c.append(nxt)
+        if not touches_border and len(comp_edges) <= 3:
+            for u, v in comp_edges:
+                erase_vertex_wall(u[0], u[1], v[0], v[1])
+
+    return walls
+
+
+def generate_maze(
+    grid_size: int,
+    target_wall_ratio: float,
+    rng: random.Random,
+    maze_gen: str = protocol.MAZE_GEN_V1,
+    wide_avenues: bool = False,
+) -> list[list[int]]:
     """Generate an N x N edge-wall bitmask maze where 100% of N^2 tiles are reachable and 100% of walls connect to the outer frame."""
+    if maze_gen == protocol.MAZE_GEN_V2:
+        return generate_maze_v2(grid_size, target_wall_ratio, rng, wide_avenues=wide_avenues)
     n = int(grid_size)
     if not (10 <= n <= 100):
         raise ValueError(f"grid_size must be 10..100, got {n}")
@@ -283,8 +588,15 @@ class MazeMatch:
 
         self.width = self.height = int(self.settings["grid_size"])
         self.duration_sec = int(self.settings.get("duration_sec", 120))
+        self.maze_gen: str = self.settings.get("maze_gen", protocol.MAZE_GEN_V1)
         target_ratio = resolve_target_wall_ratio(self.settings, self.rng)
-        self.walls = generate_maze(self.width, target_ratio, self.rng)
+        self.walls = generate_maze(
+            self.width,
+            target_ratio,
+            self.rng,
+            maze_gen=self.maze_gen,
+            wide_avenues=False,
+        )
 
         reachable = bfs_distances(self.walls, (0, 0))
         self.floor_tiles: list[tuple[int, int]] = sorted(reachable.keys())

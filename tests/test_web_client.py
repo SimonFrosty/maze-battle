@@ -863,12 +863,13 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_3_6_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_3_7_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.3.6", self.html, "Stale v1.3.6 string still present in docs/index.html")
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.6</title>", self.html)
-        self.assertIn("WEB CLIENT v1.3.6", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.7</title>", self.html)
+        self.assertIn("WEB CLIENT v1.3.7", self.html)
 
         res = _run_node_eval(
             self.html,
@@ -966,7 +967,7 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.3.6")
+        self.assertEqual(res["appVersion"], "v1.3.7")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 2.0, "MEDIUM": 3.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
@@ -1422,14 +1423,16 @@ class WebClientTests(unittest.TestCase):
                 atk_pct: 62,
                 cap_pct: 38,
                 enemy_level: 3,
+                enemy_level_min: 1,
                 max_enemy_level: 5,
+                enemy_poi_levels: [1, 2, 3],
                 unique_enemy_pois: 4,
                 last_stray_batch: 7,
                 next_stray_sec: 12.34,
                 enemy_poi_units: 8,
                 enemy_poi_cap: 12,
                 stray_units: 5,
-                stray_cap: 15,
+                stray_cap: 50,
                 ally_units: 6,
                 ally_poi_cap: 20,
                 ally_buy_cap: 10,
@@ -1443,7 +1446,7 @@ class WebClientTests(unittest.TestCase):
                 yellow_pool_rate: 4.5,
                 next_red_coin_sec: 9.8,
                 tick_ms: 1.234,
-                maze_kind: "SPARSE",
+                maze_kind: "V2-ASYM",
               },
             }, false);
 
@@ -1489,6 +1492,11 @@ class WebClientTests(unittest.TestCase):
             const shotsOnDevConsole = sentPackets.filter((p) => p.type === "SHOOT").length;
             const lmbHeldOnDevConsole = state.lmbHeld;
 
+            // 7. Verify equal-level (L2/5 (2P)) and zero-level (NONE) E-LVL formatting
+            const eLvlSpec = DEV_STAT_SPECS.find((s) => s.key === "enemy_lvl");
+            const eLvlSame = eLvlSpec.fmt({ enemy_level: 2, enemy_level_min: 2, max_enemy_level: 5, enemy_poi_levels: [2, 2] });
+            const eLvlNone = eLvlSpec.fmt({ enemy_level: 0, enemy_level_min: 0, max_enemy_level: 5, enemy_poi_levels: [] });
+
             return {
               hiddenInNormalMatch,
               openAfterF3NonDev,
@@ -1505,6 +1513,8 @@ class WebClientTests(unittest.TestCase):
               econOnlyPinned,
               shotsOnDevConsole,
               lmbHeldOnDevConsole,
+              eLvlSame,
+              eLvlNone,
             };
             """,
         )
@@ -1516,9 +1526,9 @@ class WebClientTests(unittest.TestCase):
             res["defaultPinnedTexts"],
             [
                 "RATIO: ATK 62% / CAP 38%",
-                "E-LVL: L3/5 (UNIQ 4)",
+                "E-LVL: L1-L3/5 (3P)",
                 "BATCH: LAST 7 | NEXT 12.3s",
-                "E-AI: POI 8/12 | STR 5/15",
+                "E-AI: POI 8/12 | STR 5/50",
             ],
         )
         self.assertTrue(res["openAfterF3"])
@@ -1530,21 +1540,80 @@ class WebClientTests(unittest.TestCase):
             res["allPinnedTexts"],
             [
                 "RATIO: ATK 62% / CAP 38%",
-                "E-LVL: L3/5 (UNIQ 4)",
+                "E-LVL: L1-L3/5 (3P)",
                 "BATCH: LAST 7 | NEXT 12.3s",
-                "E-AI: POI 8/12 | STR 5/15",
+                "E-AI: POI 8/12 | STR 5/50",
                 "A-AI: 6/20 (BUY 10)",
                 "PULSE: 2/s @ 3 | ACT 4",
                 "SPAWN: E 3.5s | A 1.3s",
                 "TILES: E 24.6% | A 31.2%",
                 "ECON: 4.5Y/s | RED 9.8s",
-                "ENG: 1.23ms | SPAR",
+                "ENG: 1.23ms | V2-ASYM",
             ],
         )
         self.assertTrue(res["pinnedHiddenAfterNone"])
         self.assertEqual(res["econOnlyPinned"], ["ECON: 4.5Y/s | RED 9.8s"])
         self.assertEqual(res["shotsOnDevConsole"], 0)
         self.assertFalse(res["lmbHeldOnDevConsole"])
+        self.assertEqual(res["eLvlSame"], "L2/5 (2P)")
+        self.assertEqual(res["eLvlNone"], "NONE")
+
+    def test_lobby_dev_mode_maze_gen_display(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const collectTexts = (node) => {
+              const out = [];
+              if (node.textContent) out.push(node.textContent);
+              for (const c of (node.children || [])) out.push(...collectTexts(c));
+              return out;
+            };
+            const baseLobby = (gamemode, mazeGen, devMode) => ({
+              type: "LOBBY_STATE",
+              room_code: "MB1-mg-ABCDEF123456",
+              tunnel_active: true,
+              players: [{ player_id: "p1", username: "Host", slot: 0, is_host: true }],
+              settings: { ...defaultSettings(), gamemode, maze_gen: mazeGen },
+              dev_mode: devMode,
+            });
+
+            state.localPlayerId = "p1";
+            state.devMode = false;
+
+            // 1. Non-dev Tiles Coloring -> MAZE GEN hidden
+            applyLobbyState(baseLobby(MODE_TILES, "V2", false));
+            const nonDevTiles = collectTexts(el.lobbySettings).join(" | ");
+
+            // 2. Dev Tiles Coloring -> MAZE GEN: V2 shown
+            applyLobbyState(baseLobby(MODE_TILES, "V2", true));
+            const devTilesV2 = collectTexts(el.lobbySettings).join(" | ");
+
+            // 3. Dev Escape Master -> MAZE GEN: V1 shown
+            applyLobbyState(baseLobby(MODE_ESCAPE, "V1", true));
+            const devEscapeV1 = collectTexts(el.lobbySettings).join(" | ");
+
+            // 4. Dev Ground Defense -> MAZE GEN omitted
+            applyLobbyState(baseLobby(MODE_GROUND, "V2", true));
+            const devGround = collectTexts(el.lobbySettings).join(" | ");
+
+            return {
+              constV1: typeof MAZE_GEN_V1 !== "undefined" ? MAZE_GEN_V1 : null,
+              constV2: typeof MAZE_GEN_V2 !== "undefined" ? MAZE_GEN_V2 : null,
+              defaultMazeGen: defaultSettings().maze_gen ?? null,
+              nonDevTiles,
+              devTilesV2,
+              devEscapeV1,
+              devGround,
+            };
+            """,
+        )
+        self.assertEqual(res["constV1"], "V1")
+        self.assertEqual(res["constV2"], "V2")
+        self.assertEqual(res["defaultMazeGen"], "V1")
+        self.assertNotIn("MAZE GEN:", res["nonDevTiles"])
+        self.assertIn("MAZE GEN: | V2", res["devTilesV2"])
+        self.assertIn("MAZE GEN: | V1", res["devEscapeV1"])
+        self.assertNotIn("MAZE GEN:", res["devGround"])
 
     def test_uniform_poi_flag_icon_size_and_updated_shop_cost_labels(self) -> None:
         res = _run_node_eval(

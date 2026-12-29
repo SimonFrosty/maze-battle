@@ -2366,15 +2366,16 @@ class HeadlessUIAppTests(unittest.TestCase):
                 "dev_stats": {
                     "atk_pct": 40,
                     "cap_pct": 60,
-                    "enemy_level": 2,
+                    "enemy_level": 3,
+                    "enemy_level_min": 1,
                     "max_enemy_level": 5,
-                    "unique_enemy_pois": 3,
+                    "enemy_poi_levels": [1, 2, 3],
                     "last_stray_batch": 4,
                     "next_stray_sec": 8.2,
                     "enemy_poi_units": 6,
                     "enemy_poi_cap": 15,
                     "stray_units": 4,
-                    "stray_cap": 10,
+                    "stray_cap": 50,
                     "ally_units": 5,
                     "ally_poi_cap": 10,
                     "ally_buy_cap": 10,
@@ -2388,7 +2389,7 @@ class HeadlessUIAppTests(unittest.TestCase):
                     "yellow_pool_rate": 6.5,
                     "next_red_coin_sec": 12.0,
                     "tick_ms": 1.25,
-                    "maze_kind": "SPARSE",
+                    "maze_kind": "V2-ASYM",
                 },
             },
             now=1.5,
@@ -2408,10 +2409,32 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertIsNotNone(dev_btn)
         joined = "\n".join(drawn_texts)
         self.assertIn("ATK 40% / CAP 60%", joined)
-        self.assertIn("L2/5 (UNIQ 3)", joined)
+        self.assertIn("L1-L3/5 (3P)", joined)
         self.assertIn("LAST 4 | NEXT 8.2s", joined)
-        self.assertIn("POI 6/15 | STR 4/10", joined)
-        self.assertNotIn("1.25ms | SPAR", joined)
+        self.assertIn("POI 6/15 | STR 4/50", joined)
+        self.assertNotIn("1.25ms | V2-ASYM", joined)
+
+        # Verify single-level, zero-level, and V2-ASYM formatter cases directly
+        self.assertEqual(
+            ui_app._format_gd_dev_stat("enemy_lvl", {"enemy_level": 0, "enemy_level_min": 0, "max_enemy_level": 5, "enemy_poi_levels": []}),
+            "NONE",
+        )
+        self.assertEqual(
+            ui_app._format_gd_dev_stat("enemy_lvl", {"enemy_level": 2, "enemy_level_min": 2, "max_enemy_level": 5, "enemy_poi_levels": [2, 2]}),
+            "L2/5 (2P)",
+        )
+        self.assertEqual(
+            ui_app._format_gd_dev_stat("enemy_lvl", {"enemy_level": None, "enemy_level_min": None, "max_enemy_level": None, "enemy_poi_levels": None}),
+            "NONE",
+        )
+        self.assertEqual(
+            ui_app._format_gd_dev_stat("enemy_lvl", {"enemy_level": 2, "enemy_level_min": None, "max_enemy_level": None, "enemy_poi_levels": [2]}),
+            "L2/5 (1P)",
+        )
+        self.assertEqual(
+            ui_app._format_gd_dev_stat("server_perf", {"tick_ms": 1.25, "maze_kind": "V2-ASYM"}),
+            "1.25ms | V2-ASYM",
+        )
 
         # 3. F3 and backquote toggle drawer open/closed; button toggles too
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F3, mod=0, unicode=""), now=1.7)
@@ -2455,6 +2478,110 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app._handle_mouse_click(none_btn.rect.center, now=2.4)
         self.assertFalse(any(self.app._dev_stat_toggles.values()))
         self.assertEqual(shoots, [])
+
+    def test_lobby_dev_maze_gen_v1_v2_toggle_visibility_and_layout(self) -> None:
+        import pygame
+
+        sent_updates: list[dict] = []
+
+        class StubHostClient:
+            def send_update_settings(self, settings: dict, dev_mode: bool = False) -> None:
+                sent_updates.append(dict(settings))
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubHostClient()
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        players = [
+            {"player_id": "p1", "username": "Host", "slot": 0, "is_host": True},
+            {"player_id": "p2", "username": "Guest", "slot": 1, "is_host": False},
+        ]
+
+        # 1. Hidden when dev_mode is False
+        self.app.dev_mode = False
+        self.app._handle_lobby_state(
+            {
+                "type": "LOBBY_STATE",
+                "room_code": "MB1-mg-test-ABCDEF1234567890",
+                "players": players,
+                "settings": protocol.validate_lobby_settings({"gamemode": protocol.MODE_TILES}),
+                "dev_mode": False,
+            }
+        )
+        self.app.render_frame(1.0)
+        cids_non_dev = {c.cid for c in self.app.controls}
+        self.assertNotIn("btn_maze_gen_v1", cids_non_dev)
+        self.assertNotIn("btn_maze_gen_v2", cids_non_dev)
+
+        # 2. Visible when dev_mode=True in Tiles Coloring (with all dev rows expanded) & Escape Master, zero overlap at 840x640 & 1280x720
+        self.app.dev_mode = True
+        full_dev_tiles = protocol.validate_lobby_settings(
+            {
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 30,
+                "density_mode": protocol.DENSITY_CUSTOM,
+                "custom_density": 45,
+                "duration_sec": 180,
+                "respawn_fruits": True,
+                "respawn_interval_sec": 20,
+                "fruits_per_wave": 3,
+                "maze_gen": protocol.MAZE_GEN_V1,
+            },
+            dev_mode=True,
+        )
+        self.app._handle_lobby_state(
+            {
+                "type": "LOBBY_STATE",
+                "room_code": "MB1-mg-test-ABCDEF1234567890",
+                "players": players,
+                "settings": full_dev_tiles,
+                "dev_mode": True,
+            }
+        )
+        for w, h in ((840, 640), (1280, 720)):
+            self.app.win_w, self.app.win_h = w, h
+            self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            self.app.render_frame(1.2)
+            v1_btn = next((c for c in self.app.controls if c.cid == "btn_maze_gen_v1"), None)
+            v2_btn = next((c for c in self.app.controls if c.cid == "btn_maze_gen_v2"), None)
+            self.assertIsNotNone(v1_btn, f"Missing btn_maze_gen_v1 at {w}x{h}")
+            self.assertIsNotNone(v2_btn, f"Missing btn_maze_gen_v2 at {w}x{h}")
+            assert v1_btn is not None and v2_btn is not None
+            self.assertFalse(v1_btn.rect.colliderect(v2_btn.rect))
+            settings_ctrls = [c for c in self.app.controls if c.cid.startswith("set_") or c.cid.startswith("btn_maze_gen_")]
+            for i, c1 in enumerate(settings_ctrls):
+                self.assertLessEqual(c1.rect.bottom, h - 80, f"{c1.cid} overflows settings panel at {w}x{h}")
+                for c2 in settings_ctrls[i + 1 :]:
+                    self.assertFalse(c1.rect.colliderect(c2.rect), f"{c1.cid} overlaps {c2.cid} at {w}x{h}")
+
+        # 3. Clicking [ V2 ] sends UPDATE_SETTINGS with maze_gen="V2"
+        v2_btn = next(c for c in self.app.controls if c.cid == "btn_maze_gen_v2")
+        self.app._handle_mouse_click(v2_btn.rect.center, now=1.4)
+        self.assertEqual(self.app.lobby_settings["maze_gen"], protocol.MAZE_GEN_V2)
+        self.assertEqual(sent_updates[-1]["maze_gen"], protocol.MAZE_GEN_V2)
+
+        # 4. Also visible in Escape Master, but hidden in Ground Defense
+        self.app._update_setting(gamemode=protocol.MODE_ESCAPE)
+        self.app.render_frame(1.5)
+        cids_esc = {c.cid for c in self.app.controls}
+        self.assertIn("btn_maze_gen_v1", cids_esc)
+        self.assertIn("btn_maze_gen_v2", cids_esc)
+
+        self.app._update_setting(gamemode=protocol.MODE_GROUND)
+        self.app.render_frame(1.6)
+        cids_gd = {c.cid for c in self.app.controls}
+        self.assertNotIn("btn_maze_gen_v1", cids_gd)
+        self.assertNotIn("btn_maze_gen_v2", cids_gd)
+
+        # 5. Browsing Ground Defense does NOT silently flip Tiles Coloring from V1 to V2
+        self.app._update_setting(gamemode=protocol.MODE_TILES, maze_gen=protocol.MAZE_GEN_V1)
+        self.assertEqual(self.app.lobby_settings["maze_gen"], protocol.MAZE_GEN_V1)
+        self.app._update_setting(gamemode=protocol.MODE_GROUND)
+        self.assertEqual(self.app.lobby_settings["maze_gen"], protocol.MAZE_GEN_V2)
+        self.app._update_setting(gamemode=protocol.MODE_TILES)
+        self.assertEqual(self.app.lobby_settings["maze_gen"], protocol.MAZE_GEN_V1)
 
 
 if __name__ == "__main__":

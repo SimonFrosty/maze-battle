@@ -200,6 +200,105 @@ class MazeGenerationAndReachabilityTests(unittest.TestCase):
                     f"Found {len(detached)} detached floating wall segments on {size}x{size} ({mode})",
                 )
 
+    def test_generate_maze_v2_corridor_straightness_outer_connectivity_and_no_wide_plazas_when_disabled(self):
+        import random
+
+        def _count_3x3_open_plazas(walls: list[list[int]]) -> int:
+            n = len(walls)
+            plazas = 0
+            for y in range(n - 2):
+                for x in range(n - 2):
+                    # Check if all 12 interior borders inside [x..x+2] x [y..y+2] are open
+                    all_open = True
+                    for ty in range(y, y + 3):
+                        for tx in range(x, x + 3):
+                            if tx < x + 2 and (walls[ty][tx] & protocol.WALL_RIGHT):
+                                all_open = False
+                                break
+                            if ty < y + 2 and (walls[ty][tx] & protocol.WALL_DOWN):
+                                all_open = False
+                                break
+                        if not all_open:
+                            break
+                    if all_open:
+                        plazas += 1
+            return plazas
+
+        def _straight_corridor_ratio(walls: list[list[int]]) -> float:
+            # Fraction of degree-2 corridor cells that are straight (N-S or E-W) rather than 90-deg zigzag turns
+            n = len(walls)
+            straight = 0
+            deg2 = 0
+            for y in range(n):
+                for x in range(n):
+                    m = walls[y][x]
+                    open_u = y > 0 and not (m & protocol.WALL_UP)
+                    open_d = y + 1 < n and not (m & protocol.WALL_DOWN)
+                    open_l = x > 0 and not (m & protocol.WALL_LEFT)
+                    open_r = x + 1 < n and not (m & protocol.WALL_RIGHT)
+                    cnt = int(open_u) + int(open_d) + int(open_l) + int(open_r)
+                    if cnt == 2:
+                        deg2 += 1
+                        if (open_u and open_d) or (open_l and open_r):
+                            straight += 1
+            return straight / max(1, deg2)
+
+        # Compare straightness on Dense 30x30: V2 must be significantly straighter than V1!
+        v1_ratios = [_straight_corridor_ratio(maze_engine.generate_maze(30, 0.65, random.Random(10 + s))) for s in range(6)]
+        v2_ratios = [
+            _straight_corridor_ratio(maze_engine.generate_maze_v2(30, 0.65, random.Random(10 + s), wide_avenues=False))
+            for s in range(6)
+        ]
+        self.assertGreater(sum(v2_ratios) / len(v2_ratios), sum(v1_ratios) / len(v1_ratios) + 0.12)
+
+        # wide_avenues=False (Tiles/Escape): 100% reachable, 100% outer-frame wall connected, ZERO 3x3 open plazas!
+        for idx, (size, density_mode) in enumerate(
+            [(20, protocol.DENSITY_SPARSE), (25, protocol.DENSITY_DENSE), (35, protocol.DENSITY_SPARSE)]
+        ):
+            with self.subTest(size=size, density_mode=density_mode):
+                settings = {
+                    "gamemode": protocol.MODE_TILES,
+                    "grid_size": size,
+                    "density_mode": density_mode,
+                    "duration_sec": 120,
+                    "respawn_fruits": False,
+                    "maze_gen": protocol.MAZE_GEN_V2,
+                }
+                match = maze_engine.MazeMatch(settings, _make_players(2), seed=800 + idx)
+                self.assertEqual(len(_bfs_from(match.walls, (0, 0))), size * size)
+                self.assertEqual(_count_3x3_open_plazas(match.walls), 0)
+
+                # Outer-frame wall connectivity
+                adj: dict[tuple[int, int], list[tuple[int, int]]] = {}
+                segments: list[tuple[tuple[int, int], tuple[int, int]]] = []
+                for y in range(size):
+                    for x in range(size):
+                        if y > 0 and (match.walls[y][x] & protocol.WALL_UP):
+                            u, v = (x, y), (x + 1, y)
+                            segments.append((u, v))
+                            adj.setdefault(u, []).append(v)
+                            adj.setdefault(v, []).append(u)
+                        if x > 0 and (match.walls[y][x] & protocol.WALL_LEFT):
+                            u, v = (x, y), (x, y + 1)
+                            segments.append((u, v))
+                            adj.setdefault(u, []).append(v)
+                            adj.setdefault(v, []).append(u)
+                bq = deque(v for v in adj if v[0] in (0, size) or v[1] in (0, size))
+                conn = set(bq)
+                while bq:
+                    cur = bq.popleft()
+                    for nxt in adj.get(cur, ()):
+                        if nxt not in conn:
+                            conn.add(nxt)
+                            bq.append(nxt)
+                detached = [seg for seg in segments if seg[0] not in conn or seg[1] not in conn]
+                self.assertEqual(len(detached), 0)
+
+        # wide_avenues=True (Ground Defense): 100% reachable AND carves wide 2-3 tile avenues/pockets!
+        gd_walls = maze_engine.generate_maze_v2(35, 0.35, random.Random(901), wide_avenues=True)
+        self.assertEqual(len(_bfs_from(gd_walls, (0, 0))), 35 * 35)
+        self.assertGreater(_count_3x3_open_plazas(gd_walls), 0)
+
 
 class TilesColoringModeTests(unittest.TestCase):
     def test_initial_corners_permanent_painting_and_non_blocking_overlap(self):

@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.7] - 2026-12-30
+
+### Added
+- **Maze Generation v2 (`maze_engine.py`, `protocol.py`):** Introduced momentum-carved mazes (`3–5+` tile straight corridor runs with `78%` continuation bias) paired with jagged 1-tile comb-stub cleanup. Tiles Coloring & Escape Master enforce strictly 1-tile-wide corridors and expose a Lobby Developer Mode **`MAZE GEN: V1 / V2`** toggle on Desktop & Web (keeping `V1` as default), while Ground Defense adds wider `2–3` tile combat avenues and floating-stick cleanup.
+
+### Changed
+- **Non-Mirrored Organic Ground Defense Mazes:** Retired 4-way mirroring across Easy, Medium, and Hard in favor of non-mirrored Maze Gen v2 (`V2-ASYM`), using an 8-candidate spread balancer to keep center-to-corner distances fair without mirror symmetry.
+- **Per-POI Time-Based Enemy Leveling (`L1 → L5`):** Replaced global unique-POI leveling with independent hidden per-POI upgrade timers (Easy `15/30/40/60s`, Medium `10/20/30/40s`, Hard `10/15/20/20s`; resets to Level 1 on neutralize/recapture; summarized in the `[ DEV ]` Console `E-LVL` row).
+- **Dynamic `ATK/CAP` Ratio (`10% → 70%`):** Scales linearly from `10%` Attacker / `90%` Capturer at match start up to `70%` / `30%` at `total_pois - 1`.
+- **Ally-Scaled Frontier Stray Batches (Cap `50`):** Raised the stray Level-1 unit cap (`40 → 50`); batch size now scales with Ally POIs owned (Easy `5–10`, Medium `8–15`, Hard `10–25`) and spawns randomly within the closest `30%` Ally-facing green frontier band (with deterministic tiebreaking).
+
+### Fixed
+- Preserved the host's non-Ground `maze_gen` selection when browsing Ground Defense in Developer Mode, hardened Desktop `E-LVL` formatting against `None`, and tightened DENSE corner-distance outliers via 8-candidate sampling.
+
 ## [1.3.6] - 2026-12-30
 
 ### Added

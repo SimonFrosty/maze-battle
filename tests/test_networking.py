@@ -741,11 +741,13 @@ class NetworkingIntegrationTests(unittest.TestCase):
             gs = wait_for_event(c_host, "GAME_START", timeout=4.0)
 
         self.assertIn("dev_stats", gs["state"])
-        self.assertEqual(gs["state"]["dev_stats"]["maze_kind"], "ASYMMETRIC")
+        self.assertIn(gs["state"]["dev_stats"]["maze_kind"], ("V2", "V2-ASYM"))
         upd = wait_for_event(c_host, "STATE_UPDATE", timeout=2.0)
         self.assertIn("dev_stats", upd)
         self.assertIn("tick_ms", upd["dev_stats"])
         self.assertEqual(upd["dev_stats"]["enemy_poi_cap"], 24)
+        self.assertEqual(upd["dev_stats"]["stray_cap"], 50)
+        self.assertIn("enemy_poi_levels", upd["dev_stats"])
 
 
 if __name__ == "__main__":

@@ -117,6 +117,10 @@ DENSITY_DENSE = "DENSE"
 DENSITY_CUSTOM = "CUSTOM"
 VALID_DENSITY_MODES = {DENSITY_SPARSE, DENSITY_DENSE, DENSITY_CUSTOM}
 
+MAZE_GEN_V1 = "V1"
+MAZE_GEN_V2 = "V2"
+VALID_MAZE_GENS = (MAZE_GEN_V1, MAZE_GEN_V2)
+
 # 9 distinct player shapes & colors (Blue & Bright Green remain reserved for Escape Master start/exit tiles)
 PLAYER_SLOTS = (
     {"slot": 0, "shape": "CIRCLE", "color_name": "CYAN", "rgb": (56, 189, 248)},
@@ -283,6 +287,7 @@ def default_lobby_settings() -> dict[str, Any]:
         "max_waves": 0,
         "gd_difficulty": GD_DIFF_MEDIUM,
         "gd_neutral_pois": 5,
+        "maze_gen": MAZE_GEN_V1,
     }
 
 
@@ -353,6 +358,15 @@ def validate_lobby_settings(raw: dict[str, Any], dev_mode: bool = False) -> dict
             f"gd_neutral_pois must be an integer between {GD_MIN_NEUTRAL_POIS} and {GD_MAX_NEUTRAL_POIS}.",
         )
 
+    if gamemode == MODE_GROUND:
+        maze_gen = MAZE_GEN_V2
+    elif dev_mode:
+        maze_gen = raw.get("maze_gen", MAZE_GEN_V1)
+        if maze_gen not in VALID_MAZE_GENS:
+            raise ProtocolError("VALIDATION_ERROR", f"Invalid maze_gen: {maze_gen}")
+    else:
+        maze_gen = MAZE_GEN_V1
+
     return {
         "gamemode": gamemode,
         "grid_size": grid_size,
@@ -365,6 +379,7 @@ def validate_lobby_settings(raw: dict[str, Any], dev_mode: bool = False) -> dict
         "max_waves": min(5, max(0, (duration_sec - 1) // interval)) if respawn_fruits else 0,
         "gd_difficulty": gd_difficulty,
         "gd_neutral_pois": gd_neutral_pois,
+        "maze_gen": maze_gen,
     }
 
 
