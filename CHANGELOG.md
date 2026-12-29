@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.3.2] - 2026-12-29
+
+### Added
+- **Playable Ground Defense Co-Op Gamemode (`1–9` Players, Desktop & Web):**
+  - **4-Way Symmetric Equal-Distance Maze (`35×35+`):** Generates fair symmetric mazes around a `5×5` central HQ and `3×3` corner/neutral bases (`3–9` configurable neutral POIs, biased right on Hard) across `Easy`, `Medium`, and `Hard` difficulties.
+  - **Multi-Source Reverse-BFS AI & Base Capture:** Scalable O(1) flow-field AI units (instant tile-blip movement + `0.28s` drop/fade spawn animation, `1.5×` speed on Easy/Medium and `3.0×` on Hard, immediate staggered first waves, and instant defender spawn on every POI capture). Ally units cleanse up to 3 infected tiles, capture Neutral POIs instantly, and hit Enemy POI center flags for `-25%` HP (flipping straight to Ally at `<= 0`). Enemy Capturers & fallback Attackers strike center flags and scale permanent unit levels on unique POI captures.
+  - **Constant-Speed, Range-Capped Neoplasm Pulses & Supply Lines:** Enemy POIs emit single-tile pulses (`2 / 2 / 3` pulses/s launch rate, `2 / 3 / 5` tiles/s constant travel speed, `floor(N/3)` spread radius, `floor(N/2)` max corridor travel, hidden inside `3×3`/`5×5` POI boxes) that regrow from the exact break point when severed mid-flight; multi-POI supply-line pruning preserves any tile still connected to at least one same-team POI.
+  - **Split Combat Controls, Dual Shop & Economy:** `WASD` movement, **Mouse Aim** (motion-only, coexisting cleanly with **Arrow keys**), **Left Mouse Button / `Space`** laser fire (up to `10 shots/s` rapid tap/click, `3 shots/s` held auto-fire, jammed on green infected tiles), shared team yellow-coin pool (`+1/s` per Ally POI, `+2/s` for center POI, split evenly across `2+` players), red coin waves, bottom-right **Medkit** (`50Y + 1R`, `30s` PvZ cooldown, `22.5 HP/s` through-wall heal, hotkey `1`/`KP1`) and **Buy Ally Unit** (`20Y`, `2s` cooldown, `10/POI` cap, hotkey `2`/`KP2`), plus KO/rescue & life-based `[ REVIVE ]`.
+  - **8-Bit HUD, Smooth HP Bars & Combat Audio:** Compact `212px` static `SQUAD` sidebar, uniform Minesweeper-flag POIs, smooth animated HP bars + rolling HP numbers, trimmed global `stray_spawn.wav` batch-spawn blare (`120ms` fade-in), cheerful Ally-hit-POI chime, deep Enemy-hit-POI warning, and client-only local hurt SFX.
+- **Controlled Hold-to-Move Across All Gamemodes (Desktop & Web):** Keeping OS repeat disabled for crisp single taps, holding `WASD` (and Arrows in Tiles Coloring & Escape Master) smoothly engages after `0.35s` at `6 tiles/s`.
+
+### Changed
+- **Minimalist Title & Lobby Declutter:** Removed verbose instructional subtext from Title and Room Lobby panels across Desktop and Web.
+
+### Fixed
+- **Online Rapid-Fire, Rate Limit & Laser Audio Stability:** Removed stale client `reload_cd` gating so `10/s` rapid fire works cleanly over tunnel RTT, added a `25 Hz` (burst `4`) mouse-aim packet throttle + raised host frame cap (`50 -> 100 frames/s`) to prevent `RATE_LIMITED` disconnects, replaced fixed-window laser SFX dedup with a pending-shot counter to eliminate double laser audio at `>= 90ms` RTT, unified `Space` + LMB hold-fire onto a single `3/s` timer, and allowed pre-holding movement/`Space` keys during the 3-second countdown on Desktop.
+- **Uniform POI Flag Sizing & HUD Edge Cases:** Sized POI flags from a single board-wide cell scale on both Desktop and Web (fixing alternating `17px`/`18px` 1×-vs-2× flag jumps), enforced immediate spawn-tile AI collisions, clamped post-countdown `dt`, gated `apply_revive` `can_paint` on Ally territory, disabled Buy-Ally at the `10/POI` cap, and enabled scrollable Web `SQUAD` rows with clean `minHeight` resets between modes.
+
 ## [1.2.0] - 2026-12-29
 
 ### Added

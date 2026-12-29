@@ -40,8 +40,8 @@ _SPEED_MULT_BY_DIFF = {
 }
 _PULSE_RATE_BY_DIFF = {
     protocol.GD_DIFF_EASY: 2.0,
-    protocol.GD_DIFF_MEDIUM: 3.0,
-    protocol.GD_DIFF_HARD: 4.0,
+    protocol.GD_DIFF_MEDIUM: 2.0,
+    protocol.GD_DIFF_HARD: 3.0,
 }
 
 
@@ -827,6 +827,20 @@ class GroundDefenseMatch:
         if events is not None:
             events.append({"kind": "POI_CAPTURED", "poi_id": poi.id, "owner": "ENEMY"})
         self._check_end_conditions()
+        if not self.finished:
+            enemy_poi_count = sum(1 for p in self.pois if p.owner == "ENEMY")
+            poi_enemy_count = sum(1 for u in self.units if u.team == "ENEMY" and u.source == "poi")
+            if poi_enemy_count < 8 * enemy_poi_count:
+                role = "ATTACKER" if self.rng.random() < self.attacker_probability() else "CAPTURER"
+                unit = self._spawn_unit(
+                    team="ENEMY",
+                    x=poi.x,
+                    y=poi.y,
+                    level=self.enemy_unit_level,
+                    role=role,
+                    source="poi",
+                )
+                self._resolve_unit_interactions(unit, events)
 
     def _flip_poi_to_ally(
         self,
@@ -851,6 +865,12 @@ class GroundDefenseMatch:
         if events is not None:
             events.append({"kind": "POI_CAPTURED", "poi_id": poi.id, "owner": "ALLY"})
         self._check_end_conditions()
+        if not self.finished:
+            ally_poi_count = sum(1 for p in self.pois if p.owner == "ALLY")
+            ally_unit_count = sum(1 for u in self.units if u.team == "ALLY")
+            if ally_unit_count < 5 * ally_poi_count:
+                unit = self._spawn_unit(team="ALLY", x=poi.x, y=poi.y, level=1, role="ALLY", source="poi")
+                self._resolve_unit_interactions(unit, events)
 
     def _damage_player(self, p: GDPlayerState, dmg: float, events: list[dict[str, Any]] | None = None) -> None:
         if p.knocked_out:
@@ -929,8 +949,15 @@ class GroundDefenseMatch:
                         self.units.remove(other)
                     return
 
-            # 2. Attack Enemy POI flag center (-25 HP & Ally dies; <=0 flips straight to ALLY!)
+            # 2. Capture Neutral POI center flag immediately OR attack Enemy POI center flag (-25 HP & Ally dies)
             poi = self._poi_by_core.get(pos)
+            if poi is not None and poi.owner == "NEUTRAL":
+                if unit in self.units:
+                    self.units.remove(unit)
+                if events is not None:
+                    events.append({"kind": "ALLY_HIT_POI", "poi_id": poi.id, "x": poi.x, "y": poi.y})
+                self._flip_poi_to_ally(poi, [], events)
+                return
             if poi is not None and poi.owner == "ENEMY":
                 if unit in self.units:
                     self.units.remove(unit)
@@ -984,7 +1011,7 @@ class GroundDefenseMatch:
 
         ally_target_src: list[int] = [y * n + x for x, y in self.enemy_tiles]
         ally_target_src.extend(u.y * n + u.x for u in self.units if u.team == "ENEMY")
-        ally_target_src.extend(poi.y * n + poi.x for poi in self.pois if poi.owner == "ENEMY")
+        ally_target_src.extend(poi.y * n + poi.x for poi in self.pois if poi.owner != "ALLY")
         self._ff_ally_targets = self._multi_bfs(ally_target_src) if ally_target_src else None
 
     def _step_unit_on_field(self, unit: AIUnit, field: list[int] | None) -> None:
@@ -1149,7 +1176,7 @@ class GroundDefenseMatch:
                 return []
             player.aim_dir = direction
 
-        player.reload_cd = 0.20
+        player.reload_cd = 0.10
         dx, dy = protocol.DIRECTIONS[player.aim_dir]
         wall_bit = protocol.DIR_WALL_BITS[player.aim_dir]
         cx, cy = player.x, player.y
@@ -1221,7 +1248,7 @@ class GroundDefenseMatch:
             player is None
             or player.knocked_out
             or player.medkit_cd > 0.0
-            or player.yellow_coins < 250.0
+            or player.yellow_coins < 50.0
             or player.red_coins < 1
         ):
             return []
@@ -1230,7 +1257,7 @@ class GroundDefenseMatch:
             return []
 
         nearest = min(ally_pois, key=lambda p: (abs(p.x - player.x) + abs(p.y - player.y), p.id))
-        player.yellow_coins -= 250.0
+        player.yellow_coins -= 50.0
         player.red_coins -= 1
         player.medkit_cd = 30.0
         self.heal_bubbles.append(
@@ -1249,7 +1276,7 @@ class GroundDefenseMatch:
             player is None
             or player.knocked_out
             or player.ally_buy_cd > 0.0
-            or player.yellow_coins < 100.0
+            or player.yellow_coins < 20.0
         ):
             return []
         ally_pois = [p for p in self.pois if p.owner == "ALLY"]
@@ -1260,7 +1287,7 @@ class GroundDefenseMatch:
             return []
 
         nearest = min(ally_pois, key=lambda p: (abs(p.x - player.x) + abs(p.y - player.y), p.id))
-        player.yellow_coins -= 100.0
+        player.yellow_coins -= 20.0
         player.ally_buy_cd = 2.0
         events: list[dict[str, Any]] = [
             {"kind": "ALLY_BOUGHT", "player_id": player.player_id, "poi_id": nearest.id, "x": nearest.x, "y": nearest.y}
@@ -1311,7 +1338,9 @@ class GroundDefenseMatch:
         ally_poi_count = sum(1 for p in self.pois if p.owner == "ALLY")
         enemy_poi_count = sum(1 for p in self.pois if p.owner == "ENEMY")
 
-        # 1. Player cooldowns, passive yellow coin income, enemy-tile DoT, and heal bubbles
+        # 1. Player cooldowns, split passive yellow coin pool (center POI = 2/s, other Ally POIs = 1/s), enemy-tile DoT
+        yellow_pool_rate = sum(2.0 if poi.is_center else 1.0 for poi in self.pois if poi.owner == "ALLY")
+        per_player_yellow_rate = yellow_pool_rate / max(1, len(self.players))
         for p in self.players:
             if p.reload_cd > 0.0:
                 p.reload_cd = max(0.0, p.reload_cd - dt)
@@ -1320,7 +1349,7 @@ class GroundDefenseMatch:
             if p.ally_buy_cd > 0.0:
                 p.ally_buy_cd = max(0.0, p.ally_buy_cd - dt)
             if not p.knocked_out:
-                p.yellow_coins += max(1, ally_poi_count) * 1.0 * dt
+                p.yellow_coins += per_player_yellow_rate * dt
                 if (p.x, p.y) in self.enemy_tiles:
                     self._damage_player(p, 20.0 * dt, events)
 
@@ -1361,6 +1390,7 @@ class GroundDefenseMatch:
                     if poi.capture_progress >= 100.0:
                         self._flip_poi_to_ally(poi, capturers, events)
                         ally_poi_count += 1
+                        ally_unit_count = sum(1 for u in self.units if u.team == "ALLY")
                 else:
                     poi.capturing_team = None
             elif poi.owner == "ENEMY":
@@ -1370,6 +1400,7 @@ class GroundDefenseMatch:
                         self._flip_poi_to_ally(poi, capturers, events)
                         ally_poi_count += 1
                         enemy_poi_count -= 1
+                        ally_unit_count = sum(1 for u in self.units if u.team == "ALLY")
                         continue
                 poi.spawn_timer += dt
                 if poi.spawn_timer >= 30.0:

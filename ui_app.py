@@ -56,9 +56,9 @@ SPAWN_ANIM_SEC = 0.28
 COLLECT_ANIM_SEC = 0.25
 ESC_CONFIRM_WINDOW_SEC = 1.5
 HOLD_MOVE_INITIAL_DELAY_SEC = 0.35
-HOLD_MOVE_INTERVAL_SEC = 0.25
-HOLD_SHOOT_INTERVAL_SEC = 0.50
-LOCAL_SHOOT_COOLDOWN_SEC = 0.20
+HOLD_MOVE_INTERVAL_SEC = 1.0 / 6.0
+HOLD_SHOOT_INTERVAL_SEC = 1.0 / 3.0
+LOCAL_SHOOT_COOLDOWN_SEC = 0.10
 LOCAL_HURT_SFX_MIN_INTERVAL_SEC = 0.18
 APP_USER_MODEL_ID = "Antigravity.MazeBattle.TerminalMultiplayer.1"
 
@@ -564,6 +564,9 @@ class MazeBattleApp:
         self._gd_local_aim_dir: str = "RIGHT"
         self._gd_local_aim_ts: float = 0.0
         self._gd_last_local_shot_t: float = -10.0
+        self._gd_pending_local_shots: int = 0
+        self._gd_aim_tokens: float = 4.0
+        self._gd_aim_token_ts: float = 0.0
         self._gd_ally_cache_key: tuple[int, int] | None = None
         self._gd_ally_cache_surf: pygame.Surface | None = None
         self._gd_ally_dirty_add: list[tuple[int, int]] = []
@@ -575,6 +578,7 @@ class MazeBattleApp:
         self._gd_hp_anim_last_ts: float | None = None
         self._gd_last_local_hp: float | None = None
         self._gd_last_hurt_sfx_at: float = -10.0
+        self._gd_last_mouse_aim_pos: tuple[int, int] | None = None
 
         # Pre-match 3-second countdown + red YOU callout fade state
         self._countdown_end_at: float = 0.0
@@ -593,6 +597,8 @@ class MazeBattleApp:
         self._next_move_repeat_at: float = 0.0
         self._space_held: bool = False
         self._next_shoot_repeat_at: float = 0.0
+        self._lmb_shoot_held: bool = False
+        self._lmb_shoot_next_at: float = 0.0
 
     def _load_window_icon(self) -> None:
         icon_path = Path(__file__).resolve().parent / "app.ico"
@@ -682,6 +688,8 @@ class MazeBattleApp:
         self._next_move_repeat_at = 0.0
         self._space_held = False
         self._next_shoot_repeat_at = 0.0
+        self._lmb_shoot_held = False
+        self._lmb_shoot_next_at = 0.0
 
     def _reset_gd_state(self) -> None:
         self.gd_difficulty = protocol.GD_DIFF_MEDIUM
@@ -698,6 +706,9 @@ class MazeBattleApp:
         self._gd_local_aim_dir = "RIGHT"
         self._gd_local_aim_ts = 0.0
         self._gd_last_local_shot_t = -10.0
+        self._gd_pending_local_shots = 0
+        self._gd_aim_tokens = 4.0
+        self._gd_aim_token_ts = 0.0
         self._gd_ally_cache_key = None
         self._gd_ally_cache_surf = None
         self._gd_ally_dirty_add.clear()
@@ -706,6 +717,7 @@ class MazeBattleApp:
         self._gd_hp_anim_last_ts = None
         self._gd_last_local_hp = None
         self._gd_last_hurt_sfx_at = -10.0
+        self._gd_last_mouse_aim_pos = None
 
     def shutdown(self) -> None:
         if self._shutting_down:
@@ -1217,7 +1229,9 @@ class MazeBattleApp:
                     self.gd_lasers.append((int(x0), int(y0), int(x1), int(y1), now, bool(ev.get("hit"))))
                 if not initial:
                     is_mine = ev.get("player_id") == self.local_player_id
-                    if not (is_mine and (now - self._gd_last_local_shot_t) < 0.18):
+                    if is_mine and self._gd_pending_local_shots > 0:
+                        self._gd_pending_local_shots -= 1
+                    else:
                         self.sfx.play("laser", volume_scale=1.0 if is_mine else 0.40)
             elif kind == "POI_CAPTURED":
                 if not initial:
@@ -1331,9 +1345,12 @@ class MazeBattleApp:
                 self._wall_cache_key = None
             elif event.type == pygame.MOUSEMOTION:
                 self.mouse_pos = event.pos
+                self._handle_mouse_motion(event.pos, now)
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 self.mouse_pos = event.pos
-                self._handle_mouse_click(event.pos)
+                self._handle_mouse_click(event.pos, now)
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                self._handle_mouse_up(event)
             elif event.type == pygame.KEYDOWN:
                 self._handle_keydown(event, now)
             elif event.type == pygame.KEYUP:
@@ -1342,6 +1359,49 @@ class MazeBattleApp:
                 self._clear_held_inputs()
             elif event.type == pygame.ACTIVEEVENT and getattr(event, "gain", 1) == 0:
                 self._clear_held_inputs()
+
+    def _handle_mouse_motion(self, pos: tuple[int, int], now: float) -> None:
+        if self.client is None or self.screen != "GAME" or self.gamemode != protocol.MODE_GROUND:
+            return
+        if now < self._countdown_end_at or pos == self._gd_last_mouse_aim_pos:
+            return
+        self._gd_last_mouse_aim_pos = pos
+        me = self._local_game_player()
+        if me is None or me.get("knocked_out"):
+            return
+        bx, by, board_px = self._last_board_rect
+        if board_px <= 0 or self.grid_size <= 0:
+            return
+        px, py = int(me.get("x", -1)), int(me.get("y", -1))
+        n = self.grid_size
+        if not (0 <= px < n and 0 <= py < n):
+            return
+        p_cx = bx + (round(px * board_px / n) + round((px + 1) * board_px / n)) // 2
+        p_cy = by + (round(py * board_px / n) + round((py + 1) * board_px / n)) // 2
+        dx = pos[0] - p_cx
+        dy = pos[1] - p_cy
+        if abs(dx) < 2 and abs(dy) < 2:
+            return
+        direction = ("RIGHT" if dx >= 0 else "LEFT") if abs(dx) >= abs(dy) else ("DOWN" if dy >= 0 else "UP")
+        if direction == self._gd_local_aim_dir:
+            return
+        self._gd_local_aim_dir = direction
+        self._gd_local_aim_ts = now
+        me["aim_dir"] = direction
+        # Refill mouse-AIM token bucket (burst 4, steady 25 Hz) so flicks are instant while helicopter spinning never floods
+        if self._gd_aim_token_ts > 0.0:
+            self._gd_aim_tokens = min(4.0, self._gd_aim_tokens + max(0.0, now - self._gd_aim_token_ts) * 25.0)
+        self._gd_aim_token_ts = now
+        if self._gd_aim_tokens >= 1.0:
+            self._gd_aim_tokens -= 1.0
+            try:
+                self.client.send_aim(direction)
+            except Exception:
+                pass
+
+    def _handle_mouse_up(self, event: pygame.event.Event) -> None:
+        if getattr(event, "button", 1) == 1:
+            self._lmb_shoot_held = False
 
     def _handle_keyup(self, event: pygame.event.Event) -> None:
         if event.key in self._held_move_keys:
@@ -1358,11 +1418,12 @@ class MazeBattleApp:
             if active_key in key_map:
                 self._send_move_key(active_key, now)
             self._next_move_repeat_at = now + HOLD_MOVE_INTERVAL_SEC
-        if self.gamemode == protocol.MODE_GROUND and self._space_held and now >= self._next_shoot_repeat_at:
-            self._send_shoot_key(now)
-            self._next_shoot_repeat_at = now + HOLD_SHOOT_INTERVAL_SEC
+        if self.gamemode == protocol.MODE_GROUND:
+            if (self._space_held or self._lmb_shoot_held) and now >= self._next_shoot_repeat_at:
+                self._send_shoot_key(now)
+                self._next_shoot_repeat_at = now + HOLD_SHOOT_INTERVAL_SEC
 
-    def _handle_mouse_click(self, pos: tuple[int, int]) -> None:
+    def _handle_mouse_click(self, pos: tuple[int, int], now: float | None = None) -> None:
         for ctrl in self.controls:
             if ctrl.rect.collidepoint(pos):
                 if not ctrl.enabled:
@@ -1372,6 +1433,15 @@ class MazeBattleApp:
                     self.sfx.play("button")
                     ctrl.on_activate()
                 return
+        if self.screen == "GAME" and self.gamemode == protocol.MODE_GROUND:
+            ts = time.monotonic() if now is None else now
+            if ts >= self._countdown_end_at:
+                me = self._local_game_player()
+                if me is not None and not me.get("knocked_out"):
+                    self._lmb_shoot_held = True
+                    self._send_shoot_key(ts)
+                    self._next_shoot_repeat_at = ts + HOLD_SHOOT_INTERVAL_SEC
+            return
         # Clicking outside interactive controls clears text-input focus so DEVELOPER can be typed anywhere
         if self._is_text_input_focused():
             self.focused_id = None
@@ -1404,19 +1474,23 @@ class MazeBattleApp:
                 return
             if self.gamemode == protocol.MODE_GROUND:
                 if event.key in WASD_TO_DIRECTION:
+                    if event.key in self._held_move_keys:
+                        self._held_move_keys.remove(event.key)
+                    self._held_move_keys.append(event.key)
                     if now >= self._countdown_end_at:
-                        if event.key in self._held_move_keys:
-                            self._held_move_keys.remove(event.key)
-                        self._held_move_keys.append(event.key)
                         self._send_move_key(event.key, now)
                         self._next_move_repeat_at = now + HOLD_MOVE_INITIAL_DELAY_SEC
+                    else:
+                        self._next_move_repeat_at = self._countdown_end_at
                 elif event.key in ARROW_TO_DIRECTION:
                     self._send_aim_key(event.key, now)
                 elif event.key == pygame.K_SPACE:
+                    self._space_held = True
                     if now >= self._countdown_end_at:
-                        self._space_held = True
                         self._send_shoot_key(now)
                         self._next_shoot_repeat_at = now + HOLD_SHOOT_INTERVAL_SEC
+                    else:
+                        self._next_shoot_repeat_at = self._countdown_end_at
                 elif event.key in (pygame.K_1, pygame.K_KP1):
                     if self._can_buy_gd_medkit():
                         self.sfx.play("button")
@@ -1426,12 +1500,14 @@ class MazeBattleApp:
                         self.sfx.play("button")
                         self._on_click_buy_ally()
             elif event.key in KEY_TO_DIRECTION:
+                if event.key in self._held_move_keys:
+                    self._held_move_keys.remove(event.key)
+                self._held_move_keys.append(event.key)
                 if now >= self._countdown_end_at:
-                    if event.key in self._held_move_keys:
-                        self._held_move_keys.remove(event.key)
-                    self._held_move_keys.append(event.key)
                     self._send_move_key(event.key, now)
                     self._next_move_repeat_at = now + HOLD_MOVE_INITIAL_DELAY_SEC
+                else:
+                    self._next_move_repeat_at = self._countdown_end_at
             if not ctrl_held and event.unicode:
                 self._feed_secret_char(event.unicode)
             return
@@ -1586,13 +1662,14 @@ class MazeBattleApp:
         if (ts - self._gd_last_local_shot_t) < (LOCAL_SHOOT_COOLDOWN_SEC - 1e-6):
             return
         me = self._local_game_player()
-        if me and (me.get("knocked_out") or float(me.get("reload_cd", 0.0)) > 0.0):
+        if me and me.get("knocked_out"):
             return
         if me is not None and (int(me.get("x", -1)), int(me.get("y", -1))) in self.gd_enemy_tiles:
             self.sfx.play("move_fail")
             return
         aim_dir = self._gd_local_aim_dir or (str(me.get("aim_dir", "RIGHT")) if me else "RIGHT")
         self._gd_last_local_shot_t = ts
+        self._gd_pending_local_shots = min(8, self._gd_pending_local_shots + 1)
         self.sfx.play("laser")
         try:
             self.client.send_shoot(aim_dir)
@@ -2912,6 +2989,21 @@ class MazeBattleApp:
                     pygame.Rect(bx + edges[tx], by + edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]),
                 )
 
+        poi_zone_tiles: set[tuple[int, int]] = set()
+        for poi in self.gd_pois:
+            if not isinstance(poi, dict):
+                continue
+            gx_p, gy_p = int(poi.get("x", -100)), int(poi.get("y", -100))
+            if "radius" in poi:
+                rad_p = max(0, int(poi["radius"]))
+            elif "span" in poi:
+                rad_p = max(0, int(poi["span"]) // 2)
+            else:
+                rad_p = 2 if poi.get("is_center") else 1
+            for dy_p in range(-rad_p, rad_p + 1):
+                for dx_p in range(-rad_p, rad_p + 1):
+                    poi_zone_tiles.add((gx_p + dx_p, gy_p + dy_p))
+
         pulse_dt = max(0.0, now - self._gd_pulses_updated_at)
         speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF.get(self.gd_difficulty, 3.0)
         for pulse in self.gd_pulses:
@@ -2925,16 +3017,13 @@ class MazeBattleApp:
             est_dur = steps / speed_tps
             live_prog = max(0.0, min(1.0, float(pulse[1]) + pulse_dt / est_dur))
             head_idx = min(num_pts - 1, max(0, round(live_prog * (num_pts - 1))))
-            for idx_pt in (head_idx, head_idx - 1, head_idx - 2, head_idx - 3):
-                if idx_pt < 0:
-                    continue
-                px_p = int(coords[idx_pt * 2])
-                py_p = int(coords[idx_pt * 2 + 1])
-                if 0 <= px_p < n and 0 <= py_p < n:
-                    self.surface.fill(
-                        gd_gfx.GD_ENEMY_GREEN_PULSE,
-                        pygame.Rect(bx + edges[px_p], by + edges[py_p], edges[px_p + 1] - edges[px_p], edges[py_p + 1] - edges[py_p]),
-                    )
+            px_p = int(coords[head_idx * 2])
+            py_p = int(coords[head_idx * 2 + 1])
+            if 0 <= px_p < n and 0 <= py_p < n and (px_p, py_p) not in poi_zone_tiles:
+                self.surface.fill(
+                    gd_gfx.GD_ENEMY_GREEN_PULSE,
+                    pygame.Rect(bx + edges[px_p], by + edges[py_p], edges[px_p + 1] - edges[px_p], edges[py_p + 1] - edges[py_p]),
+                )
 
         # 5. Connected White-Line Walls (cached)
         cache_key = (id(self.walls), n, board_px)
@@ -3253,12 +3342,12 @@ class MazeBattleApp:
         y_med_col = TEXT_WARN if y_coins >= gd_gfx.GD_MEDKIT_YELLOW_COST else BORDER_DIM
         r_med_col = protocol.FRUIT_RGB if r_coins >= gd_gfx.GD_MEDKIT_RED_COST else BORDER_DIM
         gd_gfx.draw_pixel_coin(self.surface, med_rect.x + 12, cy_cost, 5, "yellow")
-        self._draw_text("250", med_rect.x + 21, cy_cost, size=11, color=y_med_col, bold=True, align="midleft")
+        self._draw_text(str(gd_gfx.GD_MEDKIT_YELLOW_COST), med_rect.x + 21, cy_cost, size=11, color=y_med_col, bold=True, align="midleft")
         gd_gfx.draw_pixel_coin(self.surface, med_rect.right - 26, cy_cost, 5, "red")
-        self._draw_text("1", med_rect.right - 17, cy_cost, size=11, color=r_med_col, bold=True, align="midleft")
+        self._draw_text(str(gd_gfx.GD_MEDKIT_RED_COST), med_rect.right - 17, cy_cost, size=11, color=r_med_col, bold=True, align="midleft")
         self._draw_gd_shop_cd_overlay(med_rect, med_cd, gd_gfx.GD_MEDKIT_CD_MAX)
 
-        # Right Shop Card: Reinforcement / Spawn Ally Unit (100 Yellow, 2s cd)
+        # Right Shop Card: Reinforcement / Spawn Ally Unit (20 Yellow, 2s cd)
         can_ally = self._can_buy_gd_ally(me)
         self.controls.append(UIControl(cid="btn_buy_ally", rect=ally_rect, kind="button", enabled=can_ally, on_activate=self._on_click_buy_ally))
         ally_hov = can_ally and ally_rect.collidepoint(self.mouse_pos)
@@ -3267,8 +3356,8 @@ class MazeBattleApp:
 
         gd_gfx.draw_ally_shop_icon(self.surface, ally_rect.centerx, ally_rect.y + (34 if shop_h >= 96 else 28), radius=14 if shop_h >= 96 else 12)
         y_ally_col = TEXT_WARN if y_coins >= gd_gfx.GD_ALLY_YELLOW_COST else BORDER_DIM
-        gd_gfx.draw_pixel_coin(self.surface, ally_rect.centerx - 22, cy_cost, 5, "yellow")
-        self._draw_text("100", ally_rect.centerx - 12, cy_cost, size=11, color=y_ally_col, bold=True, align="midleft")
+        gd_gfx.draw_pixel_coin(self.surface, ally_rect.centerx - 18, cy_cost, 5, "yellow")
+        self._draw_text(str(gd_gfx.GD_ALLY_YELLOW_COST), ally_rect.centerx - 8, cy_cost, size=11, color=y_ally_col, bold=True, align="midleft")
         self._draw_gd_shop_cd_overlay(ally_rect, ally_cd, gd_gfx.GD_ALLY_BUY_CD_MAX)
 
     def _render_live_leaderboard(self, lb_rect: pygame.Rect, now: float) -> None:

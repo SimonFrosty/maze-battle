@@ -80,7 +80,7 @@ class SoundBank:
         "ko": 0.80,
         "revive": 0.82,
         "defeat": 0.78,
-        "stray_spawn": 0.65,
+        "stray_spawn": 0.38,
         "ally_hit_poi": 0.78,
         "enemy_hit_poi": 0.84,
         "player_hurt": 0.76,

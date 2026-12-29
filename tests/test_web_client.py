@@ -89,6 +89,18 @@ function makeEl(tag, id = "") {{
     click() {{
       for (const fn of (this.listeners.click || [])) fn({{ preventDefault() {{}} }});
     }},
+    closest(selector) {{
+      const parts = String(selector || "").split(",").map((s) => s.trim()).filter(Boolean);
+      let cur = this;
+      while (cur) {{
+        for (const p of parts) {{
+          if (p.startsWith(".") && cur.classList.contains(p.slice(1))) return cur;
+          if (!p.startsWith(".") && cur.tagName === p.toUpperCase()) return cur;
+        }}
+        cur = cur.parentNode || null;
+      }}
+      return null;
+    }},
     focus() {{}},
     getBoundingClientRect() {{ return {{ width: 640, height: 640, top: 0, left: 0 }}; }},
     getContext() {{
@@ -107,7 +119,7 @@ function makeEl(tag, id = "") {{
 const document = {{
   activeElement: null,
   getElementById(id) {{
-    if (!elementsById.has(id)) makeEl("div", id);
+    if (!elementsById.has(id)) makeEl(String(id).startsWith("btn-") ? "button" : "div", id);
     return elementsById.get(id);
   }},
   createElement(tag) {{ return makeEl(tag); }},
@@ -136,6 +148,18 @@ function dispatchWindowKeyUp(code, key = "") {{
 }}
 function dispatchWindowBlur() {{
   for (const fn of (windowListeners.blur || [])) fn({{}});
+}}
+function dispatchWindowMouseMove(clientX, clientY) {{
+  const evt = {{ clientX, clientY, preventDefault() {{}} }};
+  for (const fn of (windowListeners.mousemove || [])) fn(evt);
+}}
+function dispatchWindowMouseDown(button = 0, target = null) {{
+  const evt = {{ button, target, preventDefault() {{}} }};
+  for (const fn of (windowListeners.mousedown || [])) fn(evt);
+}}
+function dispatchWindowMouseUp(button = 0) {{
+  const evt = {{ button, preventDefault() {{}} }};
+  for (const fn of (windowListeners.mouseup || [])) fn(evt);
 }}
 let fakeNowMs = 1000;
 function setNowSec(sec) {{ fakeNowMs = Number(sec) * 1000; }}
@@ -560,19 +584,19 @@ class WebClientTests(unittest.TestCase):
             // Move in an open direction from p1's spawn tile (POI interior is open in all directions)
             dispatchWindowKey("KeyD", "d");
 
-            // Dual shop gating: 150Y + 1R -> Medkit (250Y+1R) DISABLED, Buy Ally (100Y) ENABLED
+            // Dual shop gating: 30Y + 2R -> Medkit (50Y+1R) DISABLED, Buy Ally (20Y) ENABLED
             const reviveHiddenAlive = el.btnRevive.classList.contains("hidden");
-            state.gamePlayers[0].yellow_coins = 150;
+            state.gamePlayers[0].yellow_coins = 30;
             state.gamePlayers[0].red_coins = 2;
             state.gamePlayers[0].medkit_cd = 0;
             state.gamePlayers[0].ally_buy_cd = 0;
             renderHud();
-            const medkitDisabledAt150 = el.btnMedkit.disabled;
-            const buyAllyDisabledAt150 = el.btnBuyAlly.disabled;
+            const medkitDisabledAt30 = el.btnMedkit.disabled;
+            const buyAllyDisabledAt30 = el.btnBuyAlly.disabled;
             el.btnBuyAlly.click();
 
-            // 260Y + 2R -> Medkit ENABLED; ally_buy_cd > 0 disables Buy Ally
-            state.gamePlayers[0].yellow_coins = 260;
+            // 55Y + 2R -> Medkit ENABLED; ally_buy_cd > 0 disables Buy Ally
+            state.gamePlayers[0].yellow_coins = 55;
             state.gamePlayers[0].ally_buy_cd = 1.5;
             renderHud();
             const medkitDisabledReady = el.btnMedkit.disabled;
@@ -593,6 +617,7 @@ class WebClientTests(unittest.TestCase):
             const pktsAfterKo = sentPackets.length;
 
             // 3. Jammed shooting on green infected tile plays move_fail and sends NO SHOOT
+            setNowSec(2.0);
             state.gamePlayers[0].knocked_out = false;
             state.gamePlayers[0].reload_cd = 0;
             state.gdEnemyTiles.add("6,6");
@@ -686,8 +711,8 @@ class WebClientTests(unittest.TestCase):
               bfsRemoved,
               sentPackets,
               reviveHiddenAlive,
-              medkitDisabledAt150,
-              buyAllyDisabledAt150,
+              medkitDisabledAt30,
+              buyAllyDisabledAt30,
               medkitDisabledReady,
               buyAllyDisabledCd,
               medkitDisabledCd,
@@ -727,8 +752,8 @@ class WebClientTests(unittest.TestCase):
         self.assertIn({"type": "USE_MEDKIT"}, res["sentPackets"])
         self.assertIn({"type": "REVIVE"}, res["sentPackets"])
         self.assertTrue(res["reviveHiddenAlive"])
-        self.assertTrue(res["medkitDisabledAt150"])
-        self.assertFalse(res["buyAllyDisabledAt150"])
+        self.assertTrue(res["medkitDisabledAt30"])
+        self.assertFalse(res["buyAllyDisabledAt30"])
         self.assertFalse(res["medkitDisabledReady"])
         self.assertTrue(res["buyAllyDisabledCd"])
         self.assertTrue(res["medkitDisabledCd"])
@@ -838,7 +863,7 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_3_2_version_and_constant_speed_pulse_trail(self) -> None:
+    def test_v1_3_2_version_and_single_tile_pulse_hidden_inside_pois(self) -> None:
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
         self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.2</title>", self.html)
         self.assertIn("WEB CLIENT v1.3.2", self.html)
@@ -846,9 +871,9 @@ class WebClientTests(unittest.TestCase):
         res = _run_node_eval(
             self.html,
             """
-            const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
+            const walls = Array.from({ length: 14 }, () => Array(14).fill(0));
             const flatPath = [];
-            for (let x = 0; x < 10; x++) flatPath.push(x, 5);
+            for (let x = 2; x < 12; x++) flatPath.push(x, 5); // 10 pts, 9 steps: (2,5)..(11,5)
 
             const pulseRects = [];
             const origGetCtx = el.canvas.getContext.bind(el.canvas);
@@ -872,19 +897,24 @@ class WebClientTests(unittest.TestCase):
               });
             };
 
+            const pois = [
+              { id: 0, x: 2, y: 5, radius: 1, span: 3, is_center: false, owner: "ENEMY", hp: 100 }, // 3x3 covers x=1..3
+              { id: 1, x: 8, y: 5, radius: 2, span: 5, is_center: true, owner: "NEUTRAL", capture_progress: 0 }, // 5x5 covers x=6..10
+            ];
+
             handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
             setNowSec(10.0);
             handleGameStart({
               type: "GAME_START",
               gamemode: MODE_GROUND,
-              grid_size: 12,
+              grid_size: 14,
               walls,
               start_tile: null,
               exit_tile: null,
               duration_sec: 0,
               countdown_sec: 0,
               initial_painted: [],
-              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              gd_init: { difficulty: "MEDIUM", pois, ally_tiles: [], enemy_tiles: [] },
               state: {
                 remaining_sec: 0,
                 elapsed_ms: 0,
@@ -893,38 +923,143 @@ class WebClientTests(unittest.TestCase):
                 waves_left: 0,
                 unpainted_left: 0,
                 events: [],
-                gd: { pois: [], units: [], pulses: [[1, 0.0, flatPath]], red_coins: [], heal_bubbles: [] },
+                gd: { pois, units: [], pulses: [[1, 0.0, flatPath]], red_coins: [], heal_bubbles: [] },
               },
             });
 
-            // MEDIUM = 3.0 tiles/s; 9 steps -> estDur = 3.0s; at dt=1.0s, liveProg = 1/3 -> headIdx = 3 -> 4 tiles (3,2,1,0)
+            // Inside 3x3 POI at dt=0 (headIdx=0 -> (2,5)) and dt=1/3 (headIdx=1 -> (3,5)): hidden!
+            pulseRects.length = 0;
+            setNowSec(10.0);
+            drawMazeFrame();
+            const hiddenAtCenter = pulseRects.length;
+
+            pulseRects.length = 0;
+            setNowSec(10.0 + 1 / 3);
+            drawMazeFrame();
+            const hiddenAt3x3Edge = pulseRects.length;
+
+            // Outside all POIs at dt=1.0s (MEDIUM=3/s -> headIdx=3 -> (5,5)): exactly 1 tile drawn!
             pulseRects.length = 0;
             setNowSec(11.0);
             drawMazeFrame();
-            const medCount = pulseRects.length;
-            const medXs = pulseRects.map((r) => r[0]);
+            const visibleOutsideCount = pulseRects.length;
+            const visibleOutsideX = pulseRects.length ? pulseRects[0][0] : -1;
 
-            // HARD = 5.0 tiles/s; 9 steps -> estDur = 1.8s; at dt=1.0s, liveProg = 5/9 -> headIdx = 5 -> 4 tiles (5,4,3,2)
-            state.gdDifficulty = "HARD";
+            // Inside 5x5 center POI at dt=2.0s (headIdx=6 -> (8,5)): hidden!
             pulseRects.length = 0;
+            setNowSec(12.0);
             drawMazeFrame();
-            const hardCount = pulseRects.length;
-            const hardXs = pulseRects.map((r) => r[0]);
+            const hiddenInside5x5 = pulseRects.length;
+
+            // Exits 5x5 POI at dt=3.0s (headIdx=9 -> (11,5)): 1 tile visible and further right!
+            pulseRects.length = 0;
+            setNowSec(13.0);
+            drawMazeFrame();
+            const visibleAfter5x5Count = pulseRects.length;
+            const visibleAfter5x5X = pulseRects.length ? pulseRects[0][0] : -1;
 
             return {
               appVersion: typeof APP_VERSION !== "undefined" ? APP_VERSION : null,
               pulseSpeeds: typeof GD_PULSE_SPEED_BY_DIFF !== "undefined" ? GD_PULSE_SPEED_BY_DIFF : null,
-              medCount,
-              hardCount,
-              hardFurtherRight: hardXs.length > 0 && medXs.length > 0 && hardXs[0] > medXs[0],
+              hiddenAtCenter,
+              hiddenAt3x3Edge,
+              visibleOutsideCount,
+              hiddenInside5x5,
+              visibleAfter5x5Count,
+              movedFurtherRight: visibleAfter5x5X > visibleOutsideX && visibleOutsideX >= 0,
             };
             """,
         )
         self.assertEqual(res["appVersion"], "v1.3.2")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 2.0, "MEDIUM": 3.0, "HARD": 5.0})
-        self.assertEqual(res["medCount"], 4)
-        self.assertEqual(res["hardCount"], 4)
-        self.assertTrue(res["hardFurtherRight"])
+        self.assertEqual(res["hiddenAtCenter"], 0)
+        self.assertEqual(res["hiddenAt3x3Edge"], 0)
+        self.assertEqual(res["visibleOutsideCount"], 1)
+        self.assertEqual(res["hiddenInside5x5"], 0)
+        self.assertEqual(res["visibleAfter5x5Count"], 1)
+        self.assertTrue(res["movedFurtherRight"])
+
+    def test_uniform_poi_flag_icon_size_and_updated_shop_cost_labels(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 35 }, () => Array(35).fill(0));
+            const flagPixelWidths = [];
+            const origGetCtx = el.canvas.getContext.bind(el.canvas);
+            el.canvas.getContext = () => {
+              const ctx = origGetCtx();
+              let curFill = "";
+              return new Proxy(ctx, {
+                set(target, prop, val) {
+                  if (prop === "fillStyle") curFill = val;
+                  target[prop] = val;
+                  return true;
+                },
+                get(target, prop) {
+                  if (prop === "fillRect") {
+                    return (x, y, w, h) => {
+                      if (curFill === GD_NEUTRAL_FLAG) flagPixelWidths.push(w);
+                    };
+                  }
+                  return target[prop];
+                },
+              });
+            };
+
+            // Choose multiple coordinates on 35x35 where per-tile edges[x+1]-edges[x] alternate 17px vs 18px
+            const pois = [
+              { id: 0, x: 2, y: 2, span: 3, owner: "NEUTRAL", capture_progress: 0 },
+              { id: 1, x: 5, y: 7, span: 3, owner: "NEUTRAL", capture_progress: 0 },
+              { id: 2, x: 17, y: 17, span: 5, owner: "NEUTRAL", capture_progress: 0 },
+              { id: 3, x: 28, y: 30, span: 3, owner: "NEUTRAL", capture_progress: 0 },
+            ];
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 35,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois, ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 2, y: 2, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois, units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+            flagPixelWidths.length = 0;
+            drawMazeFrame();
+
+            const collectTexts = (node) => {
+              const out = [];
+              if (node.textContent) out.push(node.textContent);
+              for (const c of (node.children || [])) out.push(...collectTexts(c));
+              return out;
+            };
+
+            return {
+              uniqueFlagPxWidths: Array.from(new Set(flagPixelWidths)),
+              medkitCost: GD_MEDKIT_YELLOW_COST,
+              allyCost: GD_ALLY_YELLOW_COST,
+              medkitCostLabel: collectTexts(el.gdMedkitCostY).join(""),
+              allyCostLabel: collectTexts(el.gdAllyCostY).join(""),
+            };
+            """,
+        )
+        self.assertEqual(len(res["uniqueFlagPxWidths"]), 1, f"Expected uniform flag pixel size, got {res['uniqueFlagPxWidths']}")
+        self.assertEqual(res["medkitCost"], 50)
+        self.assertEqual(res["allyCost"], 20)
+        self.assertEqual(res["medkitCostLabel"], "50")
+        self.assertEqual(res["allyCostLabel"], "20")
 
     def test_hold_to_move_all_gamemodes_and_keyup_blur_stop(self) -> None:
         res = _run_node_eval(
@@ -933,7 +1068,7 @@ class WebClientTests(unittest.TestCase):
             const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
             handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
 
-            // 1. Ground Defense: WASD hold-to-move (0.35s delay -> 0.25s interval)
+            // 1. Ground Defense: WASD hold-to-move (0.35s delay -> 1/6s = 6 tiles/s interval)
             setNowSec(10.0);
             handleGameStart({
               type: "GAME_START",
@@ -971,20 +1106,20 @@ class WebClientTests(unittest.TestCase):
             processHeldInputs(10.35);
             const gdAtDelay = sentPackets.filter((p) => p.type === "MOVE").length;
 
-            setNowSec(10.59);
-            processHeldInputs(10.59);
+            setNowSec(10.35 + 1 / 6 - 0.01);
+            processHeldInputs(10.35 + 1 / 6 - 0.01);
             const gdBeforeInterval = sentPackets.filter((p) => p.type === "MOVE").length;
 
-            setNowSec(10.60);
-            processHeldInputs(10.60);
+            setNowSec(10.35 + 1 / 6);
+            processHeldInputs(10.35 + 1 / 6);
             const gdAtInterval = sentPackets.filter((p) => p.type === "MOVE").length;
 
             // Latest held key wins (KeyS over KeyD), releasing KeyS falls back to KeyD
-            setNowSec(10.65);
+            setNowSec(10.60);
             dispatchWindowKey("KeyS", "s", false);
             dispatchWindowKeyUp("KeyS", "s");
-            setNowSec(11.00);
-            processHeldInputs(11.00);
+            setNowSec(10.95);
+            processHeldInputs(10.95);
             const gdStackDirs = sentPackets.filter((p) => p.type === "MOVE").slice(-2).map((p) => p.direction);
 
             // Releasing KeyD stops all movement
@@ -994,7 +1129,7 @@ class WebClientTests(unittest.TestCase):
             processHeldInputs(12.0);
             const gdAfterStop = sentPackets.filter((p) => p.type === "MOVE").length;
 
-            // 2. Tiles Coloring: Arrows hold-to-move + blur clears held keys
+            // 2. Tiles Coloring: Arrows hold-to-move (6 tiles/s) + blur clears held keys
             setNowSec(20.0);
             handleGameStart({
               type: "GAME_START",
@@ -1021,8 +1156,8 @@ class WebClientTests(unittest.TestCase):
             dispatchWindowKey("ArrowRight", "ArrowRight", false);
             setNowSec(20.35);
             processHeldInputs(20.35);
-            setNowSec(20.60);
-            processHeldInputs(20.60);
+            setNowSec(20.35 + 1 / 6);
+            processHeldInputs(20.35 + 1 / 6);
             const tilesCountBeforeBlur = sentPackets.filter((p) => p.type === "MOVE" && p.direction === "RIGHT").length;
 
             dispatchWindowBlur();
@@ -1083,48 +1218,171 @@ class WebClientTests(unittest.TestCase):
               },
             });
 
-            // 1. Rapid-tap Space at 5 shots/sec (every 0.20s)
+            // 1. Rapid-tap Space at 10 shots/sec (every 0.10s), while 0.05s tap is gated by 0.10s cooldown
             sentPackets.length = 0;
-            for (let i = 0; i < 5; i++) {
-              setNowSec(10.0 + i * 0.20);
+            for (let i = 0; i < 10; i++) {
+              setNowSec(10.0 + i * 0.10);
               dispatchWindowKey("Space", " ", false);
               dispatchWindowKeyUp("Space", " ");
             }
             const rapidTapShots = sentPackets.filter((p) => p.type === "SHOOT").length;
+            setNowSec(10.95);
+            dispatchWindowKey("Space", " ", false);
+            dispatchWindowKeyUp("Space", " ");
+            const rapidTapBlockedSub100ms = sentPackets.filter((p) => p.type === "SHOOT").length;
 
-            // 2. Held Space fires at 2 shots/sec (0.50s interval), ignoring OS key repeat
+            // 2. Held Space fires at 3 shots/sec (1/3s interval), ignoring OS key repeat
             sentPackets.length = 0;
             setNowSec(20.0);
             dispatchWindowKey("Space", " ", false);
             dispatchWindowKey("Space", " ", true);
             const heldAfterInitial = sentPackets.filter((p) => p.type === "SHOOT").length;
 
-            setNowSec(20.49);
-            processHeldInputs(20.49);
-            const heldBefore50 = sentPackets.filter((p) => p.type === "SHOOT").length;
+            setNowSec(20.0 + 1 / 3 - 0.02);
+            processHeldInputs(20.0 + 1 / 3 - 0.02);
+            const heldBeforeThird = sentPackets.filter((p) => p.type === "SHOOT").length;
 
-            setNowSec(20.50);
-            processHeldInputs(20.50);
-            const heldAt50 = sentPackets.filter((p) => p.type === "SHOOT").length;
+            setNowSec(20.0 + 1 / 3);
+            processHeldInputs(20.0 + 1 / 3);
+            const heldAtThird = sentPackets.filter((p) => p.type === "SHOOT").length;
 
-            setNowSec(21.00);
-            processHeldInputs(21.00);
-            const heldAt100 = sentPackets.filter((p) => p.type === "SHOOT").length;
+            setNowSec(20.0 + 2 / 3);
+            processHeldInputs(20.0 + 2 / 3);
+            const heldAtTwoThirds = sentPackets.filter((p) => p.type === "SHOOT").length;
 
             dispatchWindowKeyUp("Space", " ");
             setNowSec(22.00);
             processHeldInputs(22.00);
             const heldAfterRelease = sentPackets.filter((p) => p.type === "SHOOT").length;
 
-            return { rapidTapShots, heldAfterInitial, heldBefore50, heldAt50, heldAt100, heldAfterRelease };
+            return { rapidTapShots, rapidTapBlockedSub100ms, heldAfterInitial, heldBeforeThird, heldAtThird, heldAtTwoThirds, heldAfterRelease };
             """,
         )
-        self.assertEqual(res["rapidTapShots"], 5)
+        self.assertEqual(res["rapidTapShots"], 10)
+        self.assertEqual(res["rapidTapBlockedSub100ms"], 10)
         self.assertEqual(res["heldAfterInitial"], 1)
-        self.assertEqual(res["heldBefore50"], 1)
-        self.assertEqual(res["heldAt50"], 2)
-        self.assertEqual(res["heldAt100"], 3)
+        self.assertEqual(res["heldBeforeThird"], 1)
+        self.assertEqual(res["heldAtThird"], 2)
+        self.assertEqual(res["heldAtTwoThirds"], 3)
         self.assertEqual(res["heldAfterRelease"], 3)
+
+    def test_gd_mouse_aim_and_lmb_shoot_controls(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: {
+                difficulty: "MEDIUM",
+                pois: [{ id: 0, x: 5, y: 5, radius: 1, owner: "ALLY", hp: 100 }],
+                ally_tiles: [],
+                enemy_tiles: [],
+              },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{
+                  player_id: "p1", username: "Host", slot: 0, x: 5, y: 5,
+                  hp: 100, lives: 2, knocked_out: false, reload_cd: 0, aim_dir: "RIGHT",
+                  yellow_coins: 100, red_coins: 2, medkit_cd: 0, ally_buy_cd: 0,
+                }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: {
+                  pois: [{ id: 0, x: 5, y: 5, radius: 1, owner: "ALLY", hp: 100 }],
+                  units: [], pulses: [], red_coins: [], heal_bubbles: [],
+                },
+              },
+            });
+            drawMazeFrame();
+            const br = state.lastBoardRect;
+            const cell = br.boardPx / br.n;
+            const pCx = br.bx + 5.5 * cell;
+            const pCy = br.by + 5.5 * cell;
+
+            // 1. Mouse move aims toward cursor and deduplicates same direction
+            sentPackets.length = 0;
+            dispatchWindowMouseMove(pCx, pCy - 120); // UP
+            dispatchWindowMouseMove(pCx, pCy - 140); // still UP -> deduped
+            dispatchWindowMouseMove(pCx - 120, pCy); // LEFT
+            const aimAfterMouse = sentPackets.filter((p) => p.type === "AIM").map((p) => p.direction);
+
+            // 2. Arrow key overrides aim, and stationary mousemove at same coords must NOT override Arrow key
+            sentPackets.length = 0;
+            dispatchWindowKey("ArrowDown", "ArrowDown", false);
+            dispatchWindowMouseMove(pCx - 120, pCy); // identical coords -> ignored!
+            const aimAfterArrowAndStationaryMouse = sentPackets.filter((p) => p.type === "AIM").map((p) => p.direction);
+            const curAimDir = state.gdLocalAimDir;
+
+            // 3. Clicking a shop button must NOT fire a laser or engage lmbHeld
+            sentPackets.length = 0;
+            setNowSec(15.0);
+            dispatchWindowMouseDown(0, el.btnMedkit);
+            const shotsOnShopBtn = sentPackets.filter((p) => p.type === "SHOOT").length;
+            const lmbHeldOnShopBtn = state.lmbHeld;
+
+            // 4. Rapid LMB clicks on board fire up to 10 shots/s
+            sentPackets.length = 0;
+            for (let i = 0; i < 10; i++) {
+              setNowSec(20.0 + i * 0.10);
+              dispatchWindowMouseDown(0, el.canvas);
+              dispatchWindowMouseUp(0);
+            }
+            const rapidLmbShots = sentPackets.filter((p) => p.type === "SHOOT").length;
+
+            // 5. Holding LMB on board auto-fires at 3 shots/s (1/3s) and stops on mouseup
+            sentPackets.length = 0;
+            setNowSec(30.0);
+            dispatchWindowMouseDown(0, el.canvas);
+            const lmbInitial = sentPackets.filter((p) => p.type === "SHOOT").length;
+            setNowSec(30.0 + 1 / 3 - 0.02);
+            processHeldInputs(30.0 + 1 / 3 - 0.02);
+            const lmbBeforeThird = sentPackets.filter((p) => p.type === "SHOOT").length;
+            setNowSec(30.0 + 1 / 3);
+            processHeldInputs(30.0 + 1 / 3);
+            const lmbAtThird = sentPackets.filter((p) => p.type === "SHOOT").length;
+            dispatchWindowMouseUp(0);
+            setNowSec(32.0);
+            processHeldInputs(32.0);
+            const lmbAfterUp = sentPackets.filter((p) => p.type === "SHOOT").length;
+
+            return {
+              aimAfterMouse,
+              aimAfterArrowAndStationaryMouse,
+              curAimDir,
+              shotsOnShopBtn,
+              lmbHeldOnShopBtn,
+              rapidLmbShots,
+              lmbInitial,
+              lmbBeforeThird,
+              lmbAtThird,
+              lmbAfterUp,
+            };
+            """,
+        )
+        self.assertEqual(res["aimAfterMouse"], ["UP", "LEFT"])
+        self.assertEqual(res["aimAfterArrowAndStationaryMouse"], ["DOWN"])
+        self.assertEqual(res["curAimDir"], "DOWN")
+        self.assertEqual(res["shotsOnShopBtn"], 0)
+        self.assertFalse(res["lmbHeldOnShopBtn"])
+        self.assertEqual(res["rapidLmbShots"], 10)
+        self.assertEqual(res["lmbInitial"], 1)
+        self.assertEqual(res["lmbBeforeThird"], 1)
+        self.assertEqual(res["lmbAtThird"], 2)
+        self.assertEqual(res["lmbAfterUp"], 2)
 
     def test_gd_shop_hotkeys_digit_and_numpad(self) -> None:
         res = _run_node_eval(
@@ -1408,7 +1666,7 @@ class WebClientTests(unittest.TestCase):
         )
         for cue in ("stray_spawn", "ally_hit_poi", "enemy_hit_poi", "player_hurt"):
             self.assertIn(cue, res["volumes"])
-        self.assertAlmostEqual(res["volumes"]["stray_spawn"], 0.65, places=2)
+        self.assertAlmostEqual(res["volumes"]["stray_spawn"], 0.38, places=2)
         self.assertIsNotNone(res["wavSources"])
         self.assertIn("stray_spawn.wav", res["wavSources"].get("stray_spawn", ""))
         self.assertEqual(res["afterEventsAndTeammateHit"], ["ally_hit_poi", "enemy_hit_poi", "stray_spawn"])

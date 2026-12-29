@@ -27,9 +27,9 @@ GD_LASER_DURATION = 0.18
 GD_UNIT_SPAWN_SEC = 0.28
 GD_MEDKIT_CD_MAX = 30.0
 GD_ALLY_BUY_CD_MAX = 2.0
-GD_MEDKIT_YELLOW_COST = 250
+GD_MEDKIT_YELLOW_COST = 50
 GD_MEDKIT_RED_COST = 1
-GD_ALLY_YELLOW_COST = 100
+GD_ALLY_YELLOW_COST = 20
 
 GD_DIFFICULTY_MAX_LIVES = {
     protocol.GD_DIFF_EASY: 3,
@@ -300,16 +300,16 @@ def draw_poi_overlay(
 
     if not (0 <= gx < n and 0 <= gy < n):
         return
-    cell_w = max(4, edges[gx + 1] - edges[gx])
-    cell_h = max(4, edges[gy + 1] - edges[gy])
+    board_px = (edges[-1] - edges[0]) if len(edges) >= 2 else n * 16
+    uniform_cell = max(4, board_px // max(1, n))
     fcx = bx + (edges[gx] + edges[gx + 1]) // 2
     fcy = by + (edges[gy] + edges[gy + 1]) // 2 + 1
-    flag_size = max(10, int(min(cell_w, cell_h) * (1.25 if cell_w < 18 else 0.95)))
+    flag_size = max(10, int(uniform_cell * 1.20))
     draw_minesweeper_flag(surf, fcx, fcy, flag_size, flag_col=flag_col, pole_col=GD_POLE_WHITE)
 
     # Small simple HP / capture bar directly above flag (no % text)
-    bw = max(18, int(cell_w * 1.25))
-    bh = 5 if cell_h < 18 else 6
+    bw = max(18, int(uniform_cell * 1.25))
+    bh = 5 if uniform_cell < 18 else 6
     bar_y = max(zone.y + 2, by + edges[gy] - bh - 2)
     bar_r = pygame.Rect(fcx - bw // 2, bar_y, bw, bh)
     pygame.draw.rect(surf, (10, 10, 12), bar_r)

@@ -1471,8 +1471,9 @@
     const GD_DIFF_MAX_LIVES = { EASY: 3, MEDIUM: 2, HARD: 1 };
     const GD_PULSE_SPEED_BY_DIFF = { EASY: 2.0, MEDIUM: 3.0, HARD: 5.0 };
     const HOLD_MOVE_DELAY_SEC = 0.35;
-    const HOLD_MOVE_INTERVAL_SEC = 0.25;
-    const HOLD_SHOOT_INTERVAL_SEC = 0.50;
+    const HOLD_MOVE_INTERVAL_SEC = 1 / 6;
+    const HOLD_SHOOT_INTERVAL_SEC = 1 / 3;
+    const GD_SHOOT_COOLDOWN_SEC = 0.10;
     const GD_ALLY_TILE_COLOR = "rgb(27, 83, 108)";
     const GD_ENEMY_GREEN_BASE = "rgb(36, 98, 44)";
     const GD_ENEMY_GREEN_PULSE = "rgb(78, 188, 84)";
@@ -1488,9 +1489,9 @@
     const GD_HEAL_GREEN = "#4ade80";
     const GD_LASER_DURATION = 0.18;
     const GD_MEDKIT_CD_MAX = 30.0;
-    const GD_MEDKIT_YELLOW_COST = 250;
+    const GD_MEDKIT_YELLOW_COST = 50;
     const GD_MEDKIT_RED_COST = 1;
-    const GD_ALLY_YELLOW_COST = 100;
+    const GD_ALLY_YELLOW_COST = 20;
     const GD_ALLY_BUY_CD_MAX = 2.0;
     const GD_UNIT_SPAWN_SEC = 0.28;
     const GD_JAMMED_CARET_COLOR = "#f87171";
@@ -2232,15 +2233,14 @@
       ctx.strokeRect(zx + 1, zy + 1, Math.max(2, zw - 2), Math.max(2, zh - 2));
 
       if (gx < 0 || gx >= n || gy < 0 || gy >= n) return;
-      const cellW = Math.max(4, edges[gx + 1] - edges[gx]);
-      const cellH = Math.max(4, edges[gy + 1] - edges[gy]);
+      const uniCell = Math.max(4, Math.floor((edges[n] || 0) / Math.max(1, n)));
       const fcx = bx + (edges[gx] + edges[gx + 1]) / 2;
       const fcy = by + (edges[gy] + edges[gy + 1]) / 2 + 1;
-      const flagSz = Math.max(10, Math.round(Math.min(cellW, cellH) * (cellW < 18 ? 1.25 : 0.95)));
+      const flagSz = Math.max(10, Math.floor(uniCell * 1.20));
       drawMinesweeperFlag(ctx, fcx, fcy, flagSz, flagCol, GD_POLE_WHITE);
 
-      const bw = Math.max(18, Math.round(cellW * 1.25));
-      const bh = cellH < 18 ? 5 : 6;
+      const bw = Math.max(18, Math.round(uniCell * 1.25));
+      const bh = uniCell < 18 ? 5 : 6;
       const barX = Math.round(fcx - bw / 2);
       const barY = Math.max(zy + 2, by + edges[gy] - bh - 2);
       ctx.fillStyle = "#0a0a0c";
@@ -2290,7 +2290,7 @@
           ko: 0.80,
           revive: 0.82,
           defeat: 0.78,
-          stray_spawn: 0.65,
+          stray_spawn: 0.38,
           ally_hit_poi: 0.78,
           enemy_hit_poi: 0.80,
           player_hurt: 0.82,
@@ -2452,6 +2452,10 @@
       moveRepeatNextAt: 0,
       spaceHeld: false,
       spaceRepeatNextAt: 0,
+      lmbHeld: false,
+      lmbRepeatNextAt: 0,
+      gdLastMouseClient: null,
+      lastBoardRect: null,
       escConfirmUntil: 0,
 
       // Canvas caches
@@ -2480,6 +2484,9 @@
       gdLocalAimDir: "RIGHT",
       gdLocalAimTs: 0,
       gdLastLocalShotT: -10,
+      gdPendingLocalShots: 0,
+      gdAimTokens: 4,
+      gdAimTokenTs: 0,
       gdAllyCacheCanvas: null,
       gdAllyCacheKey: "",
       gdAllyDirtyAdd: [],
@@ -3289,7 +3296,9 @@
             }
             if (!initial) {
               const isMine = ev.player_id === state.localPlayerId;
-              if (!(isMine && (now - state.gdLastLocalShotT) < 0.19)) {
+              if (isMine && state.gdPendingLocalShots > 0) {
+                state.gdPendingLocalShots -= 1;
+              } else {
                 sfx.play("laser", isMine ? 1.0 : 0.40);
               }
             }
@@ -3366,6 +3375,9 @@
       state.gdLocalAimDir = "RIGHT";
       state.gdLocalAimTs = 0;
       state.gdLastLocalShotT = -10;
+      state.gdPendingLocalShots = 0;
+      state.gdAimTokens = 4;
+      state.gdAimTokenTs = 0;
       state.gdAllyCacheCanvas = null;
       state.gdAllyCacheKey = "";
       state.gdAllyDirtyAdd = [];
@@ -3375,6 +3387,8 @@
       state.gdHpAnimLastSec = null;
       state.gdLastLocalHp = null;
       state.gdLastHurtSfxAt = 0;
+      state.gdLastMouseClient = null;
+      state.lastBoardRect = null;
     }
 
     function applyGdState(gd, now) {
@@ -4153,6 +4167,7 @@
       const cellPx = boardPx / n;
       const edges = Array.from({ length: n + 1 }, (_, i) => Math.round((i * boardPx) / n));
       const now = performance.now() / 1000;
+      state.lastBoardRect = { bx, by, boardPx, n };
 
       // 1. Base Floor
       ctx.fillStyle = rgbStr(FLOOR_RGB);
@@ -4211,7 +4226,7 @@
           }
         }
 
-        // Purposeful active pulses traveling at constant speed with a 4-tile glowing trail
+        // Purposeful active pulses traveling at constant speed (1-tile head only, hidden inside POI zones)
         if (state.gdPulses.length > 0) {
           const dtPulse = Math.max(0, now - state.gdLastStateAt);
           const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 3.0;
@@ -4227,18 +4242,27 @@
             const estDur = steps / speedTps;
             const liveProg = Math.max(0, Math.min(1, prog0 + dtPulse / estDur));
             const headIdx = Math.min(numPts - 1, Math.max(0, Math.round(liveProg * (numPts - 1))));
-            for (const idx of [headIdx, headIdx - 1, headIdx - 2, headIdx - 3]) {
-              if (idx < 0 || idx >= numPts) continue;
-              const pxTile = Number(flat[idx * 2]);
-              const pyTile = Number(flat[idx * 2 + 1]);
-              if (pxTile >= 0 && pxTile < n && pyTile >= 0 && pyTile < n) {
-                ctx.fillRect(
-                  bx + edges[pxTile],
-                  by + edges[pyTile],
-                  edges[pxTile + 1] - edges[pxTile],
-                  edges[pyTile + 1] - edges[pyTile]
-                );
+            const pxTile = Number(flat[headIdx * 2]);
+            const pyTile = Number(flat[headIdx * 2 + 1]);
+            if (pxTile < 0 || pxTile >= n || pyTile < 0 || pyTile >= n) continue;
+            let inPoi = false;
+            for (const poi of state.gdPois) {
+              if (!poi || typeof poi !== "object") continue;
+              const r = poi.radius != null
+                ? Number(poi.radius)
+                : (poi.span != null ? Math.floor(Number(poi.span) / 2) : (poi.is_center ? 2 : 1));
+              if (Math.abs(pxTile - Number(poi.x || 0)) <= r && Math.abs(pyTile - Number(poi.y || 0)) <= r) {
+                inPoi = true;
+                break;
               }
+            }
+            if (!inPoi) {
+              ctx.fillRect(
+                bx + edges[pxTile],
+                by + edges[pyTile],
+                edges[pxTile + 1] - edges[pxTile],
+                edges[pyTile + 1] - edges[pyTile]
+              );
             }
           }
         }
@@ -4641,6 +4665,8 @@
       state.moveRepeatNextAt = 0;
       state.spaceHeld = false;
       state.spaceRepeatNextAt = 0;
+      state.lmbHeld = false;
+      state.lmbRepeatNextAt = 0;
     }
 
     function processHeldInputs(nowSec) {
@@ -4648,13 +4674,13 @@
       const me = localGamePlayer();
       if (me && (me.escaped || me.knocked_out)) return;
 
-      if (state.heldMoveKeys.length > 0 && nowSec >= state.moveRepeatNextAt) {
+      if (state.heldMoveKeys.length > 0 && nowSec + 1e-6 >= state.moveRepeatNextAt) {
         const top = state.heldMoveKeys[state.heldMoveKeys.length - 1];
         state.moveRepeatNextAt = nowSec + HOLD_MOVE_INTERVAL_SEC;
         sendMove(top.dir, nowSec);
       }
 
-      if (state.gamemode === MODE_GROUND && state.spaceHeld && nowSec >= state.spaceRepeatNextAt) {
+      if (state.gamemode === MODE_GROUND && (state.spaceHeld || state.lmbHeld) && nowSec + 1e-6 >= state.spaceRepeatNextAt) {
         state.spaceRepeatNextAt = nowSec + HOLD_SHOOT_INTERVAL_SEC;
         sendShoot(nowSec);
       }
@@ -4706,28 +4732,39 @@
       sendPacket({ type: "MOVE", direction: dir });
     }
 
-    function sendAim(dir) {
+    function sendAim(dir, fromMouse = false) {
       if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
       if (!DIRECTIONS[dir]) return;
       if (state.gdLocalAimDir === dir) return;
+      const nowSec = performance.now() / 1000;
       state.gdLocalAimDir = dir;
-      state.gdLocalAimTs = performance.now() / 1000;
+      state.gdLocalAimTs = nowSec;
       const me = localGamePlayer();
       if (me) me.aim_dir = dir;
+      if (fromMouse) {
+        if (state.gdAimTokenTs > 0) {
+          state.gdAimTokens = Math.min(4, state.gdAimTokens + Math.max(0, nowSec - state.gdAimTokenTs) * 25);
+        }
+        state.gdAimTokenTs = nowSec;
+        if (state.gdAimTokens < 1) return;
+        state.gdAimTokens -= 1;
+      }
       sendPacket({ type: "AIM", direction: dir });
     }
 
     function sendShoot(nowSec = performance.now() / 1000) {
       if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
       if (state.serverCountdown > 0) return;
+      if ((nowSec - state.gdLastLocalShotT) < GD_SHOOT_COOLDOWN_SEC - 1e-6) return;
       const me = localGamePlayer();
-      if (me && (me.knocked_out || Number(me.reload_cd || 0) > 0)) return;
+      if (me && me.knocked_out) return;
       if (me && state.gdEnemyTiles.has(`${Number(me.x)},${Number(me.y)}`)) {
         sfx.play("move_fail");
         return;
       }
       const aimDir = state.gdLocalAimDir || (me && me.aim_dir) || "RIGHT";
       state.gdLastLocalShotT = nowSec;
+      state.gdPendingLocalShots = Math.min(8, state.gdPendingLocalShots + 1);
       sfx.play("laser");
       sendPacket({ type: "SHOOT", direction: aimDir });
     }
@@ -4990,6 +5027,55 @@
             state.moveRepeatNextAt = 0;
           }
         }
+      }
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
+      if (state.serverCountdown > 0) return;
+      const me = localGamePlayer();
+      if (!me || me.knocked_out) return;
+      const cx = Number(e.clientX);
+      const cy = Number(e.clientY);
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
+      const prev = state.gdLastMouseClient;
+      if (prev && prev[0] === cx && prev[1] === cy) return;
+      state.gdLastMouseClient = [cx, cy];
+      const br = state.lastBoardRect;
+      if (!br || br.boardPx <= 0 || br.n <= 0) return;
+      const rect = el.canvas.getBoundingClientRect();
+      const mx = cx - rect.left;
+      const my = cy - rect.top;
+      const cell = br.boardPx / br.n;
+      const pCx = br.bx + (Number(me.x || 0) + 0.5) * cell;
+      const pCy = br.by + (Number(me.y || 0) + 0.5) * cell;
+      const dx = mx - pCx;
+      const dy = my - pCy;
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+      const dir = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? "RIGHT" : "LEFT") : (dy >= 0 ? "DOWN" : "UP");
+      sendAim(dir, true);
+    });
+
+    window.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select, .gd-shop-row")) {
+        return;
+      }
+      if (state.serverCountdown > 0) return;
+      const me = localGamePlayer();
+      if (!me || me.knocked_out) return;
+      sfx.unlock();
+      const nowSec = performance.now() / 1000;
+      state.lmbHeld = true;
+      state.spaceRepeatNextAt = nowSec + HOLD_SHOOT_INTERVAL_SEC;
+      sendShoot(nowSec);
+    });
+
+    window.addEventListener("mouseup", (e) => {
+      if (e.button === 0 || e.button === undefined) {
+        state.lmbHeld = false;
+        state.lmbRepeatNextAt = 0;
       }
     });
 

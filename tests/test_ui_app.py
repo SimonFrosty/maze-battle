@@ -453,6 +453,7 @@ class HeadlessUIAppTests(unittest.TestCase):
 
         # During countdown (10.5 < 13.0): movement is ignored silently without move_fail
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=10.5)
+        self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_d))
         self.assertEqual(moves_sent, [])
         self.assertNotIn("move_fail", played)
         self.assertNotIn("move", played)
@@ -1287,7 +1288,7 @@ class HeadlessUIAppTests(unittest.TestCase):
                         {
                             "player_id": "p1", "username": "Simon", "slot": 0, "x": 6, "y": 5, "score": 0,
                             "escaped": False, "escape_ms": None, "hp": 100.0, "lives": 2, "knocked_out": False,
-                            "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 150, "red_coins": 1,
+                            "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 35, "red_coins": 1,
                             "medkit_cd": 0.0, "ally_buy_cd": 0.0, "can_paint": True,
                             "kills": 0, "tiles_cleansed": 0, "pois_captured": 0, "revives": 0,
                         }
@@ -1330,7 +1331,7 @@ class HeadlessUIAppTests(unittest.TestCase):
         # Render after 0.28s spawn finishes (now=20.35), with p1 moved off (6,5) so pulse pixel check is unobstructed
         self.app.game_players[0]["x"] = 1
         self.app.game_players[0]["y"] = 1
-        # Keep pulse strictly at (3,5) head on 5-tile path (head_idx=4 -> 4-tile trail covers indices 4,3,2,1; index 0 (7,5) stays GREEN_BASE)
+        # Keep pulse strictly at (3,5) head on 5-tile path (1-block pulse only: ONLY (3,5) glows GREEN_PULSE; trailing (4..7,5) stay GREEN_BASE)
         self.app.gd_pulses = [[1, 1.0, [7, 5, 6, 5, 5, 5, 4, 5, 3, 5]]]
         self.app._gd_pulses_updated_at = 20.35
         self.app.render_frame(20.35)
@@ -1345,28 +1346,28 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(self.app.surface.get_at((u_cx, u_cy))[:3], gd_gfx.GD_ALLY_AI_FILL)
         self.assertEqual(self.app.surface.get_at((prev_cx, prev_cy))[:3], ui_app.FLOOR_BG)
 
-        # Active 4-tile pulse trail covers (3,5), (4,5), (5,5), (6,5) in GREEN_PULSE while (7,5) is calm GREEN_BASE
-        for tx_glow in (3, 4, 5, 6):
-            glow_px = self.app.surface.get_at((bx + edges[tx_glow] + 6, by + edges[5] + 6))[:3]
-            self.assertEqual(glow_px, gd_gfx.GD_ENEMY_GREEN_PULSE, f"Expected pulse glow on ({tx_glow}, 5)")
-        base_px = self.app.surface.get_at((bx + edges[7] + 6, by + edges[5] + 6))[:3]
-        self.assertEqual(base_px, gd_gfx.GD_ENEMY_GREEN_BASE)
+        # Single-tile pulse head (3,5) glows GREEN_PULSE while trailing (4,5), (5,5), (6,5), (7,5) stay calm GREEN_BASE
+        head_px = self.app.surface.get_at((bx + edges[3] + 6, by + edges[5] + 6))[:3]
+        self.assertEqual(head_px, gd_gfx.GD_ENEMY_GREEN_PULSE)
+        for tx_base in (4, 5, 6, 7):
+            base_px = self.app.surface.get_at((bx + edges[tx_base] + 6, by + edges[5] + 6))[:3]
+            self.assertEqual(base_px, gd_gfx.GD_ENEMY_GREEN_BASE, f"Expected GREEN_BASE on trailing tile ({tx_base}, 5)")
 
-        # 3. Dual Shop gating: 150Y + 1R -> Medkit (needs 250Y) DISABLED, Buy Ally (needs 100Y) ENABLED
+        # 3. Dual Shop gating: 35Y + 1R -> Medkit (needs 50Y) DISABLED, Buy Ally (needs 20Y) ENABLED
         med_btn = next(c for c in self.app.controls if c.cid == "btn_medkit")
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
-        self.assertFalse(med_btn.enabled, "Medkit requires 250 Yellow + 1 Red")
-        self.assertTrue(ally_btn.enabled, "Buy Ally requires 100 Yellow")
+        self.assertFalse(med_btn.enabled, "Medkit requires 50 Yellow + 1 Red")
+        self.assertTrue(ally_btn.enabled, "Buy Ally requires 20 Yellow")
         self.app._handle_mouse_click(ally_btn.rect.center)
         self.assertEqual(bought_ally, [True])
 
-        # Buy Ally disabled on cooldown or < 100Y; ALLY_BOUGHT plays SFX
+        # Buy Ally disabled on cooldown or < 20Y; ALLY_BOUGHT plays SFX
         self.app.game_players[0]["ally_buy_cd"] = 1.5
         self.app.render_frame(20.4)
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
         self.assertFalse(ally_btn.enabled)
         self.app.game_players[0]["ally_buy_cd"] = 0.0
-        self.app.game_players[0]["yellow_coins"] = 99
+        self.app.game_players[0]["yellow_coins"] = 19
         self.app.render_frame(20.5)
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
         self.assertFalse(ally_btn.enabled)
@@ -1398,24 +1399,24 @@ class HeadlessUIAppTests(unittest.TestCase):
         # Despawned unit 101 pruned from _gd_unit_spawn_at
         self.assertNotIn(101, self.app._gd_unit_spawn_at)
 
-    def test_constant_speed_four_tile_pulse_trail_scales_with_difficulty(self) -> None:
+    def test_single_tile_pulse_constant_speed_and_hidden_inside_poi_zones(self) -> None:
         import ui_gd_render as gd_gfx
 
         self.app.local_player_id = "p1"
         path_flat = []
         enemy_tiles = []
-        for x in range(10):
-            path_flat.extend([x, 4])
-            enemy_tiles.append([x, 4])
+        for x in range(12):
+            path_flat.extend([x, 5])
+            enemy_tiles.append([x, 5])
 
-        # EASY speed = 2.0 tiles/sec, 9 steps -> est_dur = 4.5s.
-        # At dt = 2.0s from progress=0.0 -> live_prog = 4/9 -> head_idx = 4 -> 4-tile trail covers x=4,3,2,1 (0 and 5+ are BASE).
+        # 3x3 POI at (1, 5) covers x=0..2; 5x5 center POI at (6, 5) covers x=4..8; x=3 and x=9..11 are outside POI zones.
+        # EASY speed = 2.0 tiles/sec, 11 steps -> est_dur = 5.5s.
         self.app._handle_game_start(
             {
                 "type": "GAME_START",
                 "gamemode": protocol.MODE_GROUND,
-                "grid_size": 10,
-                "walls": [[0] * 10 for _ in range(10)],
+                "grid_size": 12,
+                "walls": [[0] * 12 for _ in range(12)],
                 "start_tile": None,
                 "exit_tile": None,
                 "duration_sec": 0,
@@ -1423,7 +1424,10 @@ class HeadlessUIAppTests(unittest.TestCase):
                 "initial_painted": [],
                 "gd_init": {
                     "difficulty": protocol.GD_DIFF_EASY,
-                    "pois": [],
+                    "pois": [
+                        {"id": 0, "x": 1, "y": 5, "span": 3, "is_center": False, "owner": "ENEMY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
+                        {"id": 1, "x": 6, "y": 5, "span": 5, "is_center": True, "owner": "ENEMY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
+                    ],
                     "ally_tiles": [],
                     "enemy_tiles": enemy_tiles,
                     "max_enemy_level": 4,
@@ -1444,13 +1448,55 @@ class HeadlessUIAppTests(unittest.TestCase):
             },
             now=10.0,
         )
-        self.app.render_frame(12.0)  # dt = 2.0s at 2.0 tiles/sec -> head at x=4
+        # dt=1.0s at 2.0 tiles/sec -> head at x=2 (inside 3x3 POI zone) -> HIDDEN (stays GREEN_BASE)
+        self.app.render_frame(11.0)
         bx, by, board_px = self.app._last_board_rect
-        edges = [round(i * board_px / 10) for i in range(11)]
-        for x in (1, 2, 3, 4):
-            self.assertEqual(self.app.surface.get_at((bx + edges[x] + 6, by + edges[4] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_PULSE)
-        for x in (0, 5, 6):
-            self.assertEqual(self.app.surface.get_at((bx + edges[x] + 6, by + edges[4] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+        edges = [round(i * board_px / 12) for i in range(13)]
+        self.assertEqual(self.app.surface.get_at((bx + edges[2] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+
+        # dt=1.5s -> head at x=3 (just exited 3x3 POI zone) -> ONLY x=3 glows GREEN_PULSE
+        self.app.render_frame(11.5)
+        self.assertEqual(self.app.surface.get_at((bx + edges[3] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_PULSE)
+        self.assertEqual(self.app.surface.get_at((bx + edges[2] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+
+        # dt=2.5s -> head at x=5 (inside 5x5 center POI zone) -> HIDDEN (stays GREEN_BASE)
+        self.app.render_frame(12.5)
+        self.assertEqual(self.app.surface.get_at((bx + edges[5] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+
+        # dt=4.5s -> head at x=9 (exited 5x5 center POI zone) -> ONLY x=9 glows GREEN_PULSE, x=8 stays GREEN_BASE
+        self.app.render_frame(14.5)
+        self.assertEqual(self.app.surface.get_at((bx + edges[9] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_PULSE)
+        self.assertEqual(self.app.surface.get_at((bx + edges[8] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+
+    def test_uniform_poi_flag_icon_size_across_alternating_cell_widths(self) -> None:
+        import pygame
+        import ui_gd_render as gd_gfx
+
+        # 35x35 grid on 610px board -> edges alternate between 17px and 18px per cell
+        n = 35
+        board_px = 610
+        edges = [round(i * board_px / n) for i in range(n + 1)]
+        x_17 = next(i for i in range(3, n - 3) if edges[i + 1] - edges[i] == 17)
+        x_18 = next(i for i in range(3, n - 3) if edges[i + 1] - edges[i] == 18)
+
+        def _measure_flag_bbox(gx: int, gy: int) -> tuple[int, int]:
+            surf = pygame.Surface((board_px, board_px))
+            surf.fill((0, 0, 0))
+            poi = {"id": 0, "x": gx, "y": gy, "span": 3, "is_center": False, "owner": "NEUTRAL", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None}
+            gd_gfx.draw_poi_overlay(surf, 0, 0, edges, n, poi)
+            xs, ys = [], []
+            for py in range(max(0, edges[gy] - 8), min(board_px, edges[gy + 1] + 8)):
+                for px in range(max(0, edges[gx] - 8), min(board_px, edges[gx + 1] + 8)):
+                    c = surf.get_at((px, py))[:3]
+                    if c in (gd_gfx.GD_NEUTRAL_FLAG, gd_gfx.GD_POLE_WHITE):
+                        xs.append(px)
+                        ys.append(py)
+            self.assertTrue(xs and ys, f"Flag pixels missing at ({gx}, {gy})")
+            return (max(xs) - min(xs) + 1, max(ys) - min(ys) + 1)
+
+        bbox_17 = _measure_flag_bbox(x_17, x_17)
+        bbox_18 = _measure_flag_bbox(x_18, x_18)
+        self.assertEqual(bbox_17, bbox_18, f"Flag size drifted across 17px vs 18px cell: {bbox_17} != {bbox_18}")
 
     def test_hold_to_move_across_tiles_coloring_and_ground_defense_stops_on_keyup(self) -> None:
         import pygame
@@ -1468,7 +1514,7 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app.local_player_id = "p1"
         self.assertEqual(pygame.key.get_repeat(), (0, 0))
 
-        # 1. Tiles Coloring (Arrows + WASD both hold-move: immediate tap, 0.35s delay, then 0.25s interval)
+        # 1. Tiles Coloring (Arrows + WASD both hold-move: immediate tap, 0.35s delay, then 1/6s = 6 tiles/s interval)
         self.app._handle_game_start(
             {
                 "type": "GAME_START",
@@ -1498,23 +1544,23 @@ class HeadlessUIAppTests(unittest.TestCase):
         # Before 0.35s initial delay -> no repeat yet
         self.app.render_frame(2.30)
         self.assertEqual(moves, ["RIGHT"])
-        # At 0.35s -> 2nd move fires (update player x so prediction chain stays aligned)
+        # At 0.35s -> 2nd move fires
         self.app.game_players[0]["x"] = 2
         self.app.render_frame(2.35)
         self.assertEqual(moves, ["RIGHT", "RIGHT"])
-        # Before next 0.25s (2.55 < 2.60) -> no move yet
-        self.app.render_frame(2.55)
+        # Before next 1/6s (~0.1667s -> 2.50 < 2.5167) -> no move yet
+        self.app.render_frame(2.50)
         self.assertEqual(moves, ["RIGHT", "RIGHT"])
-        # At 2.60 -> 3rd move fires
+        # At 2.52 (>= 2.35 + 1/6) -> 3rd move fires (6 tiles/s)
         self.app.game_players[0]["x"] = 3
-        self.app.render_frame(2.60)
+        self.app.render_frame(2.52)
         self.assertEqual(moves, ["RIGHT", "RIGHT", "RIGHT"])
         # KEYUP stops hold-to-move cleanly
         self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_RIGHT, mod=0))
         self.app.render_frame(3.50)
         self.assertEqual(moves, ["RIGHT", "RIGHT", "RIGHT"])
 
-        # 2. Ground Defense: WASD hold-to-move works (latest held key wins) and stops on KEYUP
+        # 2. Ground Defense: WASD hold-to-move works (latest held key wins, 6 tiles/s) and stops on KEYUP
         moves.clear()
         self.app._handle_game_start(
             {
@@ -1550,16 +1596,16 @@ class HeadlessUIAppTests(unittest.TestCase):
         # 0.35s after pressing W -> repeats UP
         self.app.render_frame(6.45)
         self.assertEqual(moves, ["RIGHT", "UP", "UP"])
-        # Release W while still holding D -> resumes RIGHT on next 0.25s beat
+        # Release W while still holding D -> resumes RIGHT on next 1/6s beat (~6.62)
         self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_w, mod=0))
         self.app.game_players[0]["y"] = 3
-        self.app.render_frame(6.70)
+        self.app.render_frame(6.62)
         self.assertEqual(moves, ["RIGHT", "UP", "UP", "RIGHT"])
         self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_d, mod=0))
         self.app.render_frame(7.50)
         self.assertEqual(moves, ["RIGHT", "UP", "UP", "RIGHT"])
 
-    def test_rapid_tap_space_5_per_sec_vs_held_space_2_per_sec(self) -> None:
+    def test_rapid_tap_space_10_per_sec_vs_held_space_3_per_sec(self) -> None:
         import pygame
 
         shoots: list[str | None] = []
@@ -1600,26 +1646,130 @@ class HeadlessUIAppTests(unittest.TestCase):
             now=1.0,
         )
 
-        # Rapid tapping every 0.20s fires 5 shots/sec
-        for tap_t in (2.0, 2.2, 2.4, 2.6, 2.8):
+        # Rapid tapping every 0.10s fires 10 shots/sec
+        for i in range(10):
+            tap_t = 2.0 + i * 0.10
             self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=tap_t)
             self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_SPACE, mod=0))
-        self.assertEqual(len(shoots), 5)
+        self.assertEqual(len(shoots), 10)
 
-        # Holding Space fires immediately at 4.0, then every 0.50s (4.5, 5.0) = 2 shots/sec
+        # Holding Space fires immediately at 4.0, then every 1/3s (~4.34, ~4.68) = 3 shots/sec
         shoots.clear()
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=4.0)
         self.assertEqual(len(shoots), 1)
-        self.app.render_frame(4.45)
+        self.app.render_frame(4.30)
         self.assertEqual(len(shoots), 1)
-        self.app.render_frame(4.50)
+        self.app.render_frame(4.34)
         self.assertEqual(len(shoots), 2)
-        self.app.render_frame(4.95)
+        self.app.render_frame(4.65)
         self.assertEqual(len(shoots), 2)
-        self.app.render_frame(5.00)
+        self.app.render_frame(4.68)
         self.assertEqual(len(shoots), 3)
         self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_SPACE, mod=0))
         self.app.render_frame(6.00)
+        self.assertEqual(len(shoots), 3)
+
+    def test_ground_defense_mouse_aim_and_lmb_shoot_respecting_ui_buttons(self) -> None:
+        import pygame
+
+        aims: list[str] = []
+        shoots: list[str | None] = []
+        bought_ally: list[bool] = []
+
+        class StubGDClient:
+            def send_aim(self, direction: str) -> None:
+                aims.append(direction)
+
+            def send_shoot(self, direction: str | None = None) -> None:
+                shoots.append(direction)
+
+            def send_buy_ally_unit(self) -> None:
+                bought_ally.append(True)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubGDClient()
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [{"id": 0, "x": 1, "y": 5, "span": 3, "is_center": False, "owner": "ALLY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None}],
+                    "ally_tiles": [],
+                    "enemy_tiles": [],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 5, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 50, "red_coins": 1, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {"units": []},
+                },
+            },
+            now=1.0,
+        )
+        self.app.render_frame(1.0)
+        bx, by, board_px = self.app._last_board_rect
+        edges = [round(i * board_px / 10) for i in range(11)]
+        p_cx = bx + (edges[5] + edges[6]) // 2
+        p_cy = by + (edges[5] + edges[6]) // 2
+
+        # 1. Mouse motion aims in all 4 cardinal directions and deduplicates unchanged direction
+        self.app._handle_mouse_motion((p_cx, p_cy - 60), now=1.1)
+        self.app._handle_mouse_motion((p_cx + 2, p_cy - 80), now=1.12)  # still UP -> deduped!
+        self.app._handle_mouse_motion((p_cx - 60, p_cy), now=1.14)
+        self.app._handle_mouse_motion((p_cx, p_cy + 60), now=1.16)
+        self.app._handle_mouse_motion((p_cx + 60, p_cy), now=1.18)
+        self.assertEqual(aims, ["UP", "LEFT", "DOWN", "RIGHT"])
+
+        # 2. Stationary mouse does NOT override Arrow-key aiming
+        aims.clear()
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP, mod=0, unicode=""), now=1.2)
+        self.app._handle_mouse_motion((p_cx + 60, p_cy), now=1.25)  # same pos -> ignored!
+        self.assertEqual(self.app._gd_local_aim_dir, "UP")
+        self.assertEqual(aims, ["UP"])
+
+        # 3. Clicking a shop button buys instead of shooting
+        ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
+        self.app._handle_mouse_click(ally_btn.rect.center, now=1.3)
+        self.assertEqual(bought_ally, [True])
+        self.assertEqual(shoots, [])
+        self.assertFalse(self.app._lmb_shoot_held)
+
+        # 4. Clicking on the board shoots (10/s rapid clicks + 3/s held LMB, stops on MOUSEBUTTONUP)
+        board_pt = (p_cx + 40, p_cy)
+        for i in range(5):
+            t_click = 2.0 + i * 0.10
+            self.app._handle_mouse_click(board_pt, now=t_click)
+            self.app._handle_mouse_up(pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=board_pt))
+        self.assertEqual(len(shoots), 5)
+
+        shoots.clear()
+        self.app._handle_mouse_click(board_pt, now=3.0)
+        self.assertEqual(len(shoots), 1)
+        self.app.render_frame(3.30)
+        self.assertEqual(len(shoots), 1)
+        self.app.render_frame(3.34)
+        self.assertEqual(len(shoots), 2)
+        self.app.render_frame(3.68)
+        self.assertEqual(len(shoots), 3)
+        self.app._handle_mouse_up(pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=board_pt))
+        self.app.render_frame(5.0)
         self.assertEqual(len(shoots), 3)
 
     def test_ground_defense_shop_hotkeys_1_and_2_with_eligibility_gates(self) -> None:
@@ -1664,7 +1814,7 @@ class HeadlessUIAppTests(unittest.TestCase):
                     "type": "STATE_UPDATE",
                     "remaining_sec": 0.0,
                     "elapsed_ms": 0,
-                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 300, "red_coins": 2, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 50, "red_coins": 1, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
                     "fruits": [],
                     "waves_left": 0,
                     "unpainted_left": 0,
@@ -1676,7 +1826,7 @@ class HeadlessUIAppTests(unittest.TestCase):
         )
         played.clear()
 
-        # Eligible: K_1 and K_KP1 trigger Medkit; K_2 and K_KP2 trigger Buy Ally
+        # Eligible at 50Y + 1R: K_1 and K_KP1 trigger Medkit; K_2 and K_KP2 trigger Buy Ally
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, mod=0, unicode="1"), now=2.0)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_KP1, mod=0, unicode="1"), now=2.1)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, mod=0, unicode="2"), now=2.2)
@@ -1685,16 +1835,20 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(len(allies), 2)
         self.assertEqual(played.count("button"), 4)
 
-        # Ineligible states: insufficient coins, cooldown, or 10/POI ally cap block hotkeys silently
+        # Ineligible states: <50Y for medkit, <20Y or 10/POI cap for buy ally
         medkits.clear()
         allies.clear()
         played.clear()
-        self.app.game_players[0]["yellow_coins"] = 200  # <250 for medkit
+        self.app.game_players[0]["yellow_coins"] = 49  # <50 for medkit
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, mod=0, unicode="1"), now=2.4)
         self.assertEqual(medkits, [])
 
         self.app.gd_units = [[300 + i, 0, 1, 1, 5, 1, 5, 0.0] for i in range(10)]  # at 10/POI cap
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, mod=0, unicode="2"), now=2.5)
+        self.assertEqual(allies, [])
+        self.app.gd_units = []
+        self.app.game_players[0]["yellow_coins"] = 19  # <20 for buy ally
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, mod=0, unicode="2"), now=2.6)
         self.assertEqual(allies, [])
         self.assertEqual(played, [])
 

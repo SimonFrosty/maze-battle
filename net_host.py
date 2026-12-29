@@ -38,7 +38,7 @@ _HANDSHAKE_TIMEOUT_SEC = 4.0
 _TICK_INTERVAL_SEC = 0.05       # 20 Hz authoritative simulation loop
 _HEARTBEAT_INTERVAL_SEC = 0.10  # 10 Hz timer/state heartbeat
 _MAX_CONCURRENT_SOCKETS = 24
-_MAX_CLIENT_FRAMES_PER_SEC = 50
+_MAX_CLIENT_FRAMES_PER_SEC = 100
 
 
 @dataclass(slots=True)
