@@ -830,11 +830,18 @@
       text-align: right;
     }
 
+    .gd-shop-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      width: 100%;
+    }
+
     .gd-medkit-btn {
       position: relative;
       width: 100%;
-      height: 98px;
-      padding: 6px 8px;
+      height: 102px;
+      padding: 6px 4px;
       background: #101614;
       border: 2px solid var(--text-success);
       color: var(--text-primary);
@@ -847,8 +854,18 @@
       user-select: none;
     }
 
+    .gd-medkit-btn.gd-ally-btn {
+      background: #0e141c;
+      border-color: var(--text-accent);
+    }
+
     .gd-medkit-btn:hover:not(:disabled) {
       background: #16221c;
+      border-color: var(--border-bright);
+    }
+
+    .gd-medkit-btn.gd-ally-btn:hover:not(:disabled) {
+      background: #142230;
       border-color: var(--border-bright);
     }
 
@@ -863,15 +880,15 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 14px;
-      font-size: 12px;
+      gap: 6px;
+      font-size: 11px;
       font-weight: 700;
     }
 
     .gd-medkit-cost-item {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
     }
 
     .gd-medkit-cd-shade {
@@ -892,7 +909,7 @@
       align-items: center;
       justify-content: center;
       font-family: var(--font-hero);
-      font-size: 20px;
+      font-size: 18px;
       color: var(--text-primary);
       text-shadow: 2px 2px 0 #0a0a0c;
       pointer-events: none;
@@ -1321,15 +1338,26 @@
             <div class="live-lb-rows" id="live-lb-rows"></div>
           </aside>
 
-          <button type="button" class="gd-medkit-btn hidden" id="btn-medkit" aria-label="Use Medkit">
-            <span id="gd-medkit-icon-slot"></span>
-            <span class="gd-medkit-cost">
-              <span class="gd-medkit-cost-item" id="gd-medkit-cost-y" style="color: var(--text-warn);"></span>
-              <span class="gd-medkit-cost-item" id="gd-medkit-cost-r" style="color: #f43f5e;"></span>
-            </span>
-            <span class="gd-medkit-cd-shade hidden" id="gd-medkit-cd-shade"></span>
-            <span class="gd-medkit-cd-text hidden" id="gd-medkit-cd-text"></span>
-          </button>
+          <div class="gd-shop-row hidden" id="gd-shop-row">
+            <button type="button" class="gd-medkit-btn hidden" id="btn-medkit" aria-label="Use Medkit">
+              <span id="gd-medkit-icon-slot"></span>
+              <span class="gd-medkit-cost">
+                <span class="gd-medkit-cost-item" id="gd-medkit-cost-y" style="color: var(--text-warn);"></span>
+                <span class="gd-medkit-cost-item" id="gd-medkit-cost-r" style="color: #f43f5e;"></span>
+              </span>
+              <span class="gd-medkit-cd-shade hidden" id="gd-medkit-cd-shade"></span>
+              <span class="gd-medkit-cd-text hidden" id="gd-medkit-cd-text"></span>
+            </button>
+
+            <button type="button" class="gd-medkit-btn gd-ally-btn hidden" id="btn-buy-ally" aria-label="Spawn Ally Reinforcement">
+              <span id="gd-ally-icon-slot"></span>
+              <span class="gd-medkit-cost">
+                <span class="gd-medkit-cost-item" id="gd-ally-cost-y" style="color: var(--text-warn);"></span>
+              </span>
+              <span class="gd-medkit-cd-shade hidden" id="gd-ally-cd-shade"></span>
+              <span class="gd-medkit-cd-text hidden" id="gd-ally-cd-text"></span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1451,6 +1479,12 @@
     const GD_HEAL_GREEN = "#4ade80";
     const GD_LASER_DURATION = 0.18;
     const GD_MEDKIT_CD_MAX = 30.0;
+    const GD_MEDKIT_YELLOW_COST = 250;
+    const GD_MEDKIT_RED_COST = 1;
+    const GD_ALLY_YELLOW_COST = 100;
+    const GD_ALLY_BUY_CD_MAX = 2.0;
+    const GD_UNIT_SPAWN_SEC = 0.28;
+    const GD_JAMMED_CARET_COLOR = "#f87171";
 
     const DENSITY_SPARSE = "SPARSE";
     const DENSITY_DENSE = "DENSE";
@@ -2005,6 +2039,38 @@
       return c;
     }
 
+    function createAllyShopIconCanvas() {
+      const w = 48;
+      const h = 40;
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      c.style.width = `${w}px`;
+      c.style.height = `${h}px`;
+      c.setAttribute("aria-hidden", "true");
+      const ctx = c.getContext("2d");
+      const cx = 22;
+      const cy = 22;
+      const r = 13;
+      ctx.fillStyle = GD_ALLY_AI_FILL;
+      ctx.strokeStyle = GD_ALLY_AI_RIM;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Crisp white '+' reinforcement badge at top-right
+      const bx = 37;
+      const by = 10;
+      ctx.fillStyle = "#0a0a0c";
+      ctx.fillRect(bx - 6, by - 2, 12, 4);
+      ctx.fillRect(bx - 2, by - 6, 4, 12);
+      ctx.fillStyle = "#f2f5fa";
+      ctx.fillRect(bx - 5, by - 1, 10, 2);
+      ctx.fillRect(bx - 1, by - 5, 2, 10);
+      return c;
+    }
+
     function drawMinesweeperFlag(ctx, cx, cy, size, flagCol, poleCol) {
       const cols = GD_FLAG_ART[0].length;
       const rows = GD_FLAG_ART.length;
@@ -2026,8 +2092,8 @@
       }
     }
 
-    function drawAimCaret(ctx, cx, cy, radius, direction, reloadReady) {
-      const col = reloadReady ? "#f2f5fa" : "#788494";
+    function drawAimCaret(ctx, cx, cy, radius, direction, reloadReady, jammed = false) {
+      const col = jammed ? GD_JAMMED_CARET_COLOR : (reloadReady ? "#f2f5fa" : "#788494");
       const dist = Math.max(4, radius + Math.max(3, Math.min(6, Math.floor(radius / 2) + 2)));
       const arm = Math.max(3, Math.min(5, Math.floor(radius / 2) + 1));
       const tipExt = Math.max(2, Math.min(3, arm - 1));
@@ -2178,67 +2244,6 @@
       ctx.strokeStyle = barCol;
       ctx.lineWidth = 1;
       ctx.strokeRect(barX + 0.5, barY + 0.5, bw - 1, bh - 1);
-    }
-
-    function computeEnemyBfsDistances(pois, enemyTiles, walls, gridSize) {
-      const dist = new Map();
-      if (!enemyTiles || enemyTiles.size === 0) return dist;
-      const n = Math.max(1, Number(gridSize) || 1);
-      const q = [];
-      let head = 0;
-
-      for (const poi of pois || []) {
-        if (!poi || String(poi.owner || "").toUpperCase() !== "ENEMY") continue;
-        const px = Number(poi.x || 0);
-        const py = Number(poi.y || 0);
-        const half = Math.floor(Math.max(1, Number(poi.span || 3)) / 2);
-        for (let dy = -half; dy <= half; dy++) {
-          for (let dx = -half; dx <= half; dx++) {
-            const tx = px + dx;
-            const ty = py + dy;
-            if (tx >= 0 && tx < n && ty >= 0 && ty < n) {
-              const k = `${tx},${ty}`;
-              if (!dist.has(k)) {
-                dist.set(k, 0);
-                q.push([tx, ty]);
-              }
-            }
-          }
-        }
-      }
-
-      if (q.length === 0) {
-        for (const k of enemyTiles) {
-          const [tx, ty] = k.split(",").map(Number);
-          dist.set(k, tx + ty);
-        }
-        return dist;
-      }
-
-      const steps = [[0, -1, WALL_UP], [1, 0, WALL_RIGHT], [0, 1, WALL_DOWN], [-1, 0, WALL_LEFT]];
-      while (head < q.length) {
-        const [cx, cy] = q[head++];
-        const curD = dist.get(`${cx},${cy}`);
-        const mask = walls[cy] && walls[cy][cx] != null ? walls[cy][cx] : 0;
-        for (const [dx, dy, bit] of steps) {
-          if (mask & bit) continue;
-          const nx = cx + dx;
-          const ny = cy + dy;
-          const nk = `${nx},${ny}`;
-          if (enemyTiles.has(nk) && !dist.has(nk)) {
-            dist.set(nk, curD + 1);
-            q.push([nx, ny]);
-          }
-        }
-      }
-
-      for (const k of enemyTiles) {
-        if (!dist.has(k)) {
-          const [tx, ty] = k.split(",").map(Number);
-          dist.set(k, tx + ty);
-        }
-      }
-      return dist;
     }
 
     // ------------------------------------------------------------------
@@ -2438,10 +2443,10 @@
       gdPois: [],
       gdAllyTiles: new Set(),
       gdEnemyTiles: new Set(),
-      gdEnemyDist: new Map(),
-      gdDistDirty: false,
+      gdPulses: [],
+      gdLastStateAt: 0,
       gdUnits: [],
-      gdUnitInterp: new Map(),
+      gdUnitSpawnAt: new Map(),
       gdRedCoins: [],
       gdHealBubbles: [],
       gdLasers: [],
@@ -2509,12 +2514,18 @@
       liveLeaderboard: document.getElementById("live-leaderboard"),
       liveLbHeader: document.getElementById("live-lb-header"),
       liveLbRows: document.getElementById("live-lb-rows"),
+      gdShopRow: document.getElementById("gd-shop-row"),
       btnMedkit: document.getElementById("btn-medkit"),
       gdMedkitIconSlot: document.getElementById("gd-medkit-icon-slot"),
       gdMedkitCostY: document.getElementById("gd-medkit-cost-y"),
       gdMedkitCostR: document.getElementById("gd-medkit-cost-r"),
       gdMedkitCdShade: document.getElementById("gd-medkit-cd-shade"),
       gdMedkitCdText: document.getElementById("gd-medkit-cd-text"),
+      btnBuyAlly: document.getElementById("btn-buy-ally"),
+      gdAllyIconSlot: document.getElementById("gd-ally-icon-slot"),
+      gdAllyCostY: document.getElementById("gd-ally-cost-y"),
+      gdAllyCdShade: document.getElementById("gd-ally-cd-shade"),
+      gdAllyCdText: document.getElementById("gd-ally-cd-text"),
       gameFooter: document.getElementById("game-footer"),
       btnAbortGame: document.getElementById("btn-abort-game"),
 
@@ -2620,7 +2631,9 @@
       el.gameFooter.classList.add("hidden");
       el.btnRevive.classList.add("hidden");
       el.gdLeftHud.classList.add("hidden");
+      el.gdShopRow.classList.add("hidden");
       el.btnMedkit.classList.add("hidden");
+      el.btnBuyAlly.classList.add("hidden");
       el.gameRightCol.classList.remove("is-gd");
       el.inputUsername.disabled = false;
       el.inputRoomCode.disabled = false;
@@ -2840,7 +2853,9 @@
       el.gameFooter.classList.add("hidden");
       el.btnRevive.classList.add("hidden");
       el.gdLeftHud.classList.add("hidden");
+      el.gdShopRow.classList.add("hidden");
       el.btnMedkit.classList.add("hidden");
+      el.btnBuyAlly.classList.add("hidden");
       el.gameRightCol.classList.remove("is-gd");
       resetLiveLeaderboard();
       resetGdState();
@@ -3091,8 +3106,6 @@
             if (Array.isArray(pt) && pt.length >= 2) state.gdEnemyTiles.add(`${Number(pt[0])},${Number(pt[1])}`);
           }
         }
-        state.gdEnemyDist = computeEnemyBfsDistances(state.gdPois, state.gdEnemyTiles, state.walls, n);
-        state.gdDistDirty = false;
       }
 
       if (pkt.state && typeof pkt.state === "object") {
@@ -3233,9 +3246,11 @@
               }
             }
           } else if (kind === "POI_CAPTURED") {
-            state.gdDistDirty = true;
             if (!initial) sfx.play("poi_capture");
           } else if (kind === "RED_COIN_COLLECTED" && !initial) {
+            const isMine = ev.player_id === state.localPlayerId;
+            sfx.play("coin", isMine ? 1.0 : 0.40);
+          } else if (kind === "ALLY_BOUGHT" && !initial) {
             const isMine = ev.player_id === state.localPlayerId;
             sfx.play("coin", isMine ? 1.0 : 0.40);
           } else if (kind === "MEDKIT_USED" && !initial) {
@@ -3287,10 +3302,10 @@
       state.gdPois = [];
       state.gdAllyTiles.clear();
       state.gdEnemyTiles.clear();
-      state.gdEnemyDist.clear();
-      state.gdDistDirty = false;
+      state.gdPulses = [];
+      state.gdLastStateAt = 0;
       state.gdUnits = [];
-      state.gdUnitInterp.clear();
+      state.gdUnitSpawnAt.clear();
       state.gdRedCoins = [];
       state.gdHealBubbles = [];
       state.gdLasers = [];
@@ -3306,14 +3321,7 @@
 
     function applyGdState(gd, now) {
       if (Array.isArray(gd.pois) && gd.pois.length > 0) {
-        const prevOwners = new Map(state.gdPois.map((p) => [p.id, p.owner]));
         state.gdPois = gd.pois;
-        for (const p of gd.pois) {
-          if (prevOwners.get(p.id) !== p.owner) {
-            state.gdDistDirty = true;
-            break;
-          }
-        }
       }
       if (Array.isArray(gd.ally_added)) {
         for (const pt of gd.ally_added) {
@@ -3341,51 +3349,39 @@
           }
         }
       }
-      let enemyChanged = false;
       if (Array.isArray(gd.enemy_added)) {
         for (const pt of gd.enemy_added) {
           if (Array.isArray(pt) && pt.length >= 2) {
-            const k = `${Number(pt[0])},${Number(pt[1])}`;
-            if (!state.gdEnemyTiles.has(k)) {
-              state.gdEnemyTiles.add(k);
-              enemyChanged = true;
-            }
+            state.gdEnemyTiles.add(`${Number(pt[0])},${Number(pt[1])}`);
           }
         }
       }
       if (Array.isArray(gd.enemy_removed)) {
         for (const pt of gd.enemy_removed) {
           if (Array.isArray(pt) && pt.length >= 2) {
-            const k = `${Number(pt[0])},${Number(pt[1])}`;
-            if (state.gdEnemyTiles.has(k)) {
-              state.gdEnemyTiles.delete(k);
-              enemyChanged = true;
-            }
+            state.gdEnemyTiles.delete(`${Number(pt[0])},${Number(pt[1])}`);
           }
         }
       }
-      if (enemyChanged) state.gdDistDirty = true;
+
+      if (Array.isArray(gd.pulses)) {
+        state.gdPulses = gd.pulses;
+        state.gdLastStateAt = now;
+      }
 
       if (Array.isArray(gd.units)) {
         state.gdUnits = gd.units;
         const alive = new Set();
         for (const u of gd.units) {
-          if (!Array.isArray(u) || u.length < 8) continue;
+          if (!Array.isArray(u) || u.length < 5) continue;
           const uid = Number(u[0]);
-          const ux = Number(u[3]);
-          const uy = Number(u[4]);
-          const px = Number(u[5]);
-          const py = Number(u[6]);
-          const spd = Math.max(0.2, Number(u[7]) || 0.75);
-          const dur = Math.min(1.5, Math.max(0.08, 1.0 / spd));
           alive.add(uid);
-          const prev = state.gdUnitInterp.get(uid);
-          if (!prev || prev.tx !== ux || prev.ty !== uy) {
-            state.gdUnitInterp.set(uid, { fx: px, fy: py, tx: ux, ty: uy, t0: now, dur });
+          if (!state.gdUnitSpawnAt.has(uid)) {
+            state.gdUnitSpawnAt.set(uid, now);
           }
         }
-        for (const uid of Array.from(state.gdUnitInterp.keys())) {
-          if (!alive.has(uid)) state.gdUnitInterp.delete(uid);
+        for (const uid of Array.from(state.gdUnitSpawnAt.keys())) {
+          if (!alive.has(uid)) state.gdUnitSpawnAt.delete(uid);
         }
       }
 
@@ -3399,7 +3395,9 @@
       const escaped = Boolean(state.gamemode === MODE_ESCAPE && me && me.escaped);
       el.escapeBanner.classList.toggle("hidden", !escaped);
       el.gdLeftHud.classList.toggle("hidden", !isGd);
+      el.gdShopRow.classList.toggle("hidden", !isGd);
       el.btnMedkit.classList.toggle("hidden", !isGd);
+      el.btnBuyAlly.classList.toggle("hidden", !isGd);
       el.gameRightCol.classList.toggle("is-gd", isGd);
       el.liveLbHeader.textContent = isGd ? "SQUAD" : "RANKINGS";
 
@@ -3454,10 +3452,13 @@
         el.gdYellowCoins.textContent = String(yCoins);
         el.gdRedCoins.textContent = String(rCoins);
 
-        // Update Bottom-Right Medkit Shop Button + PvZ Cooldown Curtain
+        // Update Bottom-Right Dual Shop Buttons + PvZ Cooldown Curtains
+        const hasAllyPoi = allyCnt > 0;
         const medCd = me ? Math.max(0, Number(me.medkit_cd || 0)) : 0;
-        const canBuy = Boolean(me && !isKo && medCd <= 0 && yCoins >= 100 && rCoins >= 1);
-        el.btnMedkit.disabled = !canBuy;
+        const canBuyMedkit = Boolean(
+          me && !isKo && hasAllyPoi && medCd <= 0 && yCoins >= GD_MEDKIT_YELLOW_COST && rCoins >= GD_MEDKIT_RED_COST
+        );
+        el.btnMedkit.disabled = !canBuyMedkit;
         if (medCd > 0) {
           const cdPct = Math.max(0, Math.min(100, (medCd / GD_MEDKIT_CD_MAX) * 100));
           el.gdMedkitCdShade.style.height = `${cdPct.toFixed(1)}%`;
@@ -3467,6 +3468,22 @@
         } else {
           el.gdMedkitCdShade.classList.add("hidden");
           el.gdMedkitCdText.classList.add("hidden");
+        }
+
+        const allyCd = me ? Math.max(0, Number(me.ally_buy_cd || 0)) : 0;
+        const canBuyAlly = Boolean(
+          me && !isKo && hasAllyPoi && allyCd <= 0 && yCoins >= GD_ALLY_YELLOW_COST
+        );
+        el.btnBuyAlly.disabled = !canBuyAlly;
+        if (allyCd > 0) {
+          const cdPct = Math.max(0, Math.min(100, (allyCd / GD_ALLY_BUY_CD_MAX) * 100));
+          el.gdAllyCdShade.style.height = `${cdPct.toFixed(1)}%`;
+          el.gdAllyCdShade.classList.remove("hidden");
+          el.gdAllyCdText.textContent = String(Math.max(1, Math.ceil(allyCd)));
+          el.gdAllyCdText.classList.remove("hidden");
+        } else {
+          el.gdAllyCdShade.classList.add("hidden");
+          el.gdAllyCdText.classList.add("hidden");
         }
       } else {
         el.hudTimer.style.fontSize = "";
@@ -4056,21 +4073,44 @@
         }
         ctx.drawImage(state.gdAllyCacheCanvas, bx, by);
 
-        // 2-shade minimalist pulsating zombie-green Enemy tiles (outward BFS wave, zero red dots)
-        if (state.gdDistDirty) {
-          state.gdEnemyDist = computeEnemyBfsDistances(state.gdPois, state.gdEnemyTiles, state.walls, n);
-          state.gdDistDirty = false;
-        }
-        const wavePhase = Math.floor(now * 4);
+        // Calm base shade for all Enemy infected tiles
+        ctx.fillStyle = GD_ENEMY_GREEN_BASE;
         for (const key of state.gdEnemyTiles) {
           const sep = key.indexOf(",");
           const tx = Number(key.slice(0, sep));
           const ty = Number(key.slice(sep + 1));
           if (tx >= 0 && tx < n && ty >= 0 && ty < n) {
-            const d = state.gdEnemyDist.get(key) ?? (tx + ty);
-            const mod = (((d - wavePhase) % 3) + 3) % 3;
-            ctx.fillStyle = mod === 0 ? GD_ENEMY_GREEN_PULSE : GD_ENEMY_GREEN_BASE;
             ctx.fillRect(bx + edges[tx], by + edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]);
+          }
+        }
+
+        // Purposeful active pulses traveling from Enemy POIs to frontier target tiles
+        if (state.gdPulses.length > 0) {
+          const dtPulse = Math.max(0, now - state.gdLastStateAt);
+          ctx.fillStyle = GD_ENEMY_GREEN_PULSE;
+          for (const pulse of state.gdPulses) {
+            if (!Array.isArray(pulse) || pulse.length < 3) continue;
+            const prog0 = Number(pulse[1] || 0);
+            const flat = pulse[2];
+            if (!Array.isArray(flat) || flat.length < 2) continue;
+            const numPts = Math.floor(flat.length / 2);
+            if (numPts <= 0) continue;
+            const estDur = Math.max(0.5, Math.min(1.0, 0.5 + 0.02 * numPts));
+            const liveProg = Math.max(0, Math.min(1, prog0 + dtPulse / estDur));
+            const headIdx = Math.min(numPts - 1, Math.max(0, Math.floor(liveProg * (numPts - 1))));
+            for (const idx of [headIdx, headIdx - 1]) {
+              if (idx < 0 || idx >= numPts) continue;
+              const pxTile = Number(flat[idx * 2]);
+              const pyTile = Number(flat[idx * 2 + 1]);
+              if (pxTile >= 0 && pxTile < n && pyTile >= 0 && pyTile < n) {
+                ctx.fillRect(
+                  bx + edges[pxTile],
+                  by + edges[pyTile],
+                  edges[pxTile + 1] - edges[pxTile],
+                  edges[pyTile + 1] - edges[pyTile]
+                );
+              }
+            }
           }
         }
       } else if (state.gamemode === MODE_TILES) {
@@ -4196,23 +4236,30 @@
         const allyR = Math.max(3, Math.round(cellPx * 0.28));
         const enemyR = Math.max(4, Math.round(cellPx * 0.34));
         for (const u of state.gdUnits) {
-          if (!Array.isArray(u) || u.length < 8) continue;
+          if (!Array.isArray(u) || u.length < 5) continue;
           const uid = Number(u[0]);
           const teamInt = Number(u[1]);
           const lvl = Number(u[2]);
-          let gxF = Number(u[3]);
-          let gyF = Number(u[4]);
-          const interp = state.gdUnitInterp.get(uid);
-          if (interp) {
-            const frac = interp.dur > 0 ? Math.max(0, Math.min(1, (now - interp.t0) / interp.dur)) : 1;
-            gxF = interp.fx + (interp.tx - interp.fx) * frac;
-            gyF = interp.fy + (interp.ty - interp.fy) * frac;
+          const ux = Number(u[3]);
+          const uy = Number(u[4]);
+          if (ux < 0 || ux >= n || uy < 0 || uy >= n) continue;
+          const ucx = bx + (edges[ux] + edges[ux + 1]) / 2;
+          const ucy = by + (edges[uy] + edges[uy + 1]) / 2;
+          const spawnT = state.gdUnitSpawnAt.get(uid);
+          const dtSpawn = spawnT !== undefined ? now - spawnT : GD_UNIT_SPAWN_SEC;
+          if (dtSpawn >= 0 && dtSpawn < GD_UNIT_SPAWN_SEC) {
+            const tNorm = Math.max(0, Math.min(1, dtSpawn / GD_UNIT_SPAWN_SEC));
+            const easeOut = 1 - Math.pow(1 - tNorm, 3);
+            const yOff = -14 * (1 - easeOut);
+            ctx.save();
+            ctx.globalAlpha = tNorm;
+            if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy + yOff, allyR);
+            else drawEnemyUnitShape(ctx, lvl, ucx, ucy + yOff, enemyR);
+            ctx.restore();
+          } else {
+            if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy, allyR);
+            else drawEnemyUnitShape(ctx, lvl, ucx, ucy, enemyR);
           }
-          if (gxF < -0.5 || gxF >= n + 0.5 || gyF < -0.5 || gyF >= n + 0.5) continue;
-          const ucx = bx + (gxF + 0.5) * cellPx;
-          const ucy = by + (gyF + 0.5) * cellPx;
-          if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy, allyR);
-          else drawEnemyUnitShape(ctx, lvl, ucx, ucy, enemyR);
         }
       }
 
@@ -4322,7 +4369,8 @@
           if (state.gamemode === MODE_GROUND) {
             const aimDir = isYou ? state.gdLocalAimDir : String(p.aim_dir || "RIGHT");
             const reloadReady = Number(p.reload_cd || 0) <= 0;
-            drawAimCaret(ctx, cx, cy, playerR, aimDir, reloadReady);
+            const jammed = state.gdEnemyTiles.has(`${px},${py}`);
+            drawAimCaret(ctx, cx, cy, playerR, aimDir, reloadReady, jammed);
           } else if (isYou && n >= 60) {
             ctx.strokeStyle = BORDER_BRIGHT;
             ctx.lineWidth = 1;
@@ -4520,6 +4568,10 @@
       if (state.serverCountdown > 0) return;
       const me = localGamePlayer();
       if (me && (me.knocked_out || Number(me.reload_cd || 0) > 0)) return;
+      if (me && state.gdEnemyTiles.has(`${Number(me.x)},${Number(me.y)}`)) {
+        sfx.play("move_fail");
+        return;
+      }
       const aimDir = state.gdLocalAimDir || (me && me.aim_dir) || "RIGHT";
       state.gdLastLocalShotT = performance.now() / 1000;
       sfx.play("laser");
@@ -4555,15 +4607,20 @@
       }
       el.gdYellowCoinIcon.appendChild(createPixelCoinCanvas(9, "yellow"));
       el.gdRedCoinIcon.appendChild(createPixelCoinCanvas(9, "red"));
-      el.gdMedkitIconSlot.appendChild(createMedkitCanvas(3));
+      el.gdMedkitIconSlot.appendChild(createMedkitCanvas(2));
       el.gdMedkitCostY.appendChild(createPixelCoinCanvas(6, "yellow"));
       const yLbl = document.createElement("span");
-      yLbl.textContent = "100";
+      yLbl.textContent = String(GD_MEDKIT_YELLOW_COST);
       el.gdMedkitCostY.appendChild(yLbl);
       el.gdMedkitCostR.appendChild(createPixelCoinCanvas(6, "red"));
       const rLbl = document.createElement("span");
-      rLbl.textContent = "1";
+      rLbl.textContent = String(GD_MEDKIT_RED_COST);
       el.gdMedkitCostR.appendChild(rLbl);
+      el.gdAllyIconSlot.appendChild(createAllyShopIconCanvas());
+      el.gdAllyCostY.appendChild(createPixelCoinCanvas(6, "yellow"));
+      const allyYLbl = document.createElement("span");
+      allyYLbl.textContent = String(GD_ALLY_YELLOW_COST);
+      el.gdAllyCostY.appendChild(allyYLbl);
     }
 
     initTitleLegend();
@@ -4648,6 +4705,12 @@
       if (state.screen !== "GAME" || state.gamemode !== MODE_GROUND || el.btnMedkit.disabled) return;
       sfx.play("button");
       sendPacket({ type: "USE_MEDKIT" });
+    });
+
+    el.btnBuyAlly.addEventListener("click", () => {
+      if (state.screen !== "GAME" || state.gamemode !== MODE_GROUND || el.btnBuyAlly.disabled) return;
+      sfx.play("button");
+      sendPacket({ type: "BUY_ALLY_UNIT" });
     });
 
     el.btnRevive.addEventListener("click", () => {

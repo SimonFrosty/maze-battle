@@ -194,6 +194,7 @@ class WebClientTests(unittest.TestCase):
         self.assertIn('id="live-leaderboard"', self.html)
         self.assertIn('id="btn-abort-game"', self.html)
         self.assertIn('id="btn-medkit"', self.html)
+        self.assertIn('id="btn-buy-ally"', self.html)
         self.assertIn('id="btn-revive"', self.html)
 
         # Minimalist Title declutter checks
@@ -541,7 +542,7 @@ class WebClientTests(unittest.TestCase):
             // 2. Ground Defense GAME_START + controls (WASD move, Arrows aim, Space shoot)
             handleGameStart(initPkt);
             const initEnemyCount = state.gdEnemyTiles.size;
-            const bfsSize = state.gdEnemyDist.size;
+            const bfsRemoved = typeof computeEnemyBfsDistances === "undefined";
             sentPackets.length = 0;
             playedCues.length = 0;
 
@@ -550,13 +551,23 @@ class WebClientTests(unittest.TestCase):
             // Move in an open direction from p1's spawn tile (POI interior is open in all directions)
             dispatchWindowKey("KeyD", "d");
 
-            // Knocked out blocks movement & shoot, and reveals #btn-revive when lives > 0
+            // Dual shop gating: 150Y + 1R -> Medkit (250Y+1R) DISABLED, Buy Ally (100Y) ENABLED
             const reviveHiddenAlive = el.btnRevive.classList.contains("hidden");
             state.gamePlayers[0].yellow_coins = 150;
             state.gamePlayers[0].red_coins = 2;
             state.gamePlayers[0].medkit_cd = 0;
+            state.gamePlayers[0].ally_buy_cd = 0;
+            renderHud();
+            const medkitDisabledAt150 = el.btnMedkit.disabled;
+            const buyAllyDisabledAt150 = el.btnBuyAlly.disabled;
+            el.btnBuyAlly.click();
+
+            // 260Y + 2R -> Medkit ENABLED; ally_buy_cd > 0 disables Buy Ally
+            state.gamePlayers[0].yellow_coins = 260;
+            state.gamePlayers[0].ally_buy_cd = 1.5;
             renderHud();
             const medkitDisabledReady = el.btnMedkit.disabled;
+            const buyAllyDisabledCd = el.btnBuyAlly.disabled;
             el.btnMedkit.click();
 
             state.gamePlayers[0].medkit_cd = 15;
@@ -572,18 +583,38 @@ class WebClientTests(unittest.TestCase):
             dispatchWindowKey("Space", " ");
             const pktsAfterKo = sentPackets.length;
 
-            // 3. Apply delta packet + drawMazeFrame + verify SFX & BFS
+            // 3. Jammed shooting on green infected tile plays move_fail and sends NO SHOOT
             state.gamePlayers[0].knocked_out = false;
+            state.gamePlayers[0].reload_cd = 0;
+            state.gdEnemyTiles.add("6,6");
+            state.gamePlayers[0].x = 6;
+            state.gamePlayers[0].y = 6;
+            playedCues.length = 0;
+            const pktsBeforeJammed = sentPackets.length;
+            dispatchWindowKey("Space", " ");
+            const jammedBlocked = sentPackets.length === pktsBeforeJammed;
+            const jammedCues = playedCues.slice();
+
+            // 4. Apply delta packet with pulses, new unit 505, ALLY_BOUGHT + drawMazeFrame
             playedCues.length = 0;
             deltaPkt.gd.ally_added = [[5, 5]];
             deltaPkt.gd.enemy_added = [[30, 17]];
+            deltaPkt.gd.pulses = [[7, 0.5, [31, 17, 30, 17]]];
+            deltaPkt.gd.units = [[505, 0, 1, 8, 8, 2, 8, 0.75]];
+            deltaPkt.events.push({{ kind: "ALLY_BOUGHT", player_id: "p1", poi_id: 0, x: 2, y: 17 }});
             applyStateUpdate(deltaPkt, false);
             drawMazeFrame();
             updateLiveLeaderboard(12.0);
             const hasAlly55 = state.gdAllyTiles.has("5,5");
             const hasEnemy3017 = state.gdEnemyTiles.has("30,17");
+            const pulseCount = state.gdPulses.length;
+            const hasSpawn505 = state.gdUnitSpawnAt.has(505);
+            const allyBoughtPlayedCoin = playedCues.includes("coin");
+            // Despawn unit 505 -> pruned from gdUnitSpawnAt
+            applyStateUpdate({{ ...deltaPkt, events: [], gd: {{ ...deltaPkt.gd, units: [] }} }}, false);
+            const prunedSpawn505 = !state.gdUnitSpawnAt.has(505);
 
-            // 4. Verify TILES_COLORING still allows Arrow keys to move!
+            // 5. Verify TILES_COLORING still allows Arrow keys to move!
             const tilesPktsStart = sentPackets.length;
             handleGameStart({{
               type: "GAME_START",
@@ -608,7 +639,7 @@ class WebClientTests(unittest.TestCase):
             dispatchWindowKey("ArrowRight", "ArrowRight");
             const tilesArrowPkts = sentPackets.slice(tilesPktsStart);
 
-            // 5. Ground Defense GAME_OVER victory & defeat post-game report
+            // 6. Ground Defense GAME_OVER victory & defeat post-game report
             playedCues.length = 0;
             handleGameOver({{
               type: "GAME_OVER",
@@ -636,22 +667,31 @@ class WebClientTests(unittest.TestCase):
             const defeatHeader = el.lbTitle.textContent;
             const defeatCue = playedCues[0];
 
-            // 6. Verify SoundBank volumes include all 7 new GD cues
+            // 7. Verify SoundBank volumes include all 7 new GD cues
             const sfxVolKeys = Object.keys(sfx.volumes);
 
             return {{
               gdLobbyTexts,
               gdMinPlayers,
               initEnemyCount,
-              bfsSize,
+              bfsRemoved,
               sentPackets,
               reviveHiddenAlive,
+              medkitDisabledAt150,
+              buyAllyDisabledAt150,
               medkitDisabledReady,
+              buyAllyDisabledCd,
               medkitDisabledCd,
               reviveHiddenKo,
               koBlockedInputs: pktsAfterKo === pktsBeforeKo,
+              jammedBlocked,
+              jammedCues,
               hasAlly55,
               hasEnemy3017,
+              pulseCount,
+              hasSpawn505,
+              prunedSpawn505,
+              allyBoughtPlayedCoin,
               tilesArrowPkts,
               winHeader,
               winTableTexts,
@@ -663,6 +703,7 @@ class WebClientTests(unittest.TestCase):
             """,
         )
         self.assertEqual(res["gdMinPlayers"], 1)
+        self.assertTrue(res["bfsRemoved"])
         self.assertIn("DIFFICULTY", res["gdLobbyTexts"])
         self.assertIn("HARD", res["gdLobbyTexts"])
         self.assertIn("NEUTRAL BASES", res["gdLobbyTexts"])
@@ -673,15 +714,25 @@ class WebClientTests(unittest.TestCase):
         self.assertIn({"type": "AIM", "direction": "UP"}, res["sentPackets"])
         self.assertIn({"type": "SHOOT", "direction": "UP"}, res["sentPackets"])
         self.assertIn({"type": "MOVE", "direction": "RIGHT"}, res["sentPackets"])
+        self.assertIn({"type": "BUY_ALLY_UNIT"}, res["sentPackets"])
         self.assertIn({"type": "USE_MEDKIT"}, res["sentPackets"])
         self.assertIn({"type": "REVIVE"}, res["sentPackets"])
         self.assertTrue(res["reviveHiddenAlive"])
+        self.assertTrue(res["medkitDisabledAt150"])
+        self.assertFalse(res["buyAllyDisabledAt150"])
         self.assertFalse(res["medkitDisabledReady"])
+        self.assertTrue(res["buyAllyDisabledCd"])
         self.assertTrue(res["medkitDisabledCd"])
         self.assertFalse(res["reviveHiddenKo"])
         self.assertTrue(res["koBlockedInputs"])
+        self.assertTrue(res["jammedBlocked"])
+        self.assertEqual(res["jammedCues"], ["move_fail"])
         self.assertTrue(res["hasAlly55"])
         self.assertTrue(res["hasEnemy3017"])
+        self.assertEqual(res["pulseCount"], 1)
+        self.assertTrue(res["hasSpawn505"])
+        self.assertTrue(res["prunedSpawn505"])
+        self.assertTrue(res["allyBoughtPlayedCoin"])
         self.assertIn({"type": "MOVE", "direction": "RIGHT"}, res["tilesArrowPkts"])
 
         self.assertIn("VICTORY — ALL BASES CAPTURED!", res["winHeader"])
