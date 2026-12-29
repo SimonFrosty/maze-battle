@@ -52,6 +52,45 @@ _GAMEMODE_CIDS = {
     protocol.MODE_GROUND: "set_gm_ground",
 }
 
+_GD_DEV_STAT_SPECS: tuple[tuple[str, str, bool], ...] = (
+    ("atk_cap", "RATIO", True),
+    ("enemy_lvl", "E-LVL", True),
+    ("stray_wave", "BATCH", True),
+    ("enemy_units", "E-AI", True),
+    ("ally_units", "A-AI", False),
+    ("pulses", "PULSE", False),
+    ("poi_timers", "SPAWN", False),
+    ("coverage", "TILES", False),
+    ("economy", "ECON", False),
+    ("server_perf", "ENG", False),
+)
+
+
+def _format_gd_dev_stat(key: str, stats: dict[str, Any] | None) -> str:
+    if not isinstance(stats, dict):
+        return "--"
+    if key == "atk_cap":
+        return f"ATK {int(stats.get('atk_pct', 0))}% / CAP {int(stats.get('cap_pct', 0))}%"
+    if key == "enemy_lvl":
+        return f"L{int(stats.get('enemy_level', 1))}/{int(stats.get('max_enemy_level', 5))} (UNIQ {int(stats.get('unique_enemy_pois', 0))})"
+    if key == "stray_wave":
+        return f"LAST {int(stats.get('last_stray_batch', 0))} | NEXT {float(stats.get('next_stray_sec', 0.0)):.1f}s"
+    if key == "enemy_units":
+        return f"POI {int(stats.get('enemy_poi_units', 0))}/{int(stats.get('enemy_poi_cap', 0))} | STR {int(stats.get('stray_units', 0))}/{int(stats.get('stray_cap', 0))}"
+    if key == "ally_units":
+        return f"{int(stats.get('ally_units', 0))}/{int(stats.get('ally_poi_cap', 0))} (BUY {int(stats.get('ally_buy_cap', 0))})"
+    if key == "pulses":
+        return f"{float(stats.get('pulse_rate', 0.0)):g}/s @ {float(stats.get('pulse_speed', 0.0)):g} | ACT {int(stats.get('active_pulses', 0))}"
+    if key == "poi_timers":
+        return f"E {float(stats.get('next_enemy_poi_spawn', 0.0)):.1f}s | A {float(stats.get('next_ally_poi_spawn', 0.0)):.1f}s"
+    if key == "coverage":
+        return f"E {float(stats.get('enemy_tile_pct', 0.0)):.1f}% | A {float(stats.get('ally_tile_pct', 0.0)):.1f}%"
+    if key == "economy":
+        return f"{float(stats.get('yellow_pool_rate', 0.0)):.1f}Y/s | RED {float(stats.get('next_red_coin_sec', 0.0)):.1f}s"
+    if key == "server_perf":
+        return f"{float(stats.get('tick_ms', 0.0)):.2f}ms | {str(stats.get('maze_kind', ''))[:4]}"
+    return "--"
+
 SPAWN_ANIM_SEC = 0.28
 COLLECT_ANIM_SEC = 0.25
 ESC_CONFIRM_WINDOW_SEC = 1.5
@@ -556,6 +595,11 @@ class MazeBattleApp:
         self.gd_enemy_tiles: set[tuple[int, int]] = set()
         self.gd_pulses: list[list[Any]] = []
         self._gd_pulses_updated_at: float = 0.0
+        self._gd_fading_pulses: list[dict[str, Any]] = []
+        self.gd_dev_stats: dict[str, Any] | None = None
+        self._dev_console_open: bool = False
+        self._dev_stat_toggles: dict[str, bool] = {k: default_on for k, _, default_on in _GD_DEV_STAT_SPECS}
+        self._last_dev_panel_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
         self.gd_units: list[list[Any]] = []
         self._gd_unit_spawn_at: dict[int, float] = {}
         self._gd_unit_motion: dict[int, dict[str, Any]] = {}
@@ -701,6 +745,9 @@ class MazeBattleApp:
         self.gd_enemy_tiles.clear()
         self.gd_pulses = []
         self._gd_pulses_updated_at = 0.0
+        self._gd_fading_pulses.clear()
+        self.gd_dev_stats = None
+        self._last_dev_panel_rect = pygame.Rect(0, 0, 0, 0)
         self.gd_units = []
         self._gd_unit_spawn_at.clear()
         self._gd_unit_motion.clear()
@@ -1186,6 +1233,10 @@ class MazeBattleApp:
                     self._gd_last_hurt_sfx_at = now
             self._gd_last_local_hp = cur_hp
 
+        dev_stats_pkt = pkt.get("dev_stats")
+        if isinstance(dev_stats_pkt, dict):
+            self.gd_dev_stats = dict(dev_stats_pkt)
+
         gd_pkt = pkt.get("gd")
         if self.gamemode == protocol.MODE_GROUND and isinstance(gd_pkt, dict):
             self._apply_gd_state(gd_pkt, now, initial=initial, events=pkt.get("events"))
@@ -1455,7 +1506,40 @@ class MazeBattleApp:
             self._spawn_gd_tile_rips(enemy_removed_pts, "ENEMY", self.gd_enemy_tiles, now, events=events)
 
         if isinstance(gd.get("pulses"), list):
-            self.gd_pulses = gd["pulses"]
+            new_pulses = gd["pulses"]
+            if not initial and self.gd_pulses:
+                new_pids = {
+                    int(p[0]) for p in new_pulses if isinstance(p, (list, tuple)) and len(p) >= 3
+                }
+                speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF.get(self.gd_difficulty, 3.0)
+                dt_prev = max(0.0, now - self._gd_pulses_updated_at)
+                for old_p in self.gd_pulses:
+                    if not isinstance(old_p, (list, tuple)) or len(old_p) < 3:
+                        continue
+                    old_pid = int(old_p[0])
+                    if old_pid in new_pids:
+                        continue
+                    coords = old_p[2]
+                    if not isinstance(coords, (list, tuple)):
+                        continue
+                    num_pts = len(coords) // 2
+                    if num_pts >= 2:
+                        head0 = min(float(num_pts - 1), float(old_p[1]) * (num_pts - 1) + dt_prev * speed_tps)
+                        self._gd_fading_pulses.append(
+                            {
+                                "pid": old_pid,
+                                "head0": head0,
+                                "start_at": now,
+                                "coords": list(coords),
+                            }
+                        )
+                self._gd_fading_pulses = [
+                    fp
+                    for fp in self._gd_fading_pulses
+                    if float(fp["head0"]) + max(0.0, now - float(fp["start_at"])) * speed_tps
+                    <= (len(fp["coords"]) // 2 - 1) + 3.05
+                ][-64:]
+            self.gd_pulses = new_pulses
             self._gd_pulses_updated_at = now
 
         units = gd.get("units")
@@ -1639,6 +1723,8 @@ class MazeBattleApp:
                     ctrl.on_activate()
                 return
         if self.screen == "GAME" and self.gamemode == protocol.MODE_GROUND:
+            if self._dev_console_open and self._last_dev_panel_rect.collidepoint(pos):
+                return
             ts = time.monotonic() if now is None else now
             if ts >= self._countdown_end_at:
                 me = self._local_game_player()
@@ -1678,6 +1764,9 @@ class MazeBattleApp:
                     self._show_toast("Press ESC again to leave match", 1.6)
                 return
             if self.gamemode == protocol.MODE_GROUND:
+                if self._is_gd_dev_console_available() and event.key in (pygame.K_F3, pygame.K_BACKQUOTE):
+                    self._dev_console_open = not self._dev_console_open
+                    return
                 if event.key in WASD_TO_DIRECTION:
                     if event.key in self._held_move_keys:
                         self._held_move_keys.remove(event.key)
@@ -1880,6 +1969,13 @@ class MazeBattleApp:
             self.client.send_shoot(aim_dir)
         except Exception:
             pass
+
+    def _is_gd_dev_console_available(self) -> bool:
+        return (
+            self.screen == "GAME"
+            and self.gamemode == protocol.MODE_GROUND
+            and (self.dev_mode or self.lobby_dev_mode or self.gd_dev_stats is not None)
+        )
 
     def _can_buy_gd_medkit(self, me: dict[str, Any] | None = None) -> bool:
         target = me if me is not None else self._local_game_player()
@@ -3233,24 +3329,14 @@ class MazeBattleApp:
         pulse_dt = max(0.0, now - self._gd_pulses_updated_at)
         speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF.get(self.gd_difficulty, 3.0)
         pulse_fx: dict[tuple[int, int], tuple[float, float]] = {}
-        for pulse in self.gd_pulses:
-            if not isinstance(pulse, (list, tuple)) or len(pulse) < 3:
-                continue
-            coords = pulse[2]
-            if not isinstance(coords, (list, tuple)) or len(coords) < 2:
-                continue
-            num_pts = len(coords) // 2
-            steps = max(1, num_pts - 1)
-            est_dur = steps / speed_tps
-            live_prog = max(0.0, min(1.0, float(pulse[1]) + pulse_dt / est_dur))
-            head_f = live_prog * (num_pts - 1)
-            max_idx = min(num_pts - 1, math.ceil(head_f))
-            for idx_pt in range(0, max_idx + 1):
-                lag = head_f - idx_pt
+
+        def _accum_pulse_fx(coords_seq: list[Any] | tuple[Any, ...], head_f_val: float, max_idx_inclusive: int) -> None:
+            for idx_pt in range(0, max_idx_inclusive + 1):
+                lag = head_f_val - idx_pt
                 if lag > 3.0 or lag < -0.35:
                     continue
-                px_p = int(coords[idx_pt * 2])
-                py_p = int(coords[idx_pt * 2 + 1])
+                px_p = int(coords_seq[idx_pt * 2])
+                py_p = int(coords_seq[idx_pt * 2 + 1])
                 if not (0 <= px_p < n and 0 <= py_p < n) or (px_p, py_p) in poi_zone_tiles or (px_p, py_p) not in self.gd_enemy_tiles:
                     continue
                 if lag <= 0.15:
@@ -3263,6 +3349,32 @@ class MazeBattleApp:
                     swell = 1.0
                 prev_g, prev_s = pulse_fx.get((px_p, py_p), (0.0, 1.0))
                 pulse_fx[(px_p, py_p)] = (max(prev_g, glow), max(prev_s, swell))
+
+        for pulse in self.gd_pulses:
+            if not isinstance(pulse, (list, tuple)) or len(pulse) < 3:
+                continue
+            coords = pulse[2]
+            if not isinstance(coords, (list, tuple)) or len(coords) < 2:
+                continue
+            num_pts = len(coords) // 2
+            steps = max(1, num_pts - 1)
+            est_dur = steps / speed_tps
+            live_prog = max(0.0, min(1.0, float(pulse[1]) + pulse_dt / est_dur))
+            head_f = live_prog * (num_pts - 1)
+            _accum_pulse_fx(coords, head_f, min(num_pts - 1, math.ceil(head_f)))
+
+        if self._gd_fading_pulses:
+            alive_fading: list[dict[str, Any]] = []
+            for fp in self._gd_fading_pulses:
+                coords = fp.get("coords")
+                if not isinstance(coords, (list, tuple)) or len(coords) < 4:
+                    continue
+                num_pts = len(coords) // 2
+                head_f = float(fp["head0"]) + max(0.0, now - float(fp["start_at"])) * speed_tps
+                if head_f <= (num_pts - 1) + 3.05:
+                    alive_fading.append(fp)
+                    _accum_pulse_fx(coords, head_f, num_pts - 1)
+            self._gd_fading_pulses = alive_fading
 
         board_bounds = pygame.Rect(bx, by, board_px, board_px)
         swelled_tiles: list[tuple[int, int, float, float]] = []
@@ -3463,9 +3575,113 @@ class MazeBattleApp:
         # 13. Right-Hand Static SQUAD Sidebar + Bottom-Right Medkit Shop Button
         self._render_gd_right_sidebar(sb_x, hud_bottom + 10, sb_w, me)
 
+        # 13b. Collapsible In-Game Developer Mode Live Stats Console (top-left below HUD)
+        self._render_gd_dev_console(hud_bottom)
+
         # 14. Red YOU Spawn Callout + 3-2-1-GO Countdown Overlay
         self._render_you_callout(me, bx, by, edges, n, cell_px, hud_bottom, sb_x - 8, now)
         self._render_countdown_overlay(bx, by, board_px, now)
+
+    def _render_gd_dev_console(self, hud_bottom: int) -> None:
+        if not self._is_gd_dev_console_available():
+            self._last_dev_panel_rect = pygame.Rect(0, 0, 0, 0)
+            return
+
+        btn_rect = pygame.Rect(14, hud_bottom + 10, 88, 24)
+        self._add_button(
+            "btn_dev_console",
+            btn_rect,
+            "[ DEV ^ ]" if self._dev_console_open else "[ DEV v ]",
+            lambda: setattr(self, "_dev_console_open", not self._dev_console_open),
+            enabled=True,
+            selected=self._dev_console_open,
+            accent=TEXT_WARN,
+            font_size=11,
+        )
+
+        stats = self.gd_dev_stats
+        if self._dev_console_open:
+            compact = self.win_h < 700
+            row_h = 19 if compact else 21
+            header_h = 24
+            panel_w = 248
+            panel_h = header_h + len(_GD_DEV_STAT_SPECS) * row_h + 8
+            panel_rect = pygame.Rect(14, btn_rect.bottom + 4, panel_w, panel_h)
+            self._last_dev_panel_rect = panel_rect
+
+            ov = pygame.Surface((panel_rect.width, panel_rect.height), pygame.SRCALPHA)
+            ov.fill((10, 12, 16, 224))
+            self.surface.blit(ov, panel_rect.topleft)
+            pygame.draw.rect(self.surface, TEXT_WARN, panel_rect, 1)
+
+            self._draw_text("DEV STATS", panel_rect.x + 8, panel_rect.y + header_h // 2, size=10, color=TEXT_WARN, bold=True, align="midleft")
+            self._add_button(
+                "btn_dev_all",
+                pygame.Rect(panel_rect.right - 108, panel_rect.y + 3, 48, 18),
+                "ALL",
+                lambda: self._dev_stat_toggles.update({k: True for k, _, _ in _GD_DEV_STAT_SPECS}),
+                accent=TEXT_SUCCESS,
+                font_size=10,
+            )
+            self._add_button(
+                "btn_dev_none",
+                pygame.Rect(panel_rect.right - 56, panel_rect.y + 3, 50, 18),
+                "NONE",
+                lambda: self._dev_stat_toggles.update({k: False for k, _, _ in _GD_DEV_STAT_SPECS}),
+                accent=TEXT_MUTED,
+                font_size=10,
+            )
+            pygame.draw.line(self.surface, BORDER_DIM, (panel_rect.x + 4, panel_rect.y + header_h), (panel_rect.right - 4, panel_rect.y + header_h), 1)
+
+            ry = panel_rect.y + header_h + 4
+            for key, lbl, _ in _GD_DEV_STAT_SPECS:
+                checked = bool(self._dev_stat_toggles.get(key, False))
+                row_rect = pygame.Rect(panel_rect.x + 4, ry, panel_rect.width - 8, row_h - 1)
+                self.controls.append(
+                    UIControl(
+                        cid=f"btn_dev_stat_{key}",
+                        rect=row_rect,
+                        kind="button",
+                        enabled=True,
+                        on_activate=lambda k=key: self._dev_stat_toggles.__setitem__(k, not self._dev_stat_toggles.get(k, False)),
+                    )
+                )
+                if row_rect.collidepoint(self.mouse_pos):
+                    pygame.draw.rect(self.surface, (24, 30, 40), row_rect)
+                box_txt = "[x]" if checked else "[ ]"
+                self._draw_text(box_txt, row_rect.x + 4, row_rect.centery, size=10, color=TEXT_SUCCESS if checked else BORDER_DIM, bold=True, align="midleft")
+                self._draw_text(lbl, row_rect.x + 28, row_rect.centery, size=10, color=TEXT_ACCENT if checked else TEXT_MUTED, bold=checked, align="midleft")
+                val_txt = _format_gd_dev_stat(key, stats)
+                self._draw_text(
+                    val_txt,
+                    row_rect.right - 4,
+                    row_rect.centery,
+                    size=10,
+                    color=TEXT_PRIMARY if checked else TEXT_MUTED,
+                    align="midright",
+                    max_width=row_rect.width - 78,
+                )
+                ry += row_h
+        else:
+            self._last_dev_panel_rect = pygame.Rect(0, 0, 0, 0)
+            pinned = [(k, lbl) for k, lbl, _ in _GD_DEV_STAT_SPECS if self._dev_stat_toggles.get(k, False)]
+            if not pinned:
+                return
+            row_h = 16
+            box_w = 228
+            box_h = len(pinned) * row_h + 8
+            box_rect = pygame.Rect(14, btn_rect.bottom + 4, box_w, box_h)
+            ov = pygame.Surface((box_rect.width, box_rect.height), pygame.SRCALPHA)
+            ov.fill((10, 12, 16, 185))
+            self.surface.blit(ov, box_rect.topleft)
+            pygame.draw.rect(self.surface, BORDER_DIM, box_rect, 1)
+            ry = box_rect.y + 4
+            for key, lbl in pinned:
+                cy = ry + row_h // 2
+                self._draw_text(lbl, box_rect.x + 6, cy, size=10, color=TEXT_WARN, bold=True, align="midleft")
+                val_txt = _format_gd_dev_stat(key, stats)
+                self._draw_text(val_txt, box_rect.right - 6, cy, size=10, color=TEXT_PRIMARY, align="midright", max_width=box_rect.width - 62)
+                ry += row_h
 
     def _render_gd_left_hud(self, me: dict[str, Any] | None) -> None:
         hud_x = 20

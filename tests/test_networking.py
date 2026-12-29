@@ -655,7 +655,8 @@ class NetworkingIntegrationTests(unittest.TestCase):
         self.assertEqual(gs["gamemode"], protocol.MODE_GROUND)
         self.assertEqual(gs["grid_size"], 35)
         self.assertIn("gd_init", gs)
-        self.assertEqual(len(gs["gd_init"]["pois"]), 11)
+        self.assertEqual(len(gs["gd_init"]["pois"]), 9)  # 1 Center + 3 Ally + 1 Enemy + 4 Neutral
+        self.assertNotIn("dev_stats", gs["state"])
 
         # Wait for short countdown to expire
         time.sleep(0.15)
@@ -716,6 +717,35 @@ class NetworkingIntegrationTests(unittest.TestCase):
         lobby = wait_for_event(c_host, "LOBBY_STATE")
         self.assertEqual(len(lobby["players"]), 1)
         self.assertEqual(host.state, "LOBBY")
+
+    def test_ground_defense_dev_stats_attached_only_when_dev_mode_enabled(self) -> None:
+        host = self._make_host("Alice", use_tunnel=False, dev_mode=True, match_factory=None)
+        info = host.start()
+        c_host = self._make_client()
+        c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+
+        c_host.send_update_settings(
+            {
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 35,
+                "density_mode": protocol.DENSITY_SPARSE,
+                "gd_difficulty": protocol.GD_DIFF_HARD,
+                "gd_neutral_pois": 4,
+            },
+            dev_mode=True,
+        )
+        wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: e["settings"]["gamemode"] == protocol.MODE_GROUND)
+
+        with mock.patch.object(protocol, "COUNTDOWN_SEC", 0.05):
+            c_host.send_start_game()
+            gs = wait_for_event(c_host, "GAME_START", timeout=4.0)
+
+        self.assertIn("dev_stats", gs["state"])
+        self.assertEqual(gs["state"]["dev_stats"]["maze_kind"], "ASYMMETRIC")
+        upd = wait_for_event(c_host, "STATE_UPDATE", timeout=2.0)
+        self.assertIn("dev_stats", upd)
+        self.assertIn("tick_ms", upd["dev_stats"])
+        self.assertEqual(upd["dev_stats"]["enemy_poi_cap"], 24)
 
 
 if __name__ == "__main__":

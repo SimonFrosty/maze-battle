@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.3.5</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.3.6</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -915,6 +915,76 @@
       pointer-events: none;
     }
 
+    .gd-dev-console {
+      position: absolute;
+      top: 4px;
+      left: 4px;
+      z-index: 15;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-width: min(320px, calc(100% - 8px));
+      font-size: 11px;
+      line-height: 1.3;
+    }
+
+    .gd-dev-bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .gd-dev-tab, .gd-dev-mini {
+      min-height: 24px;
+      padding: 2px 7px;
+      font-size: 11px;
+      background: rgba(10, 12, 16, 0.88);
+    }
+
+    .gd-dev-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .gd-dev-list, .gd-dev-pinned {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 5px 7px;
+      background: rgba(10, 12, 16, 0.86);
+      border: 1px solid rgba(250, 204, 21, 0.65);
+    }
+
+    .gd-dev-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 4px;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .gd-dev-row.is-on {
+      color: var(--text-primary);
+    }
+
+    .gd-dev-row:hover {
+      background: rgba(28, 33, 42, 0.9);
+      border-color: var(--border-dim);
+    }
+
+    .gd-dev-pin-line {
+      color: var(--text-warn);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
     .lb-header-row.is-gd, .lb-row.is-gd {
       grid-template-columns: 1fr 72px 96px 72px 84px;
     }
@@ -1200,7 +1270,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.5</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.6</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-sfx-toggle" aria-pressed="true">[ SFX: ON ]</button>
@@ -1212,7 +1282,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.3.5 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
+        <p class="hero-sub">WEB CLIENT v1.3.6 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
       </div>
 
       <div class="panel">
@@ -1333,6 +1403,17 @@
         </aside>
 
         <div class="board-stage" id="board-stage">
+          <div class="gd-dev-console hidden" id="gd-dev-console" aria-label="Developer Stats Console">
+            <div class="gd-dev-bar">
+              <button type="button" class="btn btn-sm btn-warn gd-dev-tab" id="btn-dev-console" aria-expanded="false">[ DEV ]</button>
+              <div class="gd-dev-actions hidden" id="gd-dev-actions">
+                <button type="button" class="btn btn-sm gd-dev-mini" id="btn-dev-all">[ ALL ]</button>
+                <button type="button" class="btn btn-sm gd-dev-mini" id="btn-dev-none">[ NONE ]</button>
+              </div>
+            </div>
+            <div class="gd-dev-list hidden" id="gd-dev-list"></div>
+            <div class="gd-dev-pinned hidden" id="gd-dev-pinned"></div>
+          </div>
           <canvas id="maze-canvas" aria-label="Maze Battle game board"></canvas>
         </div>
 
@@ -1404,9 +1485,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.3.5)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.3.6)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.3.5";
+    const APP_VERSION = "v1.3.6";
     const PROTOCOL_VERSION = 1;
     const MAX_PACKET_BYTES = 4096;
     const MIN_PLAYERS = 2;
@@ -1505,7 +1586,21 @@
     const GD_TILE_RIP_MAX_DELAY = 0.42;
     const GD_TILE_RIP_GRAVITY = 260;
     const GD_TILE_RIP_MAX = 96;
+    const GD_FADING_PULSE_MAX = 64;
     const GD_JAMMED_CARET_COLOR = "#f87171";
+
+    const DEV_STAT_SPECS = [
+      { key: "atk_cap", label: "RATIO", def: true, fmt: (s) => `ATK ${Number(s.atk_pct ?? 0)}% / CAP ${Number(s.cap_pct ?? 0)}%` },
+      { key: "enemy_lvl", label: "E-LVL", def: true, fmt: (s) => `L${Number(s.enemy_level ?? 0)}/${Number(s.max_enemy_level ?? 0)} (UNIQ ${Number(s.unique_enemy_pois ?? 0)})` },
+      { key: "stray_wave", label: "BATCH", def: true, fmt: (s) => `LAST ${Number(s.last_stray_batch ?? 0)} | NEXT ${Number(s.next_stray_sec ?? 0).toFixed(1)}s` },
+      { key: "enemy_units", label: "E-AI", def: true, fmt: (s) => `POI ${Number(s.enemy_poi_units ?? 0)}/${Number(s.enemy_poi_cap ?? 0)} | STR ${Number(s.stray_units ?? 0)}/${Number(s.stray_cap ?? 0)}` },
+      { key: "ally_units", label: "A-AI", def: false, fmt: (s) => `${Number(s.ally_units ?? 0)}/${Number(s.ally_poi_cap ?? 0)} (BUY ${Number(s.ally_buy_cap ?? 0)})` },
+      { key: "pulses", label: "PULSE", def: false, fmt: (s) => `${Number(s.pulse_rate ?? 0)}/s @ ${Number(s.pulse_speed ?? 0)} | ACT ${Number(s.active_pulses ?? 0)}` },
+      { key: "poi_timers", label: "SPAWN", def: false, fmt: (s) => `E ${Number(s.next_enemy_poi_spawn ?? 0).toFixed(1)}s | A ${Number(s.next_ally_poi_spawn ?? 0).toFixed(1)}s` },
+      { key: "coverage", label: "TILES", def: false, fmt: (s) => `E ${Number(s.enemy_tile_pct ?? 0).toFixed(1)}% | A ${Number(s.ally_tile_pct ?? 0).toFixed(1)}%` },
+      { key: "economy", label: "ECON", def: false, fmt: (s) => `${Number(s.yellow_pool_rate ?? 0).toFixed(1)}Y/s | RED ${Number(s.next_red_coin_sec ?? 0).toFixed(1)}s` },
+      { key: "server_perf", label: "ENG", def: false, fmt: (s) => `${Number(s.tick_ms ?? 0).toFixed(2)}ms | ${String(s.maze_kind ?? "").slice(0, 4)}` },
+    ];
 
     const DENSITY_SPARSE = "SPARSE";
     const DENSITY_DENSE = "DENSE";
@@ -2490,7 +2585,12 @@
       gdAllyTiles: new Set(),
       gdEnemyTiles: new Set(),
       gdPulses: [],
+      gdFadingPulses: [],
       gdLastStateAt: 0,
+      gdDevStats: null,
+      devConsoleOpen: false,
+      devStatToggles: Object.fromEntries(DEV_STAT_SPECS.map((s) => [s.key, s.def])),
+      devConsoleRows: [],
       gdUnits: [],
       gdUnitSpawnAt: new Map(),
       gdUnitMotion: new Map(),
@@ -2565,6 +2665,13 @@
       gdRedCoins: document.getElementById("gd-red-coins"),
       gdRedCoinIcon: document.getElementById("gd-red-coin-icon"),
       boardStage: document.getElementById("board-stage"),
+      gdDevConsole: document.getElementById("gd-dev-console"),
+      btnDevConsole: document.getElementById("btn-dev-console"),
+      gdDevActions: document.getElementById("gd-dev-actions"),
+      btnDevAll: document.getElementById("btn-dev-all"),
+      btnDevNone: document.getElementById("btn-dev-none"),
+      gdDevList: document.getElementById("gd-dev-list"),
+      gdDevPinned: document.getElementById("gd-dev-pinned"),
       canvas: document.getElementById("maze-canvas"),
       gameRightCol: document.getElementById("game-right-col"),
       liveLeaderboard: document.getElementById("live-leaderboard"),
@@ -2641,6 +2748,7 @@
         state.gdDisplayHp.clear();
         state.gdHpAnimLastSec = null;
       }
+      renderDevConsole();
     }
 
     function unlockDeveloperMode() {
@@ -2650,6 +2758,7 @@
       updateDevBadge();
       showToast("DEVELOPER MODE UNLOCKED FOR THIS SESSION", 4000);
       if (state.screen === "LOBBY") renderLobby();
+      renderDevConsole();
     }
 
     // ------------------------------------------------------------------
@@ -3265,6 +3374,11 @@
       if (state.gamemode === MODE_GROUND && pkt.gd && typeof pkt.gd === "object") {
         applyGdState(pkt.gd, now, initial, Array.isArray(pkt.events) ? pkt.events : []);
       }
+      if (pkt.dev_stats && typeof pkt.dev_stats === "object") {
+        state.gdDevStats = pkt.dev_stats;
+      } else if ("dev_stats" in pkt) {
+        state.gdDevStats = null;
+      }
 
       const spawnedTick = new Set();
       const collectedTick = new Set();
@@ -3387,7 +3501,9 @@
       state.gdAllyTiles.clear();
       state.gdEnemyTiles.clear();
       state.gdPulses = [];
+      state.gdFadingPulses = [];
       state.gdLastStateAt = 0;
+      state.gdDevStats = null;
       state.gdUnits = [];
       state.gdUnitSpawnAt.clear();
       state.gdUnitMotion.clear();
@@ -3640,6 +3756,34 @@
       }
 
       if (Array.isArray(gd.pulses)) {
+        if (!initial && state.gdPulses.length > 0) {
+          const newPids = new Set();
+          for (const p of gd.pulses) {
+            if (Array.isArray(p) && p.length >= 3) newPids.add(Number(p[0]));
+          }
+          const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 3.0;
+          const dtPrev = Math.max(0, now - state.gdLastStateAt);
+          for (const oldP of state.gdPulses) {
+            if (!Array.isArray(oldP) || oldP.length < 3) continue;
+            const oldPid = Number(oldP[0]);
+            if (newPids.has(oldPid)) continue;
+            const flat = oldP[2];
+            if (!Array.isArray(flat)) continue;
+            const numPts = Math.floor(flat.length / 2);
+            if (numPts < 2) continue;
+            const head0 = Math.min(numPts - 1, Number(oldP[1] || 0) * (numPts - 1) + dtPrev * speedTps);
+            state.gdFadingPulses.push({ pid: oldPid, head0, startAt: now, flat: flat.slice() });
+          }
+          const aliveFading = [];
+          for (const fp of state.gdFadingPulses) {
+            const nPts = Math.floor(fp.flat.length / 2);
+            const curHead = fp.head0 + Math.max(0, now - fp.startAt) * speedTps;
+            if (curHead <= (nPts - 1) + 3.05) aliveFading.push(fp);
+          }
+          state.gdFadingPulses = aliveFading.length > GD_FADING_PULSE_MAX
+            ? aliveFading.slice(-GD_FADING_PULSE_MAX)
+            : aliveFading;
+        }
         state.gdPulses = gd.pulses;
         state.gdLastStateAt = now;
       }
@@ -3804,6 +3948,73 @@
 
       el.btnAbortGame.classList.toggle("hidden", !state.isHost);
       el.gameFooter.classList.toggle("hidden", !state.isHost);
+      renderDevConsole();
+    }
+
+    function isGdDevConsoleAvailable() {
+      return (
+        state.screen === "GAME" &&
+        state.gamemode === MODE_GROUND &&
+        (state.devMode || state.lobbyDevMode || state.gdDevStats !== null)
+      );
+    }
+
+    function initGdDevConsole() {
+      el.gdDevConsole.classList.add("gd-dev-console");
+      if (!el.gdDevList.parentNode) el.gdDevConsole.appendChild(el.gdDevList);
+      if (!el.gdDevPinned.parentNode) el.gdDevConsole.appendChild(el.gdDevPinned);
+      el.gdDevList.textContent = "";
+      state.devConsoleRows = [];
+      for (const spec of DEV_STAT_SPECS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "gd-dev-row";
+        const checkEl = document.createElement("span");
+        const labelEl = document.createElement("span");
+        labelEl.textContent = `${spec.label}:`;
+        const valEl = document.createElement("span");
+        btn.appendChild(checkEl);
+        btn.appendChild(labelEl);
+        btn.appendChild(valEl);
+        btn.addEventListener("click", () => {
+          state.devStatToggles[spec.key] = !state.devStatToggles[spec.key];
+          renderDevConsole();
+        });
+        el.gdDevList.appendChild(btn);
+        state.devConsoleRows.push({ spec, btn, checkEl, valEl });
+      }
+    }
+
+    function renderDevConsole() {
+      const visible = isGdDevConsoleAvailable();
+      el.gdDevConsole.classList.toggle("hidden", !visible);
+      if (!visible) return;
+      el.btnDevConsole.setAttribute("aria-expanded", String(state.devConsoleOpen));
+      el.gdDevActions.classList.toggle("hidden", !state.devConsoleOpen);
+      el.gdDevList.classList.toggle("hidden", !state.devConsoleOpen);
+
+      const ds = state.gdDevStats;
+      if (state.devConsoleOpen) {
+        el.gdDevPinned.classList.add("hidden");
+        for (const row of state.devConsoleRows) {
+          const on = Boolean(state.devStatToggles[row.spec.key]);
+          row.checkEl.textContent = on ? "[x]" : "[ ]";
+          row.valEl.textContent = ds ? row.spec.fmt(ds) : "---";
+          row.btn.classList.toggle("is-on", on);
+        }
+      } else {
+        el.gdDevPinned.textContent = "";
+        let count = 0;
+        for (const spec of DEV_STAT_SPECS) {
+          if (!state.devStatToggles[spec.key]) continue;
+          const line = document.createElement("div");
+          line.className = "gd-dev-pin-line";
+          line.textContent = `${spec.label}: ${ds ? spec.fmt(ds) : "---"}`;
+          el.gdDevPinned.appendChild(line);
+          count += 1;
+        }
+        el.gdDevPinned.classList.toggle("hidden", count === 0);
+      }
     }
 
     function resetLiveLeaderboard() {
@@ -4469,22 +4680,12 @@
           }
         }
 
-        // Rolling 1.12x swell + afterglow tile pulse wave (hidden inside any 3x3 or 5x5 POI zone)
-        if (state.gdPulses.length > 0) {
+        // Rolling 1.12x swell + afterglow tile pulse wave (active + graceful fading tail-out, hidden inside POI zones)
+        if (state.gdPulses.length > 0 || state.gdFadingPulses.length > 0) {
           const dtPulse = Math.max(0, now - state.gdLastStateAt);
           const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 3.0;
           const pulseFx = new Map();
-          for (const pulse of state.gdPulses) {
-            if (!Array.isArray(pulse) || pulse.length < 3) continue;
-            const prog0 = Number(pulse[1] || 0);
-            const flat = pulse[2];
-            if (!Array.isArray(flat) || flat.length < 2) continue;
-            const numPts = Math.floor(flat.length / 2);
-            if (numPts <= 0) continue;
-            const steps = Math.max(1, numPts - 1);
-            const estDur = steps / speedTps;
-            const liveProg = Math.max(0, Math.min(1, prog0 + dtPulse / estDur));
-            const headF = liveProg * (numPts - 1);
+          const accumulatePulse = (flat, numPts, headF) => {
             const maxIdx = Math.min(numPts - 1, Math.ceil(headF));
             for (let idx = 0; idx <= maxIdx; idx++) {
               const lag = headF - idx;
@@ -4507,6 +4708,31 @@
                 if (swell > prev.swell) prev.swell = swell;
               }
             }
+          };
+          for (const pulse of state.gdPulses) {
+            if (!Array.isArray(pulse) || pulse.length < 3) continue;
+            const prog0 = Number(pulse[1] || 0);
+            const flat = pulse[2];
+            if (!Array.isArray(flat) || flat.length < 2) continue;
+            const numPts = Math.floor(flat.length / 2);
+            if (numPts <= 0) continue;
+            const steps = Math.max(1, numPts - 1);
+            const estDur = steps / speedTps;
+            const liveProg = Math.max(0, Math.min(1, prog0 + dtPulse / estDur));
+            accumulatePulse(flat, numPts, liveProg * (numPts - 1));
+          }
+          if (state.gdFadingPulses.length > 0) {
+            const aliveFading = [];
+            for (const fp of state.gdFadingPulses) {
+              const flat = fp.flat;
+              const numPts = Math.floor(flat.length / 2);
+              if (numPts < 2) continue;
+              const headF = fp.head0 + Math.max(0, now - fp.startAt) * speedTps;
+              if (headF > (numPts - 1) + 3.05) continue;
+              aliveFading.push(fp);
+              accumulatePulse(flat, numPts, headF);
+            }
+            state.gdFadingPulses = aliveFading;
           }
           const swelled = [];
           for (const fx of pulseFx.values()) {
@@ -5158,6 +5384,23 @@
 
     initTitleLegend();
     initGdStaticHud();
+    initGdDevConsole();
+
+    el.btnDevConsole.addEventListener("click", () => {
+      if (!isGdDevConsoleAvailable()) return;
+      state.devConsoleOpen = !state.devConsoleOpen;
+      renderDevConsole();
+    });
+
+    el.btnDevAll.addEventListener("click", () => {
+      for (const spec of DEV_STAT_SPECS) state.devStatToggles[spec.key] = true;
+      renderDevConsole();
+    });
+
+    el.btnDevNone.addEventListener("click", () => {
+      for (const spec of DEV_STAT_SPECS) state.devStatToggles[spec.key] = false;
+      renderDevConsole();
+    });
 
     el.inputUsername.addEventListener("input", () => {
       setTitleStatus("", "");
@@ -5329,6 +5572,13 @@
             if (!el.btnBuyAlly.disabled) el.btnBuyAlly.click();
             return;
           }
+          if ((e.code === "F3" || e.code === "Backquote") && isGdDevConsoleAvailable()) {
+            e.preventDefault();
+            if (e.repeat) return;
+            state.devConsoleOpen = !state.devConsoleOpen;
+            renderDevConsole();
+            return;
+          }
         } else {
           const dir = KEY_TO_DIR[e.code];
           if (dir) {
@@ -5401,7 +5651,7 @@
     window.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
-      if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select, .gd-shop-row")) {
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select, .gd-shop-row, .gd-dev-console")) {
         return;
       }
       if (state.serverCountdown > 0) return;

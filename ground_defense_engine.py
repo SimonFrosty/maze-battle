@@ -225,7 +225,7 @@ def generate_ground_defense_maze(
     settings: dict[str, Any],
     rng: random.Random,
 ) -> tuple[list[list[int]], list[POIState]]:
-    """Generate a 4-way symmetric 35x35+ maze guaranteeing exact equal BFS distance from Center to all 4 corners & both sides."""
+    """Generate Easy/Medium 4-way symmetric equal-distance mazes or Hard asymmetric mazes with randomized starter layouts."""
     n = int(grid_size)
     if not (protocol.GD_MIN_GRID <= n <= 100):
         raise ValueError(f"Ground Defense grid_size must be {protocol.GD_MIN_GRID}..100, got {n}")
@@ -233,13 +233,91 @@ def generate_ground_defense_maze(
     difficulty = settings.get("gd_difficulty", protocol.GD_DIFF_MEDIUM)
     n_stray = int(settings.get("gd_neutral_pois", 5))
     mid = n // 2
-    # Exact geometric symmetry around (mid, mid) on [origin..n-1]^2: origin=0 for odd n, origin=1 for even n.
+    target_ratio = _resolve_target_ratio(settings, rng)
+
+    if difficulty == protocol.GD_DIFF_HARD:
+        import maze_engine
+
+        walls = maze_engine.generate_maze(n, target_ratio, rng)
+        _clear_room_interior(walls, mid, mid, 5)
+        pois: list[POIState] = [
+            POIState(id=0, x=mid, y=mid, span=5, is_center=True, owner="NEUTRAL", hp=0.0),
+        ]
+
+        corner_specs = {
+            "TL": (2, 2, 1, 1),
+            "TR": (n - 3, 2, -1, 1),
+            "BL": (2, n - 3, 1, -1),
+            "BR": (n - 3, n - 3, -1, -1),
+        }
+        ally_corner = rng.choice(("TL", "TR", "BL", "BR"))
+        abx, aby, adx, ady = corner_specs[ally_corner]
+        a1x = abx + adx * rng.randint(0, 2)
+        a1y = aby + ady * rng.randint(0, 2)
+        if rng.random() < 0.5:
+            a2x = a1x + adx * rng.randint(5, 7)
+            a2y = a1y + ady * rng.randint(0, 2)
+        else:
+            a2x = a1x + adx * rng.randint(0, 2)
+            a2y = a1y + ady * rng.randint(5, 7)
+
+        next_id = 1
+        for ax, ay in ((a1x, a1y), (a2x, a2y)):
+            _clear_room_interior(walls, ax, ay, 3)
+            pois.append(POIState(id=next_id, x=ax, y=ay, span=3, is_center=False, owner="ALLY", hp=100.0))
+            next_id += 1
+
+        for cname in ("TL", "TR", "BL", "BR"):
+            if cname == ally_corner:
+                continue
+            ebx, eby, edx, edy = corner_specs[cname]
+            ex = ebx + edx * rng.randint(0, 4)
+            ey = eby + edy * rng.randint(0, 4)
+            _clear_room_interior(walls, ex, ey, 3)
+            pois.append(POIState(id=next_id, x=ex, y=ey, span=3, is_center=False, owner="ENEMY", hp=100.0))
+            next_id += 1
+
+        def _in_ally_quadrant(cx: int, cy: int) -> bool:
+            in_x = (cx < mid) if ally_corner.endswith("L") else (cx >= mid)
+            in_y = (cy < mid) if ally_corner.startswith("T") else (cy >= mid)
+            return in_x and in_y
+
+        all_cands = [(cx, cy) for cy in range(2, n - 2) for cx in range(2, n - 2)]
+        rng.shuffle(all_cands)
+
+        def _can_place_hard_neutral(cx: int, cy: int) -> bool:
+            return all(max(abs(cx - p.x), abs(cy - p.y)) >= (5 if p.is_center else 4) for p in pois)
+
+        for _ in range(n_stray):
+            prefer_away = rng.random() < 0.80
+            placed = False
+            if prefer_away:
+                for cx, cy in all_cands:
+                    if not _in_ally_quadrant(cx, cy) and _can_place_hard_neutral(cx, cy):
+                        _clear_room_interior(walls, cx, cy, 3)
+                        pois.append(POIState(id=next_id, x=cx, y=cy, span=3, is_center=False, owner="NEUTRAL", hp=0.0))
+                        next_id += 1
+                        placed = True
+                        break
+            if not placed:
+                for cx, cy in all_cands:
+                    if _can_place_hard_neutral(cx, cy):
+                        _clear_room_interior(walls, cx, cy, 3)
+                        pois.append(POIState(id=next_id, x=cx, y=cy, span=3, is_center=False, owner="NEUTRAL", hp=0.0))
+                        next_id += 1
+                        placed = True
+                        break
+            if not placed:
+                break
+
+        return walls, pois
+
+    # Easy & Medium: exact 4-way symmetric equal-distance maze around (mid, mid) on [origin..n-1]^2
     origin = 1 if (n % 2 == 0) else 0
     arm = n - 3 - mid
     lo = mid - arm
     hi = mid + arm  # always n - 3
 
-    # Start with all interior borders closed
     walls = [[0] * n for _ in range(n)]
     for y in range(n):
         row = walls[y]
@@ -263,11 +341,10 @@ def generate_ground_defense_maze(
         _open_border(walls, x1, my1, x2, my2)
         _open_border(walls, mx1, my1, mx2, my2)
 
-    # Phase 1: Carve a spanning tree across the top-left quadrant [origin..mid] x [origin..mid] and mirror 4-way
+    # Phase 1: Carve a spanning tree across top-left quadrant [origin..mid]^2 and mirror 4-way
     visited = [[False] * n for _ in range(n)]
-    sx0, sy0 = mid, mid
-    visited[sy0][sx0] = True
-    active = [(sx0, sy0)]
+    visited[mid][mid] = True
+    active = [(mid, mid)]
     while active:
         idx = len(active) - 1 if rng.random() < 0.80 else rng.randrange(len(active))
         cx, cy = active[idx]
@@ -285,13 +362,12 @@ def generate_ground_defense_maze(
             active[idx] = active[-1]
             active.pop()
 
-    # Phase 2: Open the 7 fixed core POI rooms symmetrically
+    # Phase 2: Open Center 5x5 and 4 symmetric corner 3x3 rooms
     _clear_room_interior(walls, mid, mid, 5)
-    for px, py in ((lo, lo), (lo, mid), (lo, hi), (hi, lo), (hi, mid), (hi, hi)):
+    for px, py in ((lo, lo), (hi, lo), (lo, hi), (hi, hi)):
         _clear_room_interior(walls, px, py, 3)
 
     # Phase 3: Symmetrically thin interior walls in Q to hit target Sparse / Dense / Custom ratio
-    target_ratio = _resolve_target_ratio(settings, rng)
     q_walls: list[tuple[int, int, int, int]] = []
     for y in range(origin, mid + 1):
         for x in range(origin, mid + 1):
@@ -302,12 +378,10 @@ def generate_ground_defense_maze(
 
     q_size = mid - origin + 1
     q_total_edges = 2 * q_size * (q_size - 1)
-    # Spanning tree leaves ~50% wall edges; cap high density cleanly at existing walls, thin down for Sparse/low Custom
     target_q_walls = round(q_total_edges * min(0.49, target_ratio))
     if len(q_walls) > target_q_walls:
         rng.shuffle(q_walls)
-        to_open = len(q_walls) - target_q_walls
-        for x1, y1, x2, y2 in q_walls[:to_open]:
+        for x1, y1, x2, y2 in q_walls[: len(q_walls) - target_q_walls]:
             open_sym(x1, y1, x2, y2)
 
     # Phase 4: For even n, attach row 0 & col 0 without creating any shortcut between interior cells
@@ -325,48 +399,68 @@ def generate_ground_defense_maze(
         _open_border(walls, 0, 0, 1, 0)
         _open_border(walls, 0, 0, 0, 1)
 
-    # Build 7 core POIs
+    # Randomly pick 1 of 4 sides for Allies; cluster 3 Ally POIs tightly along it; mirror room carving for 4-way symmetry
+    ally_side = rng.choice(("LEFT", "RIGHT", "TOP", "BOTTOM"))
+    c_off = 5
+    if ally_side == "LEFT":
+        ally_coords = ((lo, mid - c_off), (lo, mid), (lo, mid + c_off))
+        mirror_coords = ((hi, mid - c_off), (hi, mid), (hi, mid + c_off))
+        opp_corners = ((hi, lo), (hi, hi))
+        opp_center = (hi, mid)
+    elif ally_side == "RIGHT":
+        ally_coords = ((hi, mid - c_off), (hi, mid), (hi, mid + c_off))
+        mirror_coords = ((lo, mid - c_off), (lo, mid), (lo, mid + c_off))
+        opp_corners = ((lo, lo), (lo, hi))
+        opp_center = (lo, mid)
+    elif ally_side == "TOP":
+        ally_coords = ((mid - c_off, lo), (mid, lo), (mid + c_off, lo))
+        mirror_coords = ((mid - c_off, hi), (mid, hi), (mid + c_off, hi))
+        opp_corners = ((lo, hi), (hi, hi))
+        opp_center = (mid, hi)
+    else:  # BOTTOM
+        ally_coords = ((mid - c_off, hi), (mid, hi), (mid + c_off, hi))
+        mirror_coords = ((mid - c_off, lo), (mid, lo), (mid + c_off, lo))
+        opp_corners = ((lo, lo), (hi, lo))
+        opp_center = (mid, lo)
+
+    for px, py in ally_coords + mirror_coords:
+        _clear_room_interior(walls, px, py, 3)
+
     if difficulty == protocol.GD_DIFF_EASY:
-        right_owners = ("NEUTRAL", "ENEMY", "NEUTRAL")
-    elif difficulty == protocol.GD_DIFF_MEDIUM:
-        right_owners = ("ENEMY", "NEUTRAL", "ENEMY")
-    else:
-        right_owners = ("ENEMY", "ENEMY", "ENEMY")
+        enemy_coords: tuple[tuple[int, int], ...] = (rng.choice((opp_corners[0], opp_center, opp_corners[1])),)
+    else:  # MEDIUM: 2 Enemy POIs maximally separated at opposite corners
+        enemy_coords = opp_corners
 
-    pois: list[POIState] = [
-        POIState(id=0, x=mid, y=mid, span=5, is_center=True, owner="NEUTRAL", hp=0.0),
-        POIState(id=1, x=lo, y=lo, span=3, is_center=False, owner="ALLY", hp=100.0),
-        POIState(id=2, x=lo, y=mid, span=3, is_center=False, owner="ALLY", hp=100.0),
-        POIState(id=3, x=lo, y=hi, span=3, is_center=False, owner="ALLY", hp=100.0),
-        POIState(id=4, x=hi, y=lo, span=3, is_center=False, owner=right_owners[0], hp=100.0 if right_owners[0] == "ENEMY" else 0.0),
-        POIState(id=5, x=hi, y=mid, span=3, is_center=False, owner=right_owners[1], hp=100.0 if right_owners[1] == "ENEMY" else 0.0),
-        POIState(id=6, x=hi, y=hi, span=3, is_center=False, owner=right_owners[2], hp=100.0 if right_owners[2] == "ENEMY" else 0.0),
-    ]
+    pois = [POIState(id=0, x=mid, y=mid, span=5, is_center=True, owner="NEUTRAL", hp=0.0)]
+    next_id = 1
+    for ax, ay in ally_coords:
+        pois.append(POIState(id=next_id, x=ax, y=ay, span=3, is_center=False, owner="ALLY", hp=100.0))
+        next_id += 1
+    for ex, ey in enemy_coords:
+        pois.append(POIState(id=next_id, x=ex, y=ey, span=3, is_center=False, owner="ENEMY", hp=100.0))
+        next_id += 1
 
-    # Baseline shortest-path distances that stray POIs must never break
+    # Baseline center-to-4-corner equal distance that Neutral POIs must preserve
     base_d = _bfs_flat(walls, (mid, mid))
     d_corner = base_d[lo * n + lo]
-    d_side = base_d[mid * n + lo]
     corner_idxs = (lo * n + lo, lo * n + hi, hi * n + lo, hi * n + hi)
-    side_idxs = (mid * n + lo, mid * n + hi)
 
-    right_bias = 0.0
-    if difficulty == protocol.GD_DIFF_MEDIUM:
-        right_bias = 0.65
-    elif difficulty == protocol.GD_DIFF_HARD:
-        right_bias = 0.80
+    def _on_enemy_half(cx: int, cy: int) -> bool:
+        if ally_side == "LEFT":
+            return cx > mid
+        if ally_side == "RIGHT":
+            return cx < mid
+        if ally_side == "TOP":
+            return cy > mid
+        return cy < mid
 
-    # Place n_stray Neutral POIs (3x3 open rooms) with Chebyshev >= 5 spacing, preserving equal core distances
+    opp_bias = 0.65 if difficulty == protocol.GD_DIFF_MEDIUM else 0.0
     margin = max(2, origin + 2)
-    all_cands = [
-        (cx, cy)
-        for cy in range(margin, n - 2)
-        for cx in range(margin, n - 2)
-    ]
+    all_cands = [(cx, cy) for cy in range(margin, n - 2) for cx in range(margin, n - 2)]
     rng.shuffle(all_cands)
 
-    def _try_carve_stray(cx: int, cy: int) -> bool:
-        if any(max(abs(cx - p.x), abs(cy - p.y)) < 5 for p in pois):
+    def _try_carve_sym_neutral(cx: int, cy: int) -> bool:
+        if any(max(abs(cx - p.x), abs(cy - p.y)) < (5 if p.is_center else 4) for p in pois):
             return False
         saved: list[tuple[int, int, int]] = []
         for ty in range(cy - 1, cy + 2):
@@ -374,27 +468,25 @@ def generate_ground_defense_maze(
                 saved.append((tx, ty, walls[ty][tx]))
         _clear_room_interior(walls, cx, cy, 3)
         check_d = _bfs_flat(walls, (mid, mid))
-        ok = all(check_d[i] == d_corner for i in corner_idxs) and all(check_d[i] == d_side for i in side_idxs)
-        if not ok:
+        if not all(check_d[i] == d_corner for i in corner_idxs):
             for tx, ty, old_mask in saved:
                 walls[ty][tx] = old_mask
             return False
         return True
 
-    next_id = 7
     for _ in range(n_stray):
-        prefer_right = right_bias > 0.0 and rng.random() < right_bias
+        prefer_opp = opp_bias > 0.0 and rng.random() < opp_bias
         placed = False
-        if prefer_right:
+        if prefer_opp:
             for cx, cy in all_cands:
-                if cx > mid and _try_carve_stray(cx, cy):
+                if _on_enemy_half(cx, cy) and _try_carve_sym_neutral(cx, cy):
                     pois.append(POIState(id=next_id, x=cx, y=cy, span=3, is_center=False, owner="NEUTRAL", hp=0.0))
                     next_id += 1
                     placed = True
                     break
         if not placed:
             for cx, cy in all_cands:
-                if _try_carve_stray(cx, cy):
+                if _try_carve_sym_neutral(cx, cy):
                     pois.append(POIState(id=next_id, x=cx, y=cy, span=3, is_center=False, owner="NEUTRAL", hp=0.0))
                     next_id += 1
                     placed = True
@@ -424,6 +516,9 @@ class GroundDefenseMatch:
         self.difficulty: str = self.settings.get("gd_difficulty", protocol.GD_DIFF_MEDIUM)
         if self.difficulty not in protocol.VALID_GD_DIFFICULTIES:
             raise ValueError(f"Unsupported gd_difficulty: {self.difficulty!r}")
+        self.maze_kind: str = "ASYMMETRIC" if self.difficulty == protocol.GD_DIFF_HARD else "SYMMETRIC"
+        self._last_stray_batch_count: int = 0
+        self._last_tick_ms: float = 0.0
 
         self.width = self.height = int(self.settings.get("grid_size", protocol.GD_MIN_GRID))
         self.total_floor_tiles = self.width * self.height
@@ -778,7 +873,7 @@ class GroundDefenseMatch:
             unit_speed = speed
         else:
             mult = _SPEED_MULT_BY_DIFF[self.difficulty]
-            unit_speed = (0.75 * mult) if team == "ALLY" else (self.rng.uniform(0.25, 1.50) * mult)
+            unit_speed = (0.75 * mult) if team == "ALLY" else (self.rng.uniform(0.25, 1.50) * mult * 1.5)
         unit = AIUnit(
             uid=uid,
             team=team,
@@ -1338,6 +1433,13 @@ class GroundDefenseMatch:
         return [{"kind": "PLAYER_REVIVED", "player_id": player.player_id, "mode": "life"}]
 
     def tick(self, now: float | None = None) -> list[dict[str, Any]]:
+        t_perf = time.perf_counter()
+        try:
+            return self._tick_impl(now)
+        finally:
+            self._last_tick_ms = (time.perf_counter() - t_perf) * 1000.0
+
+    def _tick_impl(self, now: float | None = None) -> list[dict[str, Any]]:
         if self.finished:
             return []
         cur = self._sync_clock(now)
@@ -1504,6 +1606,7 @@ class GroundDefenseMatch:
                     stray_enemy_count += 1
                     spawned_count += 1
                 if spawned_count > 0:
+                    self._last_stray_batch_count = spawned_count
                     events.append({"kind": "STRAY_BATCH_SPAWN", "count": spawned_count})
 
         # 5. Periodic red coin spawns (every 20s up to cap)
@@ -1534,6 +1637,44 @@ class GroundDefenseMatch:
 
         self._check_end_conditions()
         return events
+
+    def get_dev_stats_payload(self) -> dict[str, Any]:
+        atk_pct = int(round(self.attacker_probability() * 100))
+        enemy_poi_count = sum(1 for p in self.pois if p.owner == "ENEMY")
+        ally_poi_count = sum(1 for p in self.pois if p.owner == "ALLY")
+        return {
+            "atk_pct": atk_pct,
+            "cap_pct": 100 - atk_pct,
+            "enemy_level": self.enemy_unit_level,
+            "max_enemy_level": self.max_enemy_level,
+            "unique_enemy_pois": len(self.enemy_visited_pois),
+            "last_stray_batch": self._last_stray_batch_count,
+            "next_stray_sec": round(max(0.0, self._stray_spawn_timer), 1),
+            "enemy_poi_units": sum(1 for u in self.units if u.team == "ENEMY" and u.source == "poi"),
+            "enemy_poi_cap": 8 * enemy_poi_count,
+            "stray_units": sum(1 for u in self.units if u.team == "ENEMY" and u.source == "stray"),
+            "stray_cap": 40,
+            "ally_units": sum(1 for u in self.units if u.team == "ALLY"),
+            "ally_poi_cap": 5 * ally_poi_count,
+            "ally_buy_cap": 10 * ally_poi_count,
+            "pulse_rate": float(self._neoplasm_pulse_rate()),
+            "pulse_speed": float(protocol.GD_PULSE_SPEED_BY_DIFF[self.difficulty]),
+            "active_pulses": len(self.pulses),
+            "next_enemy_poi_spawn": round(
+                min((max(0.0, 30.0 - p.spawn_timer) for p in self.pois if p.owner == "ENEMY"), default=0.0),
+                1,
+            ),
+            "next_ally_poi_spawn": round(
+                min((max(0.0, 30.0 - p.spawn_timer) for p in self.pois if p.owner == "ALLY"), default=0.0),
+                1,
+            ),
+            "enemy_tile_pct": round(100.0 * len(self.enemy_tiles) / max(1, self.total_floor_tiles), 1),
+            "ally_tile_pct": round(100.0 * len(self.ally_tiles) / max(1, self.total_floor_tiles), 1),
+            "yellow_pool_rate": round(sum(2.0 if p.is_center else 1.0 for p in self.pois if p.owner == "ALLY"), 1),
+            "next_red_coin_sec": round(max(0.0, 20.0 - self._red_coin_timer), 1),
+            "tick_ms": round(self._last_tick_ms, 2),
+            "maze_kind": self.maze_kind,
+        }
 
     def get_initial_payload(self) -> dict[str, Any]:
         return {

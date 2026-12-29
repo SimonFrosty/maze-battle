@@ -2235,6 +2235,227 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app.render_frame(6.60)
         self.assertEqual(len(self.app._gd_tile_rips), 0)
 
+    def test_gd_graceful_pulse_afterglow_finish_and_prune(self) -> None:
+        import ui_gd_render as gd_gfx
+
+        self.app.local_player_id = "p1"
+        path_flat = [3, 5, 4, 5, 5, 5, 6, 5]  # 4 pts (indices 0..3)
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,  # 3.0 tiles/s
+                    "pois": [],
+                    "ally_tiles": [],
+                    "enemy_tiles": [[3, 5], [4, 5], [5, 5]],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "P1", "slot": 0, "x": 0, "y": 0, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {"pulses": [[42, 0.90, path_flat]]},
+                },
+            },
+            now=10.0,
+        )
+        # Pulse 42 finishes at t=10.10 -> (6,5) infected and pulse 42 disappears from active gd["pulses"]
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 100,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {"enemy_added": [[6, 5]], "pulses": []},
+            },
+            now=10.10,
+        )
+        self.assertEqual(len(self.app._gd_fading_pulses), 1)
+        self.assertEqual(self.app._gd_fading_pulses[0]["pid"], 42)
+
+        # Right after finish (t=10.15): final tile (6,5) still glows brightly with rolling afterglow
+        self.app.render_frame(10.15)
+        bx, by, board_px = self.app._last_board_rect
+        edges = [round(i * board_px / 10) for i in range(11)]
+        tip_px = self.app.surface.get_at((bx + edges[6] + 6, by + edges[5] + 6))[:3]
+        self.assertGreater(tip_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 50)
+
+        # Once head_f > (num_pts - 1) + 3.05 (at 3.0 tiles/s, +1.2s advances +3.6 tiles) -> pruned & returns to base green
+        self.app.render_frame(11.40)
+        self.assertEqual(len(self.app._gd_fading_pulses), 0)
+        cooled_px = self.app.surface.get_at((bx + edges[6] + 6, by + edges[5] + 6))[:3]
+        self.assertEqual(cooled_px, gd_gfx.GD_ENEMY_GREEN_BASE)
+
+    def test_gd_dev_mode_stats_console_toggle_hotkeys_checkboxes_and_no_lmb_shoot(self) -> None:
+        import pygame
+
+        shoots: list[str | None] = []
+
+        class StubGDClient:
+            def send_shoot(self, direction: str | None = None) -> None:
+                shoots.append(direction)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubGDClient()
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {"difficulty": protocol.GD_DIFF_MEDIUM, "pois": [], "ally_tiles": [], "enemy_tiles": [], "max_enemy_level": 5},
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "P1", "slot": 0, "x": 5, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                },
+            },
+            now=1.0,
+        )
+
+        # 1. Hidden when dev_mode=False and no dev_stats
+        self.app.render_frame(1.1)
+        self.assertIsNone(next((c for c in self.app.controls if c.cid == "btn_dev_console"), None))
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F3, mod=0, unicode=""), now=1.2)
+        self.assertFalse(self.app._dev_console_open)
+
+        # 2. Visible when dev_mode=True + live dev_stats payload
+        self.app.dev_mode = True
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 500,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+                "dev_stats": {
+                    "atk_pct": 40,
+                    "cap_pct": 60,
+                    "enemy_level": 2,
+                    "max_enemy_level": 5,
+                    "unique_enemy_pois": 3,
+                    "last_stray_batch": 4,
+                    "next_stray_sec": 8.2,
+                    "enemy_poi_units": 6,
+                    "enemy_poi_cap": 15,
+                    "stray_units": 4,
+                    "stray_cap": 10,
+                    "ally_units": 5,
+                    "ally_poi_cap": 10,
+                    "ally_buy_cap": 10,
+                    "pulse_rate": 1.5,
+                    "pulse_speed": 3.0,
+                    "active_pulses": 2,
+                    "next_enemy_poi_spawn": 4.3,
+                    "next_ally_poi_spawn": 5.1,
+                    "enemy_tile_pct": 22.4,
+                    "ally_tile_pct": 14.8,
+                    "yellow_pool_rate": 6.5,
+                    "next_red_coin_sec": 12.0,
+                    "tick_ms": 1.25,
+                    "maze_kind": "SPARSE",
+                },
+            },
+            now=1.5,
+        )
+
+        # Collapsed pinned readout shows only the 4 default checked stats
+        drawn_texts: list[str] = []
+        orig_draw_text = self.app._draw_text
+
+        def _cap(text: str, *args, **kwargs):
+            drawn_texts.append(text)
+            return orig_draw_text(text, *args, **kwargs)
+
+        self.app._draw_text = _cap  # type: ignore[method-assign]
+        self.app.render_frame(1.6)
+        dev_btn = next((c for c in self.app.controls if c.cid == "btn_dev_console"), None)
+        self.assertIsNotNone(dev_btn)
+        joined = "\n".join(drawn_texts)
+        self.assertIn("ATK 40% / CAP 60%", joined)
+        self.assertIn("L2/5 (UNIQ 3)", joined)
+        self.assertIn("LAST 4 | NEXT 8.2s", joined)
+        self.assertIn("POI 6/15 | STR 4/10", joined)
+        self.assertNotIn("1.25ms | SPAR", joined)
+
+        # 3. F3 and backquote toggle drawer open/closed; button toggles too
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F3, mod=0, unicode=""), now=1.7)
+        self.assertTrue(self.app._dev_console_open)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_BACKQUOTE, mod=0, unicode="`"), now=1.8)
+        self.assertFalse(self.app._dev_console_open)
+        assert dev_btn is not None
+        self.app._handle_mouse_click(dev_btn.rect.center, now=1.9)
+        self.assertTrue(self.app._dev_console_open)
+        self.assertEqual(shoots, [])
+
+        # 4. Open drawer renders all 10 checkboxes + ALL/NONE, and fits cleanly above left HUD even at 840x640
+        for w, h in ((1120, 820), (840, 640)):
+            self.app.win_w, self.app.win_h = w, h
+            self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            self.app.render_frame(2.0)
+            cids = {c.cid for c in self.app.controls}
+            self.assertIn("btn_dev_all", cids)
+            self.assertIn("btn_dev_none", cids)
+            for key in ("atk_cap", "enemy_lvl", "stray_wave", "enemy_units", "ally_units", "pulses", "poi_timers", "coverage", "economy", "server_perf"):
+                self.assertIn(f"btn_dev_stat_{key}", cids)
+            bar_h = min(178, max(120, h - 320))
+            hearts_top = (h - 46) - 34 - bar_h - 46
+            self.assertLessEqual(self.app._last_dev_panel_rect.bottom, hearts_top, f"Dev panel overlaps left HUD at {w}x{h}")
+
+        # 5. Clicking checkbox, ALL, NONE, or empty interior of open panel does NOT trigger LMB shoot
+        pulse_cb = next(c for c in self.app.controls if c.cid == "btn_dev_stat_pulses")
+        self.assertFalse(self.app._dev_stat_toggles["pulses"])
+        self.app._handle_mouse_click(pulse_cb.rect.center, now=2.1)
+        self.assertTrue(self.app._dev_stat_toggles["pulses"])
+        # Click empty interior corner inside _last_dev_panel_rect
+        self.app._handle_mouse_click((self.app._last_dev_panel_rect.left + 2, self.app._last_dev_panel_rect.top + 2), now=2.2)
+        self.assertEqual(shoots, [])
+        self.assertFalse(self.app._lmb_shoot_held)
+
+        all_btn = next(c for c in self.app.controls if c.cid == "btn_dev_all")
+        self.app._handle_mouse_click(all_btn.rect.center, now=2.3)
+        self.assertTrue(all(self.app._dev_stat_toggles.values()))
+
+        none_btn = next(c for c in self.app.controls if c.cid == "btn_dev_none")
+        self.app._handle_mouse_click(none_btn.rect.center, now=2.4)
+        self.assertFalse(any(self.app._dev_stat_toggles.values()))
+        self.assertEqual(shoots, [])
+
 
 if __name__ == "__main__":
     unittest.main()

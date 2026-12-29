@@ -673,15 +673,25 @@ class GameHostServer:
 
         self.match = match
         self.state = "IN_GAME"
-        self._broadcast_json(match.get_initial_payload())
+        init_payload = match.get_initial_payload()
+        if isinstance(init_payload.get("state"), dict):
+            self._attach_dev_stats(init_payload["state"])
+        self._broadcast_json(init_payload)
         self._last_state_broadcast = time.monotonic()
         self._tick_task = asyncio.create_task(self._tick_loop())
+
+    def _attach_dev_stats(self, state_payload: dict[str, Any]) -> dict[str, Any]:
+        if self.dev_mode and self.match is not None and hasattr(self.match, "get_dev_stats_payload"):
+            state_payload["dev_stats"] = self.match.get_dev_stats_payload()
+        return state_payload
 
     def _broadcast_state(self, events: list[dict[str, Any]] | None = None) -> None:
         if self.match is None:
             return
         self._last_state_broadcast = time.monotonic()
-        self._broadcast_json(self.match.get_state_payload(events))
+        state_payload = self.match.get_state_payload(events)
+        self._attach_dev_stats(state_payload)
+        self._broadcast_json(state_payload)
 
     def _finish_active_match(self, broadcast_game_over: bool) -> None:
         if self.state != "IN_GAME" or self.match is None:

@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.6] - 2026-12-30
+
+### Added
+- **In-Game Developer Mode Live Stats Console (Desktop & Web):** When `DEVELOPER` mode is active in Ground Defense, the host attaches live `dev_stats` telemetry to `STATE_UPDATE` (`0` extra wire bytes in normal games), and both clients render a collapsible **`[ DEV ]`** checklist tab (also toggleable via **`F3`** or **`` ` ``**) to toggle and pin any of 10 live engine metrics (`Enemy ATK/CAP ratio`, `Enemy level & unique POIs`, `Last stray batch count & next batch timer`, `Enemy POI & stray unit counts/caps`, `Ally unit counts/caps`, `Pulse rate/speed/active count`, `Next POI spawn timers`, `Enemy/Ally tile coverage %`, `Yellow coin pool rate & red coin timer`, and `Server tick ms / maze kind`).
+- **Dual Maze Structures & Randomized Opposite-Side Starter Layouts:**
+  - **Easy (`3 Ally / 1 Enemy`) & Medium (`3 Ally / 2 Enemy`):** Preserves the 4-way equal-distance symmetric maze around the fixed `5×5` center POI while randomly picking one of the 4 map sides (`LEFT`/`RIGHT`/`TOP`/`BOTTOM`) for the 3 clustered Ally starter POIs and placing Enemy starter POIs far apart on the opposite side.
+  - **Hard (`2 Ally / 3 Enemy`):** Uses a 100%-reachable **asymmetric** maze with fixed `5×5` center POI, clustering **2 Ally starter POIs** near 1 randomly chosen corner while spreading **3 Enemy starter POIs** across the other 3 corners (with Hard-biased Neutral POIs).
+
+### Changed
+- **Enemy AI Speed (`1.5×` Overall):** Multiplied Enemy AI movement speed by `1.5×` across Easy, Medium, and Hard difficulties (`0.5625..3.375` Easy/Medium, `1.125..6.75` Hard; Ally AI speed unchanged).
+
+### Fixed
+- **Graceful Pulse Afterglow Tail-Out (Desktop & Web):** Finished neoplasm pulses now transition into a short client-side tail-out (`_gd_fading_pulses` / `state.gdFadingPulses`) so their `1.12×` wave swell and trailing green afterglow roll smoothly off newly infected tiles instead of cutting off abruptly when the server retires the pulse.
+
 ## [1.3.5] - 2026-12-29
 
 ### Added

@@ -863,11 +863,12 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_3_5_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_3_6_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.5</title>", self.html)
-        self.assertIn("WEB CLIENT v1.3.5", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.6</title>", self.html)
+        self.assertIn("WEB CLIENT v1.3.6", self.html)
 
         res = _run_node_eval(
             self.html,
@@ -965,7 +966,7 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.3.5")
+        self.assertEqual(res["appVersion"], "v1.3.6")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 2.0, "MEDIUM": 3.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
@@ -1274,6 +1275,276 @@ class WebClientTests(unittest.TestCase):
         self.assertGreaterEqual(res["rotatesDuringRip"], 2)
         self.assertEqual(res["remainingMidRip"], 7)
         self.assertEqual(res["remainingAfterExpire"], 0)
+
+    def test_gd_graceful_pulse_afterglow_tail_out(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
+            const flatPath = [2, 5, 3, 5, 4, 5, 5, 5, 6, 5, 7, 5]; // 6 pts (5 steps)
+            const drawnPulseFills = [];
+            const origGetCtx = el.canvas.getContext.bind(el.canvas);
+            el.canvas.getContext = () => {
+              const ctx = origGetCtx();
+              let curFill = "";
+              return new Proxy(ctx, {
+                set(target, prop, val) {
+                  if (prop === "fillStyle") curFill = val;
+                  target[prop] = val;
+                  return true;
+                },
+                get(target, prop) {
+                  if (prop === "fillRect") {
+                    return (x, y, w, h) => {
+                      if (typeof curFill === "string" && curFill.startsWith("rgb(") && curFill !== GD_ENEMY_GREEN_BASE && curFill !== rgbStr(FLOOR_RGB)) {
+                        drawnPulseFills.push({ fill: curFill, x, y, w, h });
+                      }
+                    };
+                  }
+                  return target[prop];
+                },
+              });
+            };
+
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 12,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: {
+                difficulty: "MEDIUM",
+                pois: [],
+                ally_tiles: [],
+                enemy_tiles: [[2, 5], [3, 5], [4, 5], [5, 5], [6, 5], [7, 5]],
+              },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 1, y: 1, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [[77, 0.8, flatPath]], red_coins: [], heal_bubbles: [] },
+              },
+            });
+
+            // Pulse 77 finishes on server -> disappears from gd.pulses at t=10.2
+            setNowSec(10.2);
+            applyStateUpdate({ events: [], gd: { pulses: [] } }, false);
+            const fadingCountAfterFinish = state.gdFadingPulses.length;
+            const fadingPid = state.gdFadingPulses.length ? state.gdFadingPulses[0].pid : null;
+
+            // At t=10.35, trailing tiles still visibly glow while fading out
+            drawnPulseFills.length = 0;
+            setNowSec(10.35);
+            drawMazeFrame();
+            const glowingDuringTailOut = drawnPulseFills.length;
+            const fadingStillAlive = state.gdFadingPulses.length;
+
+            // At t=13.0, headF far past (numPts - 1) + 3.05 -> pruned cleanly!
+            drawnPulseFills.length = 0;
+            setNowSec(13.0);
+            drawMazeFrame();
+            const fadingAfterPrune = state.gdFadingPulses.length;
+            const glowingAfterPrune = drawnPulseFills.length;
+
+            return {
+              fadingCountAfterFinish,
+              fadingPid,
+              glowingDuringTailOut,
+              fadingStillAlive,
+              fadingAfterPrune,
+              glowingAfterPrune,
+            };
+            """,
+        )
+        self.assertEqual(res["fadingCountAfterFinish"], 1)
+        self.assertEqual(res["fadingPid"], 77)
+        self.assertGreaterEqual(res["glowingDuringTailOut"], 2)
+        self.assertEqual(res["fadingStillAlive"], 1)
+        self.assertEqual(res["fadingAfterPrune"], 0)
+        self.assertEqual(res["glowingAfterPrune"], 0)
+
+    def test_gd_dev_mode_stats_console_toggle_formatting_and_lmb_exclusion(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            const collectTexts = (node) => {
+              const out = [];
+              if (node.textContent) out.push(node.textContent);
+              for (const c of (node.children || [])) out.push(...collectTexts(c));
+              return out;
+            };
+
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 2, y: 2, hp: 100, lives: 2, knocked_out: false, reload_cd: 0 }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+
+            // 1. Hidden in normal non-dev match; F3 does nothing
+            const hiddenInNormalMatch = el.gdDevConsole.classList.contains("hidden");
+            dispatchWindowKey("F3", "F3", false);
+            const openAfterF3NonDev = state.devConsoleOpen;
+
+            // 2. Host sends dev_stats -> console appears collapsed with 4 default pinned stats
+            applyStateUpdate({
+              events: [],
+              dev_stats: {
+                atk_pct: 62,
+                cap_pct: 38,
+                enemy_level: 3,
+                max_enemy_level: 5,
+                unique_enemy_pois: 4,
+                last_stray_batch: 7,
+                next_stray_sec: 12.34,
+                enemy_poi_units: 8,
+                enemy_poi_cap: 12,
+                stray_units: 5,
+                stray_cap: 15,
+                ally_units: 6,
+                ally_poi_cap: 20,
+                ally_buy_cap: 10,
+                pulse_rate: 2,
+                pulse_speed: 3,
+                active_pulses: 4,
+                next_enemy_poi_spawn: 3.45,
+                next_ally_poi_spawn: 1.25,
+                enemy_tile_pct: 24.56,
+                ally_tile_pct: 31.24,
+                yellow_pool_rate: 4.5,
+                next_red_coin_sec: 9.8,
+                tick_ms: 1.234,
+                maze_kind: "SPARSE",
+              },
+            }, false);
+
+            const visibleWithDevStats = !el.gdDevConsole.classList.contains("hidden");
+            const collapsedByDefault = !state.devConsoleOpen;
+            const defaultPinnedTexts = collectTexts(el.gdDevPinned);
+
+            // 3. F3 opens (repeat ignored), Backquote closes, button click opens
+            dispatchWindowKey("F3", "F3", false);
+            dispatchWindowKey("F3", "F3", true);
+            const openAfterF3 = state.devConsoleOpen;
+            const listVisibleWhenOpen = !el.gdDevList.classList.contains("hidden");
+            const pinnedHiddenWhenOpen = el.gdDevPinned.classList.contains("hidden");
+
+            dispatchWindowKey("Backquote", "`", false);
+            const openAfterBackquote = state.devConsoleOpen;
+
+            el.btnDevConsole.click();
+            const openAfterBtnClick = state.devConsoleOpen;
+
+            // 4. [ ALL ] enables all 10 stats; collapsing shows all 10 formatted strings
+            el.btnDevAll.click();
+            el.btnDevConsole.click();
+            const allPinnedTexts = collectTexts(el.gdDevPinned);
+
+            // 5. [ NONE ] hides all pinned stats; toggling one row shows only that stat
+            el.btnDevConsole.click();
+            el.btnDevNone.click();
+            el.btnDevConsole.click();
+            const pinnedHiddenAfterNone = el.gdDevPinned.classList.contains("hidden");
+
+            el.btnDevConsole.click();
+            // Click the 9th row (economy, index 8)
+            el.gdDevList.children[8].click();
+            el.btnDevConsole.click();
+            const econOnlyPinned = collectTexts(el.gdDevPinned);
+
+            // 6. Clicking inside #gd-dev-console or its non-button child must NOT fire LMB SHOOT
+            sentPackets.length = 0;
+            setNowSec(25.0);
+            dispatchWindowMouseDown(0, el.gdDevConsole);
+            dispatchWindowMouseDown(0, el.gdDevPinned);
+            const shotsOnDevConsole = sentPackets.filter((p) => p.type === "SHOOT").length;
+            const lmbHeldOnDevConsole = state.lmbHeld;
+
+            return {
+              hiddenInNormalMatch,
+              openAfterF3NonDev,
+              visibleWithDevStats,
+              collapsedByDefault,
+              defaultPinnedTexts,
+              openAfterF3,
+              listVisibleWhenOpen,
+              pinnedHiddenWhenOpen,
+              openAfterBackquote,
+              openAfterBtnClick,
+              allPinnedTexts,
+              pinnedHiddenAfterNone,
+              econOnlyPinned,
+              shotsOnDevConsole,
+              lmbHeldOnDevConsole,
+            };
+            """,
+        )
+        self.assertTrue(res["hiddenInNormalMatch"])
+        self.assertFalse(res["openAfterF3NonDev"])
+        self.assertTrue(res["visibleWithDevStats"])
+        self.assertTrue(res["collapsedByDefault"])
+        self.assertEqual(
+            res["defaultPinnedTexts"],
+            [
+                "RATIO: ATK 62% / CAP 38%",
+                "E-LVL: L3/5 (UNIQ 4)",
+                "BATCH: LAST 7 | NEXT 12.3s",
+                "E-AI: POI 8/12 | STR 5/15",
+            ],
+        )
+        self.assertTrue(res["openAfterF3"])
+        self.assertTrue(res["listVisibleWhenOpen"])
+        self.assertTrue(res["pinnedHiddenWhenOpen"])
+        self.assertFalse(res["openAfterBackquote"])
+        self.assertTrue(res["openAfterBtnClick"])
+        self.assertEqual(
+            res["allPinnedTexts"],
+            [
+                "RATIO: ATK 62% / CAP 38%",
+                "E-LVL: L3/5 (UNIQ 4)",
+                "BATCH: LAST 7 | NEXT 12.3s",
+                "E-AI: POI 8/12 | STR 5/15",
+                "A-AI: 6/20 (BUY 10)",
+                "PULSE: 2/s @ 3 | ACT 4",
+                "SPAWN: E 3.5s | A 1.3s",
+                "TILES: E 24.6% | A 31.2%",
+                "ECON: 4.5Y/s | RED 9.8s",
+                "ENG: 1.23ms | SPAR",
+            ],
+        )
+        self.assertTrue(res["pinnedHiddenAfterNone"])
+        self.assertEqual(res["econOnlyPinned"], ["ECON: 4.5Y/s | RED 9.8s"])
+        self.assertEqual(res["shotsOnDevConsole"], 0)
+        self.assertFalse(res["lmbHeldOnDevConsole"])
 
     def test_uniform_poi_flag_icon_size_and_updated_shop_cost_labels(self) -> None:
         res = _run_node_eval(

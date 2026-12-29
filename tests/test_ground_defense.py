@@ -51,12 +51,11 @@ def _gd_settings(
 
 class GroundDefenseMazeGeneratorTests(unittest.TestCase):
     def test_symmetric_equal_distance_maze_across_sizes_and_densities(self) -> None:
+        # Easy (3 Ally, 1 Enemy) & Medium (3 Ally, 2 Enemy) use 4-way symmetric equal-distance mazes
         cases = [
             (35, protocol.DENSITY_SPARSE, protocol.GD_DIFF_EASY, 5),
-            (35, protocol.DENSITY_DENSE, protocol.GD_DIFF_HARD, 7),
             (40, protocol.DENSITY_SPARSE, protocol.GD_DIFF_MEDIUM, 5),
             (40, protocol.DENSITY_DENSE, protocol.GD_DIFF_MEDIUM, 6),
-            (50, protocol.DENSITY_SPARSE, protocol.GD_DIFF_HARD, 9),
             (50, protocol.DENSITY_DENSE, protocol.GD_DIFF_EASY, 3),
         ]
         for idx, (size, density, diff, n_stray) in enumerate(cases):
@@ -67,8 +66,14 @@ class GroundDefenseMazeGeneratorTests(unittest.TestCase):
                     seed=100 + idx,
                 )
                 n = match.width
+                mid = n // 2
+                arm = n - 3 - mid
+                lo, hi = mid - arm, mid + arm
                 self.assertEqual(n, size)
-                self.assertEqual(len(match.pois), 7 + n_stray)
+                self.assertEqual(match.maze_kind, "SYMMETRIC")
+
+                expected_enemy = 1 if diff == protocol.GD_DIFF_EASY else 2
+                self.assertEqual(len(match.pois), 1 + 3 + expected_enemy + n_stray)
 
                 # Wall symmetry invariant across adjacent borders
                 for y in range(n):
@@ -84,57 +89,137 @@ class GroundDefenseMazeGeneratorTests(unittest.TestCase):
                                 bool(match.walls[y + 1][x] & protocol.WALL_UP),
                             )
 
-                # 100% of n^2 cells are reachable
+                # 100% of n^2 cells are reachable; Center POI strictly fixed at (mid, mid)
                 center_poi = next(p for p in match.pois if p.is_center)
+                self.assertEqual((center_poi.x, center_poi.y), (mid, mid))
+                self.assertEqual(center_poi.span, 5)
                 dists = _bfs(match.walls, (center_poi.x, center_poi.y))
                 self.assertEqual(len(dists), n * n)
 
-                # Center 5x5 room and all 3x3 POI rooms have zero interior walls
+                # Center 5x5 room and all 3x3 POI rooms have zero interior walls & non-overlapping zones
+                seen_zone_tiles: set[tuple[int, int]] = set()
                 for poi in match.pois:
                     half = poi.span // 2
                     for ty in range(poi.y - half, poi.y + half + 1):
                         for tx in range(poi.x - half, poi.x + half + 1):
+                            self.assertNotIn((tx, ty), seen_zone_tiles, f"Overlapping POI zone at {(tx, ty)}")
+                            seen_zone_tiles.add((tx, ty))
                             if tx + 1 <= poi.x + half:
                                 self.assertFalse(match.walls[ty][tx] & protocol.WALL_RIGHT)
                             if ty + 1 <= poi.y + half:
                                 self.assertFalse(match.walls[ty][tx] & protocol.WALL_DOWN)
 
-                # Core POIs: exact equal shortest-path distance from Center to all 4 corners & both sides
-                tl, ml, bl = match.pois[1], match.pois[2], match.pois[3]
-                tr, mr, br = match.pois[4], match.pois[5], match.pois[6]
-                corner_dists = [
-                    dists[(tl.x, tl.y)],
-                    dists[(tr.x, tr.y)],
-                    dists[(bl.x, bl.y)],
-                    dists[(br.x, br.y)],
-                ]
+                # Exact equal shortest-path distance from Center to all 4 symmetric corner coordinates
+                corner_dists = [dists[(lo, lo)], dists[(hi, lo)], dists[(lo, hi)], dists[(hi, hi)]]
                 self.assertEqual(len(set(corner_dists)), 1, f"Corner distances unequal: {corner_dists}")
-                self.assertEqual(dists[(ml.x, ml.y)], dists[(mr.x, mr.y)])
 
-                # Difficulty initial Enemy POI counts: Easy=1, Medium=2, Hard=3
-                enemy_owners = [p.owner for p in (tr, mr, br)]
-                if diff == protocol.GD_DIFF_EASY:
-                    self.assertEqual(enemy_owners, ["NEUTRAL", "ENEMY", "NEUTRAL"])
-                elif diff == protocol.GD_DIFF_MEDIUM:
-                    self.assertEqual(enemy_owners, ["ENEMY", "NEUTRAL", "ENEMY"])
-                else:
-                    self.assertEqual(enemy_owners, ["ENEMY", "ENEMY", "ENEMY"])
+                ally_pois = [p for p in match.pois if p.owner == "ALLY"]
+                enemy_pois = [p for p in match.pois if p.owner == "ENEMY"]
+                self.assertEqual(len(ally_pois), 3)
+                self.assertEqual(len(enemy_pois), expected_enemy)
+                self.assertEqual(match.initial_enemy_pois, expected_enemy)
 
-    def test_hard_difficulty_biases_stray_neutral_pois_to_right_half(self) -> None:
-        right_count = 0
-        total_stray = 0
-        for seed in range(1, 16):
-            match = gd.GroundDefenseMatch(
-                _gd_settings(40, protocol.GD_DIFF_HARD, protocol.DENSITY_SPARSE, 8),
+                # 3 Ally POIs are clustered tightly together (pairwise Chebyshev <= 12)
+                for i in range(len(ally_pois)):
+                    for j in range(i + 1, len(ally_pois)):
+                        self.assertLessEqual(
+                            max(abs(ally_pois[i].x - ally_pois[j].x), abs(ally_pois[i].y - ally_pois[j].y)),
+                            12,
+                        )
+
+                # On Medium, 2 Enemy POIs are far apart at opposite corners
+                if diff == protocol.GD_DIFF_MEDIUM:
+                    e0, e1 = enemy_pois[0], enemy_pois[1]
+                    self.assertGreaterEqual(max(abs(e0.x - e1.x), abs(e0.y - e1.y)), hi - lo - 2)
+
+        # Across multiple seeds, Ally team randomly spawns on different map sides (not locked to LEFT)
+        sides_seen: set[str] = set()
+        for seed in range(1, 25):
+            m = gd.GroundDefenseMatch(
+                _gd_settings(35, protocol.GD_DIFF_MEDIUM, protocol.DENSITY_SPARSE, 4),
                 _make_players(1),
                 seed=seed,
             )
-            mid = match.width // 2
-            for poi in match.pois[7:]:
-                total_stray += 1
-                if poi.x > mid:
-                    right_count += 1
-        self.assertGreater(right_count / total_stray, 0.65)
+            a0 = next(p for p in m.pois if p.owner == "ALLY")
+            if a0.x <= 5:
+                sides_seen.add("LEFT")
+            elif a0.x >= m.width - 6:
+                sides_seen.add("RIGHT")
+            elif a0.y <= 5:
+                sides_seen.add("TOP")
+            elif a0.y >= m.height - 6:
+                sides_seen.add("BOTTOM")
+        self.assertGreaterEqual(len(sides_seen), 3, f"Expected randomized Ally sides, saw {sides_seen}")
+
+    def test_hard_asymmetric_maze_two_ally_corner_cluster_and_three_enemy_corners(self) -> None:
+        ally_corners_seen: set[str] = set()
+        non_ally_neutral = 0
+        total_neutral = 0
+        saw_asymmetric = False
+        for seed in range(1, 20):
+            size = 35 if seed % 2 == 1 else 40
+            density = protocol.DENSITY_SPARSE if seed % 3 != 0 else protocol.DENSITY_DENSE
+            match = gd.GroundDefenseMatch(
+                _gd_settings(size, protocol.GD_DIFF_HARD, density, 6),
+                _make_players(3),
+                seed=seed,
+            )
+            n = match.width
+            mid = n // 2
+            self.assertEqual(match.maze_kind, "ASYMMETRIC")
+            self.assertEqual(len(match.pois), 1 + 2 + 3 + 6)
+
+            center_poi = next(p for p in match.pois if p.is_center)
+            self.assertEqual((center_poi.x, center_poi.y), (mid, mid))
+            dists = _bfs(match.walls, (mid, mid))
+            self.assertEqual(len(dists), n * n)
+
+            # Check non-symmetric wall matrix on Hard
+            for y in range(1, mid):
+                for x in range(1, mid):
+                    if bool(match.walls[y][x] & protocol.WALL_RIGHT) != bool(match.walls[y][n - 1 - x] & protocol.WALL_LEFT):
+                        saw_asymmetric = True
+                        break
+                if saw_asymmetric:
+                    break
+
+            ally_pois = [p for p in match.pois if p.owner == "ALLY"]
+            enemy_pois = [p for p in match.pois if p.owner == "ENEMY"]
+            self.assertEqual(len(ally_pois), 2)
+            self.assertEqual(len(enemy_pois), 3)
+            self.assertEqual(match.initial_enemy_pois, 3)
+
+            # 2 Ally POIs clustered close together near 1 corner (Chebyshev 4..9)
+            d_allies = max(abs(ally_pois[0].x - ally_pois[1].x), abs(ally_pois[0].y - ally_pois[1].y))
+            self.assertTrue(4 <= d_allies <= 9, f"Ally cluster spread out of range: {d_allies}")
+
+            def _quad(p: gd.POIState) -> str:
+                return ("T" if p.y < mid else "B") + ("L" if p.x < mid else "R")
+
+            a_quad = _quad(ally_pois[0])
+            self.assertEqual(a_quad, _quad(ally_pois[1]))
+            ally_corners_seen.add(a_quad)
+
+            # 3 Enemy POIs occupy the other 3 distinct corners
+            e_quads = {_quad(p) for p in enemy_pois}
+            self.assertEqual(len(e_quads), 3)
+            self.assertNotIn(a_quad, e_quads)
+
+            # Players spawn across the 2 Ally starter POIs
+            ally_coords = {(p.x, p.y) for p in ally_pois}
+            for pl in match.players:
+                self.assertIn((pl.x, pl.y), ally_coords)
+
+            # Stray Neutral POIs biased toward non-Ally quadrants
+            for poi in match.pois:
+                if poi.owner == "NEUTRAL" and not poi.is_center:
+                    total_neutral += 1
+                    if _quad(poi) != a_quad:
+                        non_ally_neutral += 1
+
+        self.assertTrue(saw_asymmetric, "Hard maze must be asymmetric")
+        self.assertGreaterEqual(len(ally_corners_seen), 3, f"Expected randomized Ally corners, saw {ally_corners_seen}")
+        self.assertGreater(non_ally_neutral / max(1, total_neutral), 0.70)
 
 
 class GroundDefenseMechanicsTests(unittest.TestCase):
@@ -158,53 +243,68 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
     def test_supply_line_painting_cutoff_collapse_and_stalemate(self) -> None:
         match = self._open_match(num_players=1)
         p1 = match.players[0]
-        # p1 spawns at Ally POI 1 (2, 2); zone is [1..3] x [1..3]
-        p1.x, p1.y = 3, 2
+        # Pick an Ally POI and walk outward along an open inward axis clear of other POIs
+        mid = match.width // 2
+        ally_poi = next(p for p in match.pois if p.owner == "ALLY")
+        if abs(ally_poi.x - mid) >= abs(ally_poi.y - mid):
+            step_dir, back_dir = ("RIGHT", "LEFT") if ally_poi.x < mid else ("LEFT", "RIGHT")
+            perp_dir = "DOWN" if ally_poi.y < mid else "UP"
+        else:
+            step_dir, back_dir = ("DOWN", "UP") if ally_poi.y < mid else ("UP", "DOWN")
+            perp_dir = "RIGHT" if ally_poi.x < mid else "LEFT"
+        dx, dy = protocol.DIRECTIONS[step_dir]
+        pdx, pdy = protocol.DIRECTIONS[perp_dir]
+        start_edge = (ally_poi.x + dx, ally_poi.y + dy)
+        t1 = (ally_poi.x + 2 * dx, ally_poi.y + 2 * dy)
+        t2 = (ally_poi.x + 3 * dx, ally_poi.y + 3 * dy)
+        t3 = (ally_poi.x + 4 * dx, ally_poi.y + 4 * dy)
+        t4 = (ally_poi.x + 5 * dx, ally_poi.y + 5 * dy)
+        p1.x, p1.y = start_edge
         p1.can_paint = True
 
-        # Walk RIGHT into neutral floor (4,2) -> (5,2) -> (6,2): paints connected Ally supply line
-        match.apply_move("p1", "RIGHT")
-        match.apply_move("p1", "RIGHT")
-        match.apply_move("p1", "RIGHT")
-        self.assertEqual((p1.x, p1.y), (6, 2))
-        self.assertTrue({(4, 2), (5, 2), (6, 2)}.issubset(match.ally_tiles))
+        # Walk 3 steps into neutral floor t1 -> t2 -> t3: paints connected Ally supply line
+        match.apply_move("p1", step_dir)
+        match.apply_move("p1", step_dir)
+        match.apply_move("p1", step_dir)
+        self.assertEqual((p1.x, p1.y), t3)
+        self.assertTrue({t1, t2, t3}.issubset(match.ally_tiles))
         self.assertTrue(p1.can_paint)
 
-        # Enemy infected tile at (7, 2): player CANNOT paint/overwrite it (stalemate)
-        match._add_enemy_tile((7, 2))
-        match.apply_move("p1", "RIGHT")
-        self.assertEqual((p1.x, p1.y), (7, 2))
-        self.assertIn((7, 2), match.enemy_tiles)
-        self.assertNotIn((7, 2), match.ally_tiles)
+        # Enemy infected tile at t4: player CANNOT paint/overwrite it (stalemate)
+        match._add_enemy_tile(t4)
+        match.apply_move("p1", step_dir)
+        self.assertEqual((p1.x, p1.y), t4)
+        self.assertIn(t4, match.enemy_tiles)
+        self.assertNotIn(t4, match.ally_tiles)
 
-        # Walk back to (6, 2) then sever supply line at (4, 2) -> (5, 2) and (6, 2) collapse & p1.can_paint becomes False
-        match.apply_move("p1", "LEFT")
-        self.assertEqual((p1.x, p1.y), (6, 2))
-        match._destroy_ally_tile((4, 2))
-        self.assertNotIn((5, 2), match.ally_tiles)
-        self.assertNotIn((6, 2), match.ally_tiles)
+        # Walk back to t3 then sever supply line at t1 -> t2 and t3 collapse & p1.can_paint becomes False
+        match.apply_move("p1", back_dir)
+        self.assertEqual((p1.x, p1.y), t3)
+        match._destroy_ally_tile(t1)
+        self.assertNotIn(t2, match.ally_tiles)
+        self.assertNotIn(t3, match.ally_tiles)
         self.assertFalse(p1.can_paint)
 
         # Moving while can_paint is False does NOT paint new neutral tiles
-        match.apply_move("p1", "DOWN")
-        self.assertNotIn((6, 3), match.ally_tiles)
+        match.apply_move("p1", perp_dir)
+        self.assertNotIn((t3[0] + pdx, t3[1] + pdy), match.ally_tiles)
 
         # Returning to Ally POI zone re-enables can_paint
-        p1.x, p1.y = 4, 2
-        match.apply_move("p1", "LEFT")  # steps into (3, 2) inside Ally POI zone
+        p1.x, p1.y = t1
+        match.apply_move("p1", back_dir)
         self.assertTrue(p1.can_paint)
 
         # Stalemate for neoplasm: Enemy pulses cannot overwrite Ally blue tiles
         for e_poi in [p for p in match.pois if p.owner == "ENEMY"]:
             zone = e_poi.zone_tiles()
             for zx, zy in zone:
-                for dx, dy in protocol.DIRECTIONS.values():
-                    nb = (zx + dx, zy + dy)
+                for ddx, ddy in protocol.DIRECTIONS.values():
+                    nb = (zx + ddx, zy + ddy)
                     if 0 <= nb[0] < match.width and 0 <= nb[1] < match.height and nb not in zone:
                         match._add_ally_tile(nb)
-        # Also surround the lone test enemy tile (7, 2) with Ally tiles
-        for dx, dy in protocol.DIRECTIONS.values():
-            match._add_ally_tile((7 + dx, 2 + dy))
+        # Also surround the lone test enemy tile t4 with Ally tiles
+        for ddx, ddy in protocol.DIRECTIONS.values():
+            match._add_ally_tile((t4[0] + ddx, t4[1] + ddy))
         before_enemy = set(match.enemy_tiles)
         match.tick(now=match.start_time + 2.0)
         self.assertEqual(match.enemy_tiles, before_enemy)
@@ -214,27 +314,32 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         match = self._open_match(num_players=2)
         t0 = match.start_time
         p1, p2 = match.players[0], match.players[1]
-        p1.x, p1.y = 10, 10
-        p2.x, p2.y = 12, 10  # Teammate in line of fire -> no friendly fire!
+        mid = match.width // 2
 
-        # Place Enemy unit (lvl 2) at (e_poi.x, 5) and Enemy tile chain attached to e_poi at (32, 2)
+        # Attach an enemy tile chain directly off an Enemy POI along an open axis
         e_poi = next(p for p in match.pois if p.owner == "ENEMY")
-        # e_poi is at (32, 2) with zone [31..33] x [1..3]; connect (32, 4) -> (32, 5) -> (33, 5) -> (34, 5)
-        p1.x, p1.y = 28, 5
-        p2.x, p2.y = 30, 5  # Teammate in line of fire -> no friendly fire!
-        match._add_enemy_tile((32, 4))
-        match._add_enemy_tile((32, 5))
-        match._add_enemy_tile((33, 5))
-        match._add_enemy_tile((34, 5))
-        enemy = match._spawn_unit(team="ENEMY", x=32, y=5, level=2, role="ATTACKER", source="poi", speed=0.0)
+        # Clear any non-e_poi POIs out of the local test strip so coordinates are deterministic
+        e_poi.x, e_poi.y = 30, 5
+        for poi in match.pois:
+            if poi.id != e_poi.id and max(abs(poi.x - 30), abs(poi.y - 5)) <= 8:
+                poi.x, poi.y = 5, 30
+        match._rebuild_poi_caches()
+        # e_poi at (30, 5), zone [29..31] x [4..6]; chain (30, 7) -> (30, 8) -> (31, 8) -> (32, 8)
+        p1.x, p1.y = 26, 8
+        p2.x, p2.y = 28, 8  # Teammate in line of fire -> no friendly fire!
+        match._add_enemy_tile((30, 7))
+        match._add_enemy_tile((30, 8))
+        match._add_enemy_tile((31, 8))
+        match._add_enemy_tile((32, 8))
+        enemy = match._spawn_unit(team="ENEMY", x=30, y=8, level=2, role="ATTACKER", source="poi", speed=0.0)
 
         # Shot 1: passes through teammate p2 (no friendly fire!), hits Enemy unit FIRST (not tile), reduces lvl 2->1
         evts1 = match.apply_shoot("p1", "RIGHT", now=t0 + 1.0)
         self.assertEqual(p2.hp, 100.0)
         self.assertEqual(enemy.level, 1)
-        self.assertIn((32, 5), match.enemy_tiles)
+        self.assertIn((30, 8), match.enemy_tiles)
         self.assertEqual(evts1[0]["kind"], "LASER_FIRED")
-        self.assertEqual((evts1[0]["x1"], evts1[0]["y1"]), (32, 5))
+        self.assertEqual((evts1[0]["x1"], evts1[0]["y1"]), (30, 8))
         self.assertEqual(evts1[0]["hit"], "enemy_unit")
 
         # Reload cooldown (0.10s = 10 shots/sec) blocks immediate shot at +0.05s, allows shot at +0.12s
@@ -244,22 +349,22 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         # Shot 2 after 0.10s reload kills lvl-1 enemy unit
         match.tick(now=t0 + 1.12)
         match.pulses.clear()
-        match.enemy_tiles.intersection_update({(32, 4), (32, 5), (33, 5), (34, 5)})
+        match.enemy_tiles.intersection_update({(30, 7), (30, 8), (31, 8), (32, 8)})
         evts2 = match.apply_shoot("p1", "RIGHT", now=t0 + 1.12)
         self.assertEqual(evts2[0]["hit"], "enemy_unit")
         self.assertNotIn(enemy.uid, {u.uid for u in match.units})
         self.assertEqual(p1.kills, 1)
 
-        # Shot 3 hits Enemy tile (32, 5) -> destroys (32, 5) AND cuts off (33, 5) & (34, 5)!
+        # Shot 3 hits Enemy tile (30, 8) -> destroys (30, 8) AND cuts off (31, 8) & (32, 8)!
         match.tick(now=t0 + 1.25)
         match.pulses.clear()
-        match.enemy_tiles.intersection_update({(32, 4), (32, 5), (33, 5), (34, 5)})
+        match.enemy_tiles.intersection_update({(30, 7), (30, 8), (31, 8), (32, 8)})
         evts3 = match.apply_shoot("p1", "RIGHT", now=t0 + 1.25)
         self.assertEqual(evts3[0]["hit"], "enemy_tile")
-        self.assertNotIn((32, 5), match.enemy_tiles)
-        self.assertNotIn((33, 5), match.enemy_tiles)
-        self.assertNotIn((34, 5), match.enemy_tiles)
-        self.assertIn((32, 4), match.enemy_tiles)  # Still connected to Enemy POI!
+        self.assertNotIn((30, 8), match.enemy_tiles)
+        self.assertNotIn((31, 8), match.enemy_tiles)
+        self.assertNotIn((32, 8), match.enemy_tiles)
+        self.assertIn((30, 7), match.enemy_tiles)  # Still connected to Enemy POI!
 
         # Wall blocks laser before reaching target
         p1.x, p1.y = 10, 10
@@ -532,9 +637,14 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         # Grant 50 yellow coins, put wall between player and POI center, stay inside 5x5 Chebyshev radius 2
         p1.yellow_coins = 50.0
         p1.hp = 40.0
-        p1.x, p1.y = ally_poi.x + 2, ally_poi.y
-        match.walls[p1.y][p1.x] |= protocol.WALL_LEFT
-        match.walls[p1.y][p1.x - 1] |= protocol.WALL_RIGHT
+        in_dx = 1 if ally_poi.x < match.width // 2 else -1
+        p1.x, p1.y = ally_poi.x + 2 * in_dx, ally_poi.y
+        if in_dx == 1:
+            match.walls[p1.y][p1.x] |= protocol.WALL_LEFT
+            match.walls[p1.y][p1.x - 1] |= protocol.WALL_RIGHT
+        else:
+            match.walls[p1.y][p1.x] |= protocol.WALL_RIGHT
+            match.walls[p1.y][p1.x + 1] |= protocol.WALL_LEFT
         match._rebuild_neighbors()
 
         mk_evts = match.apply_use_medkit("p1", now=t0 + 2.0)
@@ -674,14 +784,18 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
 
         # Mid-path break-point fallback infection: T2 broken while heading to T4 -> pulse infects T2 and stops!
         e_poi = next(p for p in match.pois if p.owner == "ENEMY")
-        # e_poi at (32, 17) [zone y=16..18]; trail T1=(32,19), T2=(32,20), T3=(32,21) -> target T4=(32,22)
+        in_dx = 1 if e_poi.x < match.width // 2 else -1
+        t_edge = (e_poi.x + in_dx, e_poi.y)
+        t1 = (e_poi.x + 2 * in_dx, e_poi.y)
+        t2 = (e_poi.x + 3 * in_dx, e_poi.y)
+        t3 = (e_poi.x + 4 * in_dx, e_poi.y)
+        t4 = (e_poi.x + 5 * in_dx, e_poi.y)
         match.pulses.clear()
         match.enemy_tiles.clear()
-        match._add_enemy_tile((32, 19))
-        match._add_enemy_tile((32, 20))
-        match._add_enemy_tile((32, 21))
-        t4 = (32, 22)
-        path = [(e_poi.x, e_poi.y), (32, 18), (32, 19), (32, 20), (32, 21), t4]
+        match._add_enemy_tile(t1)
+        match._add_enemy_tile(t2)
+        match._add_enemy_tile(t3)
+        path = [(e_poi.x, e_poi.y), t_edge, t1, t2, t3, t4]
         speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF[protocol.GD_DIFF_EASY]
         pulse_start = t0 + 5.0
         match.pulses.append(
@@ -695,13 +809,13 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 duration=(len(path) - 1) / speed_tps,
             )
         )
-        # Destroy T2=(32,20) (which also collapses T3=(32,21), leaving T1=(32,19) connected!)
-        match._destroy_enemy_tile((32, 20))
-        self.assertNotIn((32, 20), match.enemy_tiles)
-        self.assertNotIn((32, 21), match.enemy_tiles)
-        # Advance pulse to reach index 3 -> (32,20) at t = pulse_start + 3 / speed_tps
+        # Destroy T2 (which also collapses T3, leaving T1 connected!)
+        match._destroy_enemy_tile(t2)
+        self.assertNotIn(t2, match.enemy_tiles)
+        self.assertNotIn(t3, match.enemy_tiles)
+        # Advance pulse to reach index 3 -> T2 at t = pulse_start + 3 / speed_tps
         match.tick(now=pulse_start + 3.05 / speed_tps)
-        self.assertIn((32, 20), match.enemy_tiles)
+        self.assertIn(t2, match.enemy_tiles)
         self.assertNotIn(t4, match.enemy_tiles)
         self.assertNotIn(999, {pl.pid for pl in match.pulses})
 
@@ -711,11 +825,14 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         e_poi = next(p for p in match.pois if p.owner == "ENEMY")
         max_radius = match.width // 3
         max_steps = match.width // 2
-        # Build a long straight enemy tendril extending beyond max_radius and max_steps from e_poi (32, 2) leftward
+        # Build a long straight enemy tendril extending beyond max_radius and max_steps from e_poi inward
         match.enemy_tiles.clear()
         match.pulses.clear()
-        for x in range(e_poi.x - 2, 5, -1):
-            match._add_enemy_tile((x, e_poi.y))
+        in_dx = -1 if e_poi.x > match.width // 2 else 1
+        for dist_step in range(2, 22):
+            tx = e_poi.x + in_dx * dist_step
+            if 1 <= tx < match.width - 1 and (tx, e_poi.y) not in match._poi_by_tile:
+                match._add_enemy_tile((tx, e_poi.y))
         for _ in range(30):
             if not match._launch_neoplasm_pulse(e_poi, match.start_time + 1.0):
                 break
@@ -874,15 +991,17 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         m_e.units.clear()
         m_e.enemy_tiles.clear()
         m_e.pulses.clear()
-        # Attach enemy tile & active pulse to e_poi
-        m_e._add_enemy_tile((e_poi.x - 2, e_poi.y))
+        # Attach enemy tile & active pulse to e_poi (inward so always inside board)
+        e_in = -1 if e_poi.x > m_e.width // 2 else 1
+        e_tile = (e_poi.x + 2 * e_in, e_poi.y)
+        m_e._add_enemy_tile(e_tile)
         m_e.pulses.append(
             gd.NeoplasmPulse(
                 pid=77,
                 poi_id=e_poi.id,
-                path=[(e_poi.x, e_poi.y), (e_poi.x - 1, e_poi.y), (e_poi.x - 2, e_poi.y)],
-                flat_path=[e_poi.x, e_poi.y, e_poi.x - 1, e_poi.y, e_poi.x - 2, e_poi.y],
-                target=(e_poi.x - 2, e_poi.y),
+                path=[(e_poi.x, e_poi.y), (e_poi.x + e_in, e_poi.y), e_tile],
+                flat_path=[e_poi.x, e_poi.y, e_poi.x + e_in, e_poi.y, e_tile[0], e_tile[1]],
+                target=e_tile,
                 start_at=t0,
                 duration=2.0,
             )
@@ -894,7 +1013,7 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(e_poi.hp, 0.0)
         self.assertEqual(e_poi.capture_progress, 0.0)
         self.assertEqual(e_poi.spawn_timer, 0.0)
-        self.assertNotIn((e_poi.x - 2, e_poi.y), m_e.enemy_tiles)
+        self.assertNotIn(e_tile, m_e.enemy_tiles)
         self.assertFalse(any(pl.poi_id == e_poi.id for pl in m_e.pulses))
         self.assertEqual([u for u in m_e.units if (u.x, u.y) == (e_poi.x, e_poi.y)], [])
         self.assertTrue(
@@ -927,8 +1046,12 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 m.players[0].x, m.players[0].y = 15, 15
                 m.units.clear()
                 ally_poi = next(p for p in m.pois if p.owner == "ALLY")
-                # Attach an Ally tile exclusively to ally_poi (e.g. (2, 2) -> (4, 2))
-                test_tile = (ally_poi.x + 2, ally_poi.y)
+                # Attach an Ally tile exclusively to ally_poi along inward axis
+                a_in = 1 if ally_poi.x < m.width // 2 else -1
+                test_tile = (ally_poi.x + 2 * a_in, ally_poi.y)
+                if test_tile in m._poi_by_tile:
+                    a_in_y = 1 if ally_poi.y < m.height // 2 else -1
+                    test_tile = (ally_poi.x, ally_poi.y + 2 * a_in_y)
                 m._add_ally_tile(test_tile)
                 last_evts: list[dict] = []
                 for h in range(hits_to_neut):
@@ -979,6 +1102,57 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 bank.sounds["poi_capture_enemy"].get_raw(),
             )
 
+    def test_dev_stats_payload_keys_values_and_stray_tick_tracking(self) -> None:
+        m = self._open_match(num_players=2, difficulty=protocol.GD_DIFF_HARD)
+        m._add_enemy_tile((15, 15))
+        m._stray_spawn_timer = 0.01
+        m.tick(now=m.start_time + 0.05)
+
+        stats = m.get_dev_stats_payload()
+        expected_keys = {
+            "atk_pct",
+            "cap_pct",
+            "enemy_level",
+            "max_enemy_level",
+            "unique_enemy_pois",
+            "last_stray_batch",
+            "next_stray_sec",
+            "enemy_poi_units",
+            "enemy_poi_cap",
+            "stray_units",
+            "stray_cap",
+            "ally_units",
+            "ally_poi_cap",
+            "ally_buy_cap",
+            "pulse_rate",
+            "pulse_speed",
+            "active_pulses",
+            "next_enemy_poi_spawn",
+            "next_ally_poi_spawn",
+            "enemy_tile_pct",
+            "ally_tile_pct",
+            "yellow_pool_rate",
+            "next_red_coin_sec",
+            "tick_ms",
+            "maze_kind",
+        }
+        self.assertEqual(set(stats.keys()), expected_keys)
+        self.assertEqual(stats["atk_pct"] + stats["cap_pct"], 100)
+        self.assertEqual(stats["maze_kind"], "ASYMMETRIC")
+        self.assertEqual(stats["stray_cap"], 40)
+        self.assertEqual(stats["enemy_poi_cap"], 24)  # 3 Enemy POIs * 8
+        self.assertEqual(stats["ally_poi_cap"], 10)   # 2 Ally POIs * 5
+        self.assertEqual(stats["ally_buy_cap"], 20)   # 2 Ally POIs * 10
+        self.assertGreaterEqual(stats["last_stray_batch"], 3)
+        self.assertAlmostEqual(stats["pulse_rate"], 3.0, places=2)
+        self.assertAlmostEqual(stats["pulse_speed"], 5.0, places=2)
+        self.assertGreaterEqual(stats["tick_ms"], 0.0)
+        # Verify JSON serializable
+        protocol.encode_packet(stats)
+
+        m_easy = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY)
+        self.assertEqual(m_easy.get_dev_stats_payload()["maze_kind"], "SYMMETRIC")
+
     def test_flag_center_only_ai_hits_and_attacker_flag_capture(self) -> None:
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)
         match.players[0].x, match.players[0].y = 15, 15  # Move player away from POIs
@@ -1012,51 +1186,59 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertGreaterEqual(sum(1 for u in match.units if u.team == "ALLY"), 3)
         self.assertGreaterEqual(sum(1 for u in match.units if u.team == "ENEMY"), 2)
 
-        # Speed multipliers: 1.5x Easy/Medium, 3.0x Hard for ALL AI units
+        # Speed multipliers: Ally unchanged (1.125 Easy/Med, 2.25 Hard); Enemy 1.5x faster overall!
         for diff, ally_spd, min_e, max_e in (
-            (protocol.GD_DIFF_EASY, 1.125, 0.375, 2.25),
-            (protocol.GD_DIFF_MEDIUM, 1.125, 0.375, 2.25),
-            (protocol.GD_DIFF_HARD, 2.25, 0.75, 4.50),
+            (protocol.GD_DIFF_EASY, 1.125, 0.5625, 3.375),
+            (protocol.GD_DIFF_MEDIUM, 1.125, 0.5625, 3.375),
+            (protocol.GD_DIFF_HARD, 2.25, 1.125, 6.75),
         ):
             with self.subTest(difficulty=diff):
                 m = self._open_match(num_players=1, difficulty=diff)
                 a = m._spawn_unit("ALLY", 5, 5, 1, "ALLY", "poi")
                 self.assertAlmostEqual(a.speed, ally_spd, places=5)
-                for _ in range(10):
+                for _ in range(15):
                     e = m._spawn_unit("ENEMY", 25, 25, 1, "ATTACKER", "poi")
-                    self.assertTrue(min_e - 1e-6 <= e.speed <= max_e + 1e-6)
+                    self.assertTrue(min_e - 1e-6 <= e.speed <= max_e + 1e-6, f"Enemy speed {e.speed} outside [{min_e}, {max_e}]")
 
     def test_multi_poi_shared_supply_line_survives_single_poi_loss(self) -> None:
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)
-        # Bridge Ally POI 1 (2, 2) [zone y=1..3] and Ally POI 2 (2, 17) [zone y=16..18] via column x=2, y=4..15
-        ally_chain = [(2, y) for y in range(4, 16)]
+        # Position two Ally POIs at (4, 4) & (4, 16) and two Enemy POIs at (30, 4) & (30, 16) cleanly
+        a1, a2 = [p for p in match.pois if p.owner == "ALLY"][:2]
+        e1, e2 = [p for p in match.pois if p.owner == "ENEMY"][:2]
+        a1.x, a1.y = 4, 4
+        a2.x, a2.y = 4, 16
+        e1.x, e1.y = 30, 4
+        e2.x, e2.y = 30, 16
+        for poi in match.pois:
+            if poi.id not in (a1.id, a2.id, e1.id, e2.id) and not poi.is_center:
+                poi.x, poi.y = 17, 30
+        match._rebuild_poi_caches()
+
+        ally_chain = [(4, y) for y in range(6, 15)]
         for pos in ally_chain:
             match._add_ally_tile(pos)
 
         # Lose Ally POI 1 -> chain MUST survive because Ally POI 2 still feeds it!
-        match._flip_poi_to_enemy(match.pois[1])
+        match._flip_poi_to_enemy(a1)
         for pos in ally_chain:
             self.assertIn(pos, match.ally_tiles)
 
         # Lose Ally POI 2 as well -> now disconnected from ALL Ally POIs -> entire chain collapses!
-        match._flip_poi_to_enemy(match.pois[2])
+        match._flip_poi_to_enemy(a2)
         for pos in ally_chain:
             self.assertNotIn(pos, match.ally_tiles)
 
-        # Same for Enemy chain bridging Enemy POI 4 (32, 2) and Enemy POI 6 (32, 32) via x=32, y=4..30
-        # Ensure POI 5 (32, 17) is also Enemy or route around POI 5 at x=30
-        match.pois[5].owner = "NEUTRAL"
-        enemy_chain = [(31, 4)] + [(30, y) for y in range(4, 31)] + [(31, 30)]
+        enemy_chain = [(30, y) for y in range(6, 15)]
         for pos in enemy_chain:
             match._add_enemy_tile(pos)
 
-        # Reclaim Enemy POI 4 -> chain survives via Enemy POI 6!
-        match._flip_poi_to_ally(match.pois[4], [])
+        # Reclaim Enemy POI 1 -> chain survives via Enemy POI 2!
+        match._flip_poi_to_ally(e1, [])
         for pos in enemy_chain:
             self.assertIn(pos, match.enemy_tiles)
 
-        # Reclaim Enemy POI 6 -> now disconnected from ALL Enemy POIs -> chain collapses!
-        match._flip_poi_to_ally(match.pois[6], [])
+        # Reclaim Enemy POI 2 -> now disconnected from ALL Enemy POIs -> chain collapses!
+        match._flip_poi_to_ally(e2, [])
         for pos in enemy_chain:
             self.assertNotIn(pos, match.enemy_tiles)
 
