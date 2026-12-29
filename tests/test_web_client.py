@@ -107,7 +107,7 @@ function makeEl(tag, id = "") {{
       return {{
         save() {{}}, restore() {{}}, scale() {{}}, clearRect() {{}}, fillRect() {{}},
         strokeRect() {{}}, beginPath() {{}}, closePath() {{}}, moveTo() {{}}, lineTo() {{}},
-        arc() {{}}, fill() {{}}, stroke() {{}}, drawImage() {{}}, translate() {{}},
+        arc() {{}}, fill() {{}}, stroke() {{}}, drawImage() {{}}, translate() {{}}, rotate() {{}},
         strokeText() {{}}, fillText() {{}}, measureText: (t) => ({{ width: String(t).length * 8 }}),
       }};
     }},
@@ -863,10 +863,11 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_3_2_version_and_single_tile_pulse_hidden_inside_pois(self) -> None:
+    def test_v1_3_5_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.2</title>", self.html)
-        self.assertIn("WEB CLIENT v1.3.2", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.5</title>", self.html)
+        self.assertIn("WEB CLIENT v1.3.5", self.html)
 
         res = _run_node_eval(
             self.html,
@@ -875,7 +876,7 @@ class WebClientTests(unittest.TestCase):
             const flatPath = [];
             for (let x = 2; x < 12; x++) flatPath.push(x, 5); // 10 pts, 9 steps: (2,5)..(11,5)
 
-            const pulseRects = [];
+            const drawnGreenRects = [];
             const origGetCtx = el.canvas.getContext.bind(el.canvas);
             el.canvas.getContext = () => {
               const ctx = origGetCtx();
@@ -889,7 +890,9 @@ class WebClientTests(unittest.TestCase):
                 get(target, prop) {
                   if (prop === "fillRect") {
                     return (x, y, w, h) => {
-                      if (curFill === GD_ENEMY_GREEN_PULSE) pulseRects.push([x, y, w, h]);
+                      if (typeof curFill === "string" && curFill.startsWith("rgb(") && curFill !== GD_ENEMY_GREEN_BASE && curFill !== rgbStr(FLOOR_RGB)) {
+                        drawnGreenRects.push({ fill: curFill, x, y, w, h });
+                      }
                     };
                   }
                   return target[prop];
@@ -899,7 +902,7 @@ class WebClientTests(unittest.TestCase):
 
             const pois = [
               { id: 0, x: 2, y: 5, radius: 1, span: 3, is_center: false, owner: "ENEMY", hp: 100 }, // 3x3 covers x=1..3
-              { id: 1, x: 8, y: 5, radius: 2, span: 5, is_center: true, owner: "NEUTRAL", capture_progress: 0 }, // 5x5 covers x=6..10
+              { id: 1, x: 9, y: 5, radius: 2, span: 5, is_center: true, owner: "NEUTRAL", capture_progress: 0 }, // 5x5 covers x=7..11
             ];
 
             handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
@@ -914,7 +917,7 @@ class WebClientTests(unittest.TestCase):
               duration_sec: 0,
               countdown_sec: 0,
               initial_painted: [],
-              gd_init: { difficulty: "MEDIUM", pois, ally_tiles: [], enemy_tiles: [] },
+              gd_init: { difficulty: "MEDIUM", pois, ally_tiles: [], enemy_tiles: [[4, 5], [5, 5], [6, 5]] },
               state: {
                 remaining_sec: 0,
                 elapsed_ms: 0,
@@ -927,57 +930,350 @@ class WebClientTests(unittest.TestCase):
               },
             });
 
-            // Inside 3x3 POI at dt=0 (headIdx=0 -> (2,5)) and dt=1/3 (headIdx=1 -> (3,5)): hidden!
-            pulseRects.length = 0;
+            // At dt=0 (headF=0 -> (2,5), inside 3x3 POI): hidden!
+            drawnGreenRects.length = 0;
             setNowSec(10.0);
             drawMazeFrame();
-            const hiddenAtCenter = pulseRects.length;
+            const hiddenAtCenter = drawnGreenRects.length;
 
-            pulseRects.length = 0;
-            setNowSec(10.0 + 1 / 3);
+            // At dt=1.35s (MEDIUM=3/s -> headF=4.05 -> tile (6,5) with afterglow trailing across (5,5),(4,5)):
+            // All three tiles (4,5), (5,5), (6,5) are outside both POIs!
+            drawnGreenRects.length = 0;
+            setNowSec(11.35);
             drawMazeFrame();
-            const hiddenAt3x3Edge = pulseRects.length;
+            const br = state.lastBoardRect;
+            const baseCell = br.boardPx / br.n;
+            const outsideCount = drawnGreenRects.length;
+            const maxSwellRatio = drawnGreenRects.reduce((m, r) => Math.max(m, r.w / baseCell), 0);
+            const hasBlendedAfterglow = drawnGreenRects.some((r) => r.fill !== GD_ENEMY_GREEN_PULSE);
 
-            // Outside all POIs at dt=1.0s (MEDIUM=3/s -> headIdx=3 -> (5,5)): exactly 1 tile drawn!
-            pulseRects.length = 0;
-            setNowSec(11.0);
+            // Check that no rect is drawn inside the 3x3 POI (x=1..3) or 5x5 POI (x=7..11) even when pulse enters 5x5 POI at dt=2.4s (headF=7.2)
+            drawnGreenRects.length = 0;
+            setNowSec(12.4);
             drawMazeFrame();
-            const visibleOutsideCount = pulseRects.length;
-            const visibleOutsideX = pulseRects.length ? pulseRects[0][0] : -1;
-
-            // Inside 5x5 center POI at dt=2.0s (headIdx=6 -> (8,5)): hidden!
-            pulseRects.length = 0;
-            setNowSec(12.0);
-            drawMazeFrame();
-            const hiddenInside5x5 = pulseRects.length;
-
-            // Exits 5x5 POI at dt=3.0s (headIdx=9 -> (11,5)): 1 tile visible and further right!
-            pulseRects.length = 0;
-            setNowSec(13.0);
-            drawMazeFrame();
-            const visibleAfter5x5Count = pulseRects.length;
-            const visibleAfter5x5X = pulseRects.length ? pulseRects[0][0] : -1;
+            const poiX0 = br.bx + Math.round((7 * br.boardPx) / br.n);
+            const anyInside5x5 = drawnGreenRects.some((r) => (r.x + r.w / 2) >= poiX0);
 
             return {
               appVersion: typeof APP_VERSION !== "undefined" ? APP_VERSION : null,
               pulseSpeeds: typeof GD_PULSE_SPEED_BY_DIFF !== "undefined" ? GD_PULSE_SPEED_BY_DIFF : null,
               hiddenAtCenter,
-              hiddenAt3x3Edge,
-              visibleOutsideCount,
-              hiddenInside5x5,
-              visibleAfter5x5Count,
-              movedFurtherRight: visibleAfter5x5X > visibleOutsideX && visibleOutsideX >= 0,
+              outsideCount,
+              maxSwellRatio,
+              hasBlendedAfterglow,
+              anyInside5x5,
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.3.2")
+        self.assertEqual(res["appVersion"], "v1.3.5")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 2.0, "MEDIUM": 3.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
-        self.assertEqual(res["hiddenAt3x3Edge"], 0)
-        self.assertEqual(res["visibleOutsideCount"], 1)
-        self.assertEqual(res["hiddenInside5x5"], 0)
-        self.assertEqual(res["visibleAfter5x5Count"], 1)
-        self.assertTrue(res["movedFurtherRight"])
+        self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
+        self.assertGreater(res["maxSwellRatio"], 1.04, "Active wave head should swell up toward 1.12x")
+        self.assertLessEqual(res["maxSwellRatio"], 1.18)
+        self.assertTrue(res["hasBlendedAfterglow"], "Afterglow tiles should smoothly blend RGB between base and peak")
+        self.assertFalse(res["anyInside5x5"], "Pulse tiles inside 5x5 POI zone must stay hidden")
+
+    def test_gd_split_ally_enemy_poi_capture_sfx(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            const played = [];
+            sfx.play = (cue) => played.push(cue);
+
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 2, y: 2, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+            played.length = 0;
+
+            applyStateUpdate({
+              events: [
+                { kind: "POI_CAPTURED", poi_id: 1, owner: "ALLY", x: 5, y: 5 },
+                { kind: "POI_CAPTURED", poi_id: 2, owner: "ENEMY", x: 8, y: 5 },
+              ],
+            }, false);
+
+            return {
+              played,
+              hasAllyVol: "poi_capture_ally" in sfx.volumes,
+              hasEnemyVol: "poi_capture_enemy" in sfx.volumes,
+              hasLegacyVol: "poi_capture" in sfx.volumes,
+            };
+            """,
+        )
+        self.assertTrue(res["hasAllyVol"])
+        self.assertTrue(res["hasEnemyVol"])
+        self.assertTrue(res["hasLegacyVol"])
+        self.assertEqual(res["played"], ["poi_capture_ally", "poi_capture_enemy"])
+
+    def test_gd_ai_unit_spawn_motion_and_death_animations(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
+            const rings = [];
+            const arcs = [];
+            const origGetCtx = el.canvas.getContext.bind(el.canvas);
+            el.canvas.getContext = () => {
+              const ctx = origGetCtx();
+              let curStroke = "";
+              let curAlpha = 1;
+              let lastArc = null;
+              return new Proxy(ctx, {
+                set(target, prop, val) {
+                  if (prop === "strokeStyle") curStroke = val;
+                  if (prop === "globalAlpha") curAlpha = val;
+                  target[prop] = val;
+                  return true;
+                },
+                get(target, prop) {
+                  if (prop === "arc") {
+                    return (x, y, r, s, e) => {
+                      lastArc = { x, y, r, alpha: curAlpha, stroke: curStroke };
+                      arcs.push(lastArc);
+                    };
+                  }
+                  if (prop === "stroke") {
+                    return () => {
+                      if (lastArc && (curStroke === "#ffffff" || curStroke === "#ff4444")) {
+                        rings.push({ stroke: curStroke, r: lastArc.r, alpha: curAlpha });
+                      }
+                    };
+                  }
+                  return target[prop];
+                },
+              });
+            };
+
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 12,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 1, y: 1, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: {
+                  pois: [],
+                  units: [
+                    [101, 0, 1, 2, 5, 2, 5, 3.0],
+                    [202, 1, 1, 8, 5, 8, 5, 2.0],
+                  ],
+                  pulses: [],
+                  red_coins: [],
+                  heal_bubbles: [],
+                },
+              },
+            });
+
+            // Phase 1 (t=10.10, dt=0.10 < 0.233): body shrinks from 2.26x -> 1.0x, alpha < 1, no shockwave rings yet
+            rings.length = 0;
+            arcs.length = 0;
+            setNowSec(10.10);
+            drawMazeFrame();
+            const p1Rings = rings.length;
+            const p1MaxR = arcs.reduce((m, a) => Math.max(m, a.r), 0);
+            const p1HasFade = arcs.some((a) => a.alpha > 0.1 && a.alpha < 0.9);
+
+            // Phase 2 (t=10.35, dt=0.35 in [0.233, 0.583)): white ally ring + red enemy ring
+            rings.length = 0;
+            setNowSec(10.35);
+            drawMazeFrame();
+            const p2Colors = rings.map((r) => r.stroke).sort();
+            const p2RingAlpha = rings.length ? rings[0].alpha : -1;
+
+            // Movement fast-out zip: move unit 101 from (2,5) -> (3,5) at t=11.0
+            setNowSec(11.0);
+            applyStateUpdate({
+              events: [],
+              gd: {
+                units: [
+                  [101, 0, 1, 3, 5, 2, 5, 3.0],
+                  [202, 1, 1, 8, 5, 8, 5, 2.0],
+                ],
+              },
+            }, false);
+            const motion101 = state.gdUnitMotion.get(101);
+            const [midRx] = getGdUnitRenderPos(motion101, 11.05);
+            const [endRx] = getGdUnitRenderPos(motion101, 11.40);
+
+            // Death ghost: remove unit 202 at t=12.0 -> ghost active for 0.333s then pruned
+            setNowSec(12.0);
+            applyStateUpdate({
+              events: [],
+              gd: { units: [[101, 0, 1, 3, 5, 2, 5, 3.0]] },
+            }, false);
+            const deathsAfterDespawn = state.gdUnitDeaths.length;
+            setNowSec(12.15);
+            drawMazeFrame();
+            const deathsMidFade = state.gdUnitDeaths.length;
+            setNowSec(12.40);
+            drawMazeFrame();
+            const deathsAfterExpire = state.gdUnitDeaths.length;
+
+            return {
+              p1Rings,
+              p1MaxR,
+              p1HasFade,
+              p2Colors,
+              p2RingAlpha,
+              midRx,
+              endRx,
+              deathsAfterDespawn,
+              deathsMidFade,
+              deathsAfterExpire,
+            };
+            """,
+        )
+        self.assertEqual(res["p1Rings"], 0)
+        self.assertGreater(res["p1MaxR"], 20.0)
+        self.assertTrue(res["p1HasFade"])
+        self.assertEqual(res["p2Colors"], ["#ff4444", "#ffffff"])
+        self.assertGreater(res["p2RingAlpha"], 0.0)
+        self.assertLess(res["p2RingAlpha"], 1.0)
+        self.assertGreater(res["midRx"], 2.0)
+        self.assertLess(res["midRx"], 3.0)
+        self.assertAlmostEqual(res["endRx"], 3.0, places=3)
+        self.assertEqual(res["deathsAfterDespawn"], 1)
+        self.assertEqual(res["deathsMidFade"], 1)
+        self.assertEqual(res["deathsAfterExpire"], 0)
+
+    def test_gd_cascading_tile_rip_bfs_for_enemy_and_ally_tiles(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
+            let rotateCalls = 0;
+            const origGetCtx = el.canvas.getContext.bind(el.canvas);
+            el.canvas.getContext = () => {
+              const ctx = origGetCtx();
+              return new Proxy(ctx, {
+                get(target, prop) {
+                  if (prop === "rotate") {
+                    return () => { rotateCalls += 1; };
+                  }
+                  return target[prop];
+                },
+              });
+            };
+
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 12,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: {
+                difficulty: "MEDIUM",
+                pois: [],
+                ally_tiles: [[2, 2], [3, 2], [4, 2], [5, 2]],
+                enemy_tiles: [[2, 5], [3, 5], [4, 5], [5, 5], [6, 5]],
+              },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 1, y: 1, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+
+            // Sever enemy chain (3,5)..(6,5) next to surviving (2,5), and ally chain (3,2)..(5,2) next to surviving (2,2)
+            setNowSec(11.0);
+            applyStateUpdate({
+              events: [],
+              gd: {
+                enemy_removed: [[6, 5], [4, 5], [5, 5], [3, 5]],
+                ally_removed: [[5, 2], [3, 2], [4, 2]],
+              },
+            }, false);
+
+            const enemyRips = state.gdTileRips.filter((r) => r.team === "ENEMY");
+            const allyRips = state.gdTileRips.filter((r) => r.team === "ALLY");
+            const enemyOrder = enemyRips.map((r) => r.x);
+            const enemyStarts = enemyRips.map((r) => Number((r.startAt - 11.0).toFixed(4)));
+            const allyOrder = allyRips.map((r) => r.x);
+            const allyStarts = allyRips.map((r) => Number((r.startAt - 11.0).toFixed(4)));
+
+            // At t=11.01, seed tiles (dist=0, startAt=11.0) are actively ripping (rotated!), later tiles still pending
+            rotateCalls = 0;
+            setNowSec(11.01);
+            drawMazeFrame();
+            const rotatesDuringRip = rotateCalls;
+            const remainingMidRip = state.gdTileRips.length;
+
+            // At t=12.0, all rips expired and pruned
+            setNowSec(12.0);
+            drawMazeFrame();
+            const remainingAfterExpire = state.gdTileRips.length;
+
+            return {
+              enemyOrder,
+              enemyStarts,
+              allyOrder,
+              allyStarts,
+              rotatesDuringRip,
+              remainingMidRip,
+              remainingAfterExpire,
+            };
+            """,
+        )
+        self.assertEqual(res["enemyOrder"], [3, 4, 5, 6])
+        self.assertEqual(res["allyOrder"], [3, 4, 5])
+        self.assertTrue(
+            all(res["enemyStarts"][i] < res["enemyStarts"][i + 1] for i in range(len(res["enemyStarts"]) - 1)),
+            f"Enemy rip startAt must strictly increase along BFS chain: {res['enemyStarts']}",
+        )
+        self.assertTrue(
+            all(res["allyStarts"][i] < res["allyStarts"][i + 1] for i in range(len(res["allyStarts"]) - 1)),
+            f"Ally rip startAt must strictly increase along BFS chain: {res['allyStarts']}",
+        )
+        self.assertGreaterEqual(res["rotatesDuringRip"], 2)
+        self.assertEqual(res["remainingMidRip"], 7)
+        self.assertEqual(res["remainingAfterExpire"], 0)
 
     def test_uniform_poi_flag_icon_size_and_updated_shop_cost_labels(self) -> None:
         res = _run_node_eval(

@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.3.5] - 2026-12-29
+
+### Added
+- **DaVinci-Matched AI Unit Motion & Combat Animations (Desktop & Web):**
+  - **2-Phase Spawn (`0.583s`, all AI units including stray):** Body eases in from `2.26× → 1.0×` with linear `0 → 1` fade over `0.233s`, followed by an expanding `0.35s` hollow shockwave ring (**white** for Ally, **red** for Enemy, `1.0× → 3.2×`, fading `1 → 0`).
+  - **Fast-Out Zip Movement:** AI units glide between tiles using a snappy quartic fast-out curve (`1 - (1 - u)^4`, speed-scaled duration) matching `ally ui spawning.comp`.
+  - **Death Ghost (`0.333s`):** Defeated AI units shrink smoothly (`1.0× → 0.57×`) and fade out at their final position.
+- **Rolling `1.12×` Swell & Afterglow Tile Pulse (Desktop & Web):** Enemy neoplasm pulses now roll across infected corridors at constant `2 / 3 / 5` tiles/s with a `1.12×` scale bulge at the wave head and smooth green afterglow trailing behind (matching `tiles pulsating animation.comp`, strictly masked inside `3×3` / `5×5` POI boxes and limited to live infected tiles).
+- **Cascading Minesweeper Tile-Rip Destruction (Desktop & Web):** Severed or destroyed green Enemy tiles and blue Ally tiles now cascade outward sequentially (`22ms/hop` BFS from the break point or neutralized base), peeling off with upward pop, drift, spin, gravity fall, and fade-out (capped at 96 chips while preserving nearest break-point tiles).
+- **Split Ally vs. Enemy POI Capture SFX (Desktop & Web):** `POI_CAPTURED` now plays a bright celebratory A-major fanfare (`poi_capture_ally`) when allies capture a base and a deeper ominous horn (`poi_capture_enemy`) when enemies capture one.
+
+### Changed
+- **Mandatory `NEUTRAL` POI Transition State (`ALLY ↔ NEUTRAL ↔ ENEMY`):** Draining an Enemy POI (player or Ally AI) or Ally POI (Enemy AI) to `0%` HP now flips it to `NEUTRAL` first (`POI_NEUTRALIZED`), immediately pruning disconnected supply lines and clearing active pulses from neutralized Enemy POIs, while instant defender spawns trigger only when a team completes capturing `NEUTRAL` → `ALLY` or `ENEMY`.
+- **Sharper Quiet `stray_spawn.wav` Blare:** Restored the crisp `12ms` attack on `sfx/stray_spawn.wav` + `docs/sfx/stray_spawn.wav` while keeping the lowered `0.38` playback volume.
+
+### Fixed
+- **Cascading Rip & Pulse Visual Edge Cases:** Preserved nearest `dist = 0..k` break-point chips when `> 96` tiles collapse at once, canceled pending rip chips whenever a cell is freshly re-painted or re-infected, seeded BFS cascades from `POI_NEUTRALIZED` base zones so neutralized Enemy bases collapse outward instead of backwards, guarded pulse rendering to live infected tiles only, and aligned Web/Desktop pulse peak RGB `(88, 206, 76)`.
+
 ## [1.3.2] - 2026-12-29
 
 ### Added

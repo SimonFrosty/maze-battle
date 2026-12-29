@@ -558,6 +558,9 @@ class MazeBattleApp:
         self._gd_pulses_updated_at: float = 0.0
         self.gd_units: list[list[Any]] = []
         self._gd_unit_spawn_at: dict[int, float] = {}
+        self._gd_unit_motion: dict[int, dict[str, Any]] = {}
+        self._gd_unit_deaths: list[dict[str, Any]] = []
+        self._gd_tile_rips: list[dict[str, Any]] = []
         self.gd_red_coins: list[list[Any]] = []
         self.gd_heal_bubbles: list[list[Any]] = []
         self.gd_lasers: list[tuple[int, int, int, int, float, bool]] = []
@@ -700,6 +703,9 @@ class MazeBattleApp:
         self._gd_pulses_updated_at = 0.0
         self.gd_units = []
         self._gd_unit_spawn_at.clear()
+        self._gd_unit_motion.clear()
+        self._gd_unit_deaths.clear()
+        self._gd_tile_rips.clear()
         self.gd_red_coins = []
         self.gd_heal_bubbles = []
         self.gd_lasers = []
@@ -1182,7 +1188,7 @@ class MazeBattleApp:
 
         gd_pkt = pkt.get("gd")
         if self.gamemode == protocol.MODE_GROUND and isinstance(gd_pkt, dict):
-            self._apply_gd_state(gd_pkt, now)
+            self._apply_gd_state(gd_pkt, now, initial=initial, events=pkt.get("events"))
 
         spawned_this_tick: set[tuple[int, int]] = set()
         collected_this_tick: set[tuple[int, int]] = set()
@@ -1235,7 +1241,10 @@ class MazeBattleApp:
                         self.sfx.play("laser", volume_scale=1.0 if is_mine else 0.40)
             elif kind == "POI_CAPTURED":
                 if not initial:
-                    self.sfx.play("poi_capture")
+                    if str(ev.get("owner", "")).upper() == "ENEMY":
+                        self.sfx.play("poi_capture_enemy")
+                    else:
+                        self.sfx.play("poi_capture_ally")
             elif kind == "ALLY_HIT_POI" and not initial:
                 self.sfx.play("ally_hit_poi")
             elif kind == "ENEMY_HIT_POI" and not initial:
@@ -1272,30 +1281,178 @@ class MazeBattleApp:
             for coord in prev_fruit_coords - new_coords - collected_this_tick:
                 self.fruit_collect_anims.append((coord[0], coord[1], now, protocol.FRUIT_RGB))
 
-    def _apply_gd_state(self, gd: dict[str, Any], now: float) -> None:
+    def _gd_unit_render_pos(self, m: dict[str, Any], now: float) -> tuple[float, float]:
+        dur = float(m.get("dur", 0.0))
+        if dur <= 1e-6:
+            return (float(m["to_x"]), float(m["to_y"]))
+        u = max(0.0, min(1.0, (now - float(m["start_at"])) / dur))
+        ease = 1.0 - (1.0 - u) ** 4
+        return (
+            float(m["from_x"]) + (float(m["to_x"]) - float(m["from_x"])) * ease,
+            float(m["from_y"]) + (float(m["to_y"]) - float(m["from_y"])) * ease,
+        )
+
+    def _spawn_gd_tile_rips(
+        self,
+        removed: list[tuple[int, int]],
+        team: str,
+        remaining_tiles: set[tuple[int, int]],
+        now: float,
+        events: list[dict[str, Any]] | None = None,
+    ) -> None:
+        if not removed:
+            return
+        rem_set = set(removed)
+        neutralized_poi_ids = {
+            int(ev["poi_id"])
+            for ev in (events or ())
+            if isinstance(ev, dict)
+            and ev.get("kind") == "POI_NEUTRALIZED"
+            and str(ev.get("prev_owner", "")).upper() == team
+            and "poi_id" in ev
+        }
+        team_poi_tiles: set[tuple[int, int]] = set()
+        for poi in self.gd_pois:
+            if not isinstance(poi, dict):
+                continue
+            poi_owner = str(poi.get("owner", "")).upper()
+            poi_id = int(poi.get("id", -1)) if "id" in poi else -1
+            if poi_owner != team and poi_id not in neutralized_poi_ids:
+                continue
+            gx_p, gy_p = int(poi.get("x", -100)), int(poi.get("y", -100))
+            rad_p = max(0, int(poi["radius"])) if "radius" in poi else (max(0, int(poi["span"]) // 2) if "span" in poi else (2 if poi.get("is_center") else 1))
+            for dy_p in range(-rad_p, rad_p + 1):
+                for dx_p in range(-rad_p, rad_p + 1):
+                    team_poi_tiles.add((gx_p + dx_p, gy_p + dy_p))
+
+        seeds = [
+            pos
+            for pos in rem_set
+            if any(
+                (pos[0] + dx, pos[1] + dy) in remaining_tiles or (pos[0] + dx, pos[1] + dy) in team_poi_tiles
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+            )
+        ]
+        if not seeds:
+            hit_pt: tuple[int, int] | None = None
+            for ev in reversed(events or ()):
+                if isinstance(ev, dict) and ev.get("kind") == "LASER_FIRED" and isinstance(ev.get("x1"), int) and isinstance(ev.get("y1"), int):
+                    hit_pt = (int(ev["x1"]), int(ev["y1"]))
+                    break
+            if hit_pt is not None:
+                min_d = min(abs(p[0] - hit_pt[0]) + abs(p[1] - hit_pt[1]) for p in rem_set)
+                seeds = [p for p in rem_set if abs(p[0] - hit_pt[0]) + abs(p[1] - hit_pt[1]) == min_d]
+            else:
+                seeds = [removed[0]]
+
+        dist_map: dict[tuple[int, int], int] = {s: 0 for s in seeds}
+        q = list(seeds)
+        qi = 0
+        while qi < len(q):
+            cx_t, cy_t = q[qi]
+            qi += 1
+            cd = dist_map[(cx_t, cy_t)]
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nb = (cx_t + dx, cy_t + dy)
+                if nb in rem_set and nb not in dist_map:
+                    dist_map[nb] = cd + 1
+                    q.append(nb)
+
+        # Cover any disconnected removed islands starting from hop 0
+        if len(dist_map) < len(rem_set):
+            for pos in sorted(rem_set):
+                if pos in dist_map:
+                    continue
+                dist_map[pos] = 0
+                q = [pos]
+                qi = 0
+                while qi < len(q):
+                    cx_t, cy_t = q[qi]
+                    qi += 1
+                    cd = dist_map[(cx_t, cy_t)]
+                    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        nb = (cx_t + dx, cy_t + dy)
+                        if nb in rem_set and nb not in dist_map:
+                            dist_map[nb] = cd + 1
+                            q.append(nb)
+
+        # Prune expired chips first, keep nearest break-point tiles up to 96
+        existing = [r for r in self._gd_tile_rips if now < float(r["start_at"]) + float(r["dur"])]
+        salt = 0x517CC1B7 if team == "ALLY" else 0x9E3779B9
+        ordered_pts = sorted(rem_set, key=lambda p: (dist_map[p], p[0], p[1]))[:96]
+        new_rips: list[dict[str, Any]] = []
+        for tx, ty in ordered_pts:
+            d = dist_map[(tx, ty)]
+            delay = min(0.42, d * 0.022)
+            h = ((tx * 73856093) ^ (ty * 19349663) ^ salt) & 0xFFFFFFFF
+            u1 = (h & 0xFF) / 255.0
+            u2 = ((h >> 8) & 0xFF) / 255.0
+            u3 = ((h >> 16) & 0xFF) / 255.0
+            new_rips.append(
+                {
+                    "x": tx,
+                    "y": ty,
+                    "team": team,
+                    "dist": d,
+                    "start_at": now + delay,
+                    "dur": 0.42,
+                    "vx": -22.0 + 44.0 * u1,
+                    "vy": -60.0 + 25.0 * u2,
+                    "spin": -220.0 + 440.0 * u3,
+                }
+            )
+        keep_old = max(0, 96 - len(new_rips))
+        self._gd_tile_rips = (existing[-keep_old:] if keep_old > 0 else []) + new_rips
+
+    def _apply_gd_state(
+        self,
+        gd: dict[str, Any],
+        now: float,
+        initial: bool = False,
+        events: list[dict[str, Any]] | None = None,
+    ) -> None:
         new_pois = gd.get("pois")
         if isinstance(new_pois, list) and new_pois:
             self.gd_pois = new_pois
 
+        readded_pts: set[tuple[int, int]] = set()
         for item in gd.get("ally_added", []) or ():
             if isinstance(item, (list, tuple)) and len(item) >= 2:
                 pos = (int(item[0]), int(item[1]))
+                readded_pts.add(pos)
                 if pos not in self.gd_ally_tiles:
                     self.gd_ally_tiles.add(pos)
                     self._gd_ally_dirty_add.append(pos)
+        ally_removed_pts: list[tuple[int, int]] = []
         for item in gd.get("ally_removed", []) or ():
             if isinstance(item, (list, tuple)) and len(item) >= 2:
                 pos = (int(item[0]), int(item[1]))
                 if pos in self.gd_ally_tiles:
                     self.gd_ally_tiles.discard(pos)
                     self._gd_ally_dirty_rem.append(pos)
+                    ally_removed_pts.append(pos)
 
         for item in gd.get("enemy_added", []) or ():
             if isinstance(item, (list, tuple)) and len(item) >= 2:
-                self.gd_enemy_tiles.add((int(item[0]), int(item[1])))
+                pos = (int(item[0]), int(item[1]))
+                readded_pts.add(pos)
+                self.gd_enemy_tiles.add(pos)
+        if readded_pts and self._gd_tile_rips:
+            self._gd_tile_rips = [
+                r for r in self._gd_tile_rips
+                if not (now < float(r["start_at"]) and (int(r["x"]), int(r["y"])) in readded_pts)
+            ]
+        if ally_removed_pts and not initial:
+            self._spawn_gd_tile_rips(ally_removed_pts, "ALLY", self.gd_ally_tiles, now, events=events)
+        enemy_removed_pts: list[tuple[int, int]] = []
         for item in gd.get("enemy_removed", []) or ():
             if isinstance(item, (list, tuple)) and len(item) >= 2:
-                self.gd_enemy_tiles.discard((int(item[0]), int(item[1])))
+                pos = (int(item[0]), int(item[1]))
+                if pos in self.gd_enemy_tiles:
+                    self.gd_enemy_tiles.discard(pos)
+                    enemy_removed_pts.append(pos)
+        if enemy_removed_pts and not initial:
+            self._spawn_gd_tile_rips(enemy_removed_pts, "ENEMY", self.gd_enemy_tiles, now, events=events)
 
         if isinstance(gd.get("pulses"), list):
             self.gd_pulses = gd["pulses"]
@@ -1309,9 +1466,57 @@ class MazeBattleApp:
                 if not isinstance(u, (list, tuple)) or len(u) < 5:
                     continue
                 uid = int(u[0])
+                team_int = int(u[1])
+                lvl = int(u[2])
+                nx = float(u[3])
+                ny = float(u[4])
+                spd = float(u[7]) if len(u) >= 8 else 1.0
                 alive_uids.add(uid)
                 if uid not in self._gd_unit_spawn_at:
                     self._gd_unit_spawn_at[uid] = now
+                motion = self._gd_unit_motion.get(uid)
+                if motion is None:
+                    self._gd_unit_motion[uid] = {
+                        "from_x": nx,
+                        "from_y": ny,
+                        "to_x": nx,
+                        "to_y": ny,
+                        "start_at": now,
+                        "dur": 0.0,
+                        "team": team_int,
+                        "level": lvl,
+                        "speed": spd,
+                    }
+                else:
+                    motion["team"] = team_int
+                    motion["level"] = lvl
+                    motion["speed"] = spd
+                    if nx != motion["to_x"] or ny != motion["to_y"]:
+                        rx, ry = self._gd_unit_render_pos(motion, now)
+                        motion["from_x"] = rx
+                        motion["from_y"] = ry
+                        motion["to_x"] = nx
+                        motion["to_y"] = ny
+                        motion["start_at"] = now
+                        motion["dur"] = min(0.30, max(0.10, 0.85 / max(0.5, spd)))
+
+            for stale in [k for k in self._gd_unit_motion if k not in alive_uids]:
+                m = self._gd_unit_motion.pop(stale)
+                self._gd_unit_spawn_at.pop(stale, None)
+                if not initial:
+                    rx, ry = self._gd_unit_render_pos(m, now)
+                    self._gd_unit_deaths.append(
+                        {
+                            "x": rx,
+                            "y": ry,
+                            "team": int(m["team"]),
+                            "level": int(m["level"]),
+                            "start_at": now,
+                            "dur": gd_gfx.GD_UNIT_DEATH_SEC,
+                        }
+                    )
+            if len(self._gd_unit_deaths) > 60:
+                self._gd_unit_deaths = self._gd_unit_deaths[-60:]
             for stale in [k for k in self._gd_unit_spawn_at if k not in alive_uids]:
                 self._gd_unit_spawn_at.pop(stale, None)
 
@@ -2981,13 +3186,34 @@ class MazeBattleApp:
             self._gd_ally_dirty_rem.clear()
         self.surface.blit(self._gd_ally_cache_surf, (bx, by))
 
-        # 4. Enemy Infected Tiles (calm GREEN_BASE) + Purposeful Active Pulses (bright GREEN_PULSE along travel vein)
+        # 4. Enemy Infected Tiles (calm GREEN_BASE) + Pending Rip Tiles + Rolling 1.12x Swell & Afterglow Pulses
         for tx, ty in self.gd_enemy_tiles:
             if 0 <= tx < n and 0 <= ty < n:
                 self.surface.fill(
                     gd_gfx.GD_ENEMY_GREEN_BASE,
                     pygame.Rect(bx + edges[tx], by + edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]),
                 )
+
+        # Pending cascading tile-rip tiles remain visually intact in their cell until their BFS start_at arrives
+        alive_rips: list[dict[str, Any]] = []
+        active_rips: list[dict[str, Any]] = []
+        for r in self._gd_tile_rips:
+            start_at = float(r["start_at"])
+            dur = float(r["dur"])
+            if now >= start_at + dur:
+                continue
+            alive_rips.append(r)
+            if now < start_at:
+                tx_r, ty_r = int(r["x"]), int(r["y"])
+                if 0 <= tx_r < n and 0 <= ty_r < n and (tx_r, ty_r) not in self.gd_ally_tiles and (tx_r, ty_r) not in self.gd_enemy_tiles:
+                    col_r = gd_gfx.GD_ALLY_TILE_RGB if r["team"] == "ALLY" else gd_gfx.GD_ENEMY_GREEN_BASE
+                    self.surface.fill(
+                        col_r,
+                        pygame.Rect(bx + edges[tx_r], by + edges[ty_r], edges[tx_r + 1] - edges[tx_r], edges[ty_r + 1] - edges[ty_r]),
+                    )
+            else:
+                active_rips.append(r)
+        self._gd_tile_rips = alive_rips
 
         poi_zone_tiles: set[tuple[int, int]] = set()
         for poi in self.gd_pois:
@@ -3006,6 +3232,7 @@ class MazeBattleApp:
 
         pulse_dt = max(0.0, now - self._gd_pulses_updated_at)
         speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF.get(self.gd_difficulty, 3.0)
+        pulse_fx: dict[tuple[int, int], tuple[float, float]] = {}
         for pulse in self.gd_pulses:
             if not isinstance(pulse, (list, tuple)) or len(pulse) < 3:
                 continue
@@ -3016,14 +3243,46 @@ class MazeBattleApp:
             steps = max(1, num_pts - 1)
             est_dur = steps / speed_tps
             live_prog = max(0.0, min(1.0, float(pulse[1]) + pulse_dt / est_dur))
-            head_idx = min(num_pts - 1, max(0, round(live_prog * (num_pts - 1))))
-            px_p = int(coords[head_idx * 2])
-            py_p = int(coords[head_idx * 2 + 1])
-            if 0 <= px_p < n and 0 <= py_p < n and (px_p, py_p) not in poi_zone_tiles:
+            head_f = live_prog * (num_pts - 1)
+            max_idx = min(num_pts - 1, math.ceil(head_f))
+            for idx_pt in range(0, max_idx + 1):
+                lag = head_f - idx_pt
+                if lag > 3.0 or lag < -0.35:
+                    continue
+                px_p = int(coords[idx_pt * 2])
+                py_p = int(coords[idx_pt * 2 + 1])
+                if not (0 <= px_p < n and 0 <= py_p < n) or (px_p, py_p) in poi_zone_tiles or (px_p, py_p) not in self.gd_enemy_tiles:
+                    continue
+                if lag <= 0.15:
+                    glow = max(0.0, min(1.0, (lag + 0.35) / 0.50))
+                else:
+                    glow = max(0.0, min(1.0, 1.0 - (lag - 0.15) / 2.85))
+                if -0.35 <= lag <= 1.15:
+                    swell = 1.0 + 0.12 * math.sin(math.pi * (lag + 0.35) / 1.50)
+                else:
+                    swell = 1.0
+                prev_g, prev_s = pulse_fx.get((px_p, py_p), (0.0, 1.0))
+                pulse_fx[(px_p, py_p)] = (max(prev_g, glow), max(prev_s, swell))
+
+        board_bounds = pygame.Rect(bx, by, board_px, board_px)
+        swelled_tiles: list[tuple[int, int, float, float]] = []
+        for (px_p, py_p), (glow, swell) in pulse_fx.items():
+            if swell > 1.005:
+                swelled_tiles.append((px_p, py_p, glow, swell))
+            elif glow > 0.01:
+                col_g = gd_gfx.lerp_rgb(gd_gfx.GD_ENEMY_GREEN_BASE, gd_gfx.GD_ENEMY_GREEN_PULSE, glow)
                 self.surface.fill(
-                    gd_gfx.GD_ENEMY_GREEN_PULSE,
+                    col_g,
                     pygame.Rect(bx + edges[px_p], by + edges[py_p], edges[px_p + 1] - edges[px_p], edges[py_p + 1] - edges[py_p]),
                 )
+        for px_p, py_p, glow, swell in swelled_tiles:
+            col_g = gd_gfx.lerp_rgb(gd_gfx.GD_ENEMY_GREEN_BASE, gd_gfx.GD_ENEMY_GREEN_PULSE, glow)
+            cw = edges[px_p + 1] - edges[px_p]
+            ch = edges[py_p + 1] - edges[py_p]
+            dx_s = max(1, int(round((swell - 1.0) * cw / 2.0)))
+            dy_s = max(1, int(round((swell - 1.0) * ch / 2.0)))
+            srect = pygame.Rect(bx + edges[px_p], by + edges[py_p], cw, ch).inflate(dx_s * 2, dy_s * 2).clip(board_bounds)
+            self.surface.fill(col_g, srect)
 
         # 5. Connected White-Line Walls (cached)
         cache_key = (id(self.walls), n, board_px)
@@ -3031,6 +3290,28 @@ class MazeBattleApp:
             self._wall_cache_surf = build_wall_surface(self.walls, n, board_px)
             self._wall_cache_key = cache_key
         self.surface.blit(self._wall_cache_surf, (bx, by))
+
+        # 5b. Active Ripping Tile Chips (rotating, shrinking, gravity-falling above walls)
+        for r in active_rips:
+            tx_r, ty_r = int(r["x"]), int(r["y"])
+            if not (0 <= tx_r < n and 0 <= ty_r < n):
+                continue
+            dt_r = now - float(r["start_at"])
+            u_r = max(0.0, min(1.0, dt_r / float(r["dur"])))
+            scale_r = 1.0 - 0.28 * u_r
+            alpha_r = max(0, min(255, int(round(255.0 * (1.0 - u_r)))))
+            if alpha_r <= 2:
+                continue
+            cw_r = max(3, int(round((edges[tx_r + 1] - edges[tx_r]) * scale_r)))
+            ch_r = max(3, int(round((edges[ty_r + 1] - edges[ty_r]) * scale_r)))
+            col_r = gd_gfx.GD_ALLY_TILE_RGB if r["team"] == "ALLY" else gd_gfx.GD_ENEMY_GREEN_BASE
+            chip = pygame.Surface((cw_r, ch_r), pygame.SRCALPHA)
+            chip.fill((*col_r, 255))
+            rot_chip = pygame.transform.rotate(chip, float(r["spin"]) * dt_r)
+            rot_chip.set_alpha(alpha_r)
+            rcx = bx + (edges[tx_r] + edges[tx_r + 1]) // 2 + int(round(float(r["vx"]) * dt_r))
+            rcy = by + (edges[ty_r] + edges[ty_r + 1]) // 2 + int(round(float(r["vy"]) * dt_r + 130.0 * (dt_r ** 2)))
+            self.surface.blit(rot_chip, rot_chip.get_rect(center=(rcx, rcy)))
 
         # 6. 5x5 Green Medkit Healing Bubbles (translucent green over tiles & walls)
         for b in self.gd_heal_bubbles:
@@ -3062,40 +3343,62 @@ class MazeBattleApp:
                 rcy = by + (edges[ry] + edges[ry + 1]) // 2
                 gd_gfx.draw_pixel_coin(self.surface, rcx, rcy, coin_r, "red")
 
-        # 9. Instant-Blip AI Units with 0.28s Spawn Drop + Fade-In Animation
+        # 9. AI Units: Death Ghosts (0.333s) + Fast-Out Zip Movement + 2-Phase Spawn (2.26x->1.0x + Shockwave Ring)
         ally_r = max(3, int(round(cell_px * 0.28)))
         enemy_r = max(4, int(round(cell_px * 0.34)))
+
+        alive_deaths: list[dict[str, Any]] = []
+        for dg in self._gd_unit_deaths:
+            dt_d = now - float(dg["start_at"])
+            dur_d = float(dg["dur"])
+            if 0.0 <= dt_d < dur_d:
+                alive_deaths.append(dg)
+                u_d = dt_d / dur_d
+                scale_d = 1.0 - 0.43 * (1.0 - (1.0 - u_d) ** 2)
+                alpha_d = 1.0 - u_d
+                d_team = int(dg["team"])
+                d_lvl = int(dg["level"])
+                dcx = bx + int(round((float(dg["x"]) + 0.5) * cell_px))
+                dcy = by + int(round((float(dg["y"]) + 0.5) * cell_px))
+                gd_gfx.draw_ai_unit(
+                    self.surface,
+                    d_team,
+                    d_lvl,
+                    dcx,
+                    dcy,
+                    ally_r if d_team == 0 else enemy_r,
+                    scale=scale_d,
+                    alpha=alpha_d,
+                )
+        self._gd_unit_deaths = alive_deaths
+
         for u in self.gd_units:
             if not isinstance(u, (list, tuple)) or len(u) < 5:
                 continue
             uid, team_int, lvl = int(u[0]), int(u[1]), int(u[2])
-            ux, uy = int(u[3]), int(u[4])
-            if not (0 <= ux < n and 0 <= uy < n):
-                continue
-            ucx = bx + (edges[ux] + edges[ux + 1]) // 2
-            ucy = by + (edges[uy] + edges[uy + 1]) // 2
-            spawn_t = self._gd_unit_spawn_at.get(uid)
-            dt_spawn = (now - spawn_t) if spawn_t is not None else gd_gfx.GD_UNIT_SPAWN_SEC
-            if 0.0 <= dt_spawn < gd_gfx.GD_UNIT_SPAWN_SEC:
-                t_norm = dt_spawn / gd_gfx.GD_UNIT_SPAWN_SEC
-                ease_out = 1.0 - (1.0 - t_norm) ** 3
-                alpha = max(0, min(255, int(round(255.0 * t_norm))))
-                y_off = int(round(-14.0 * (1.0 - ease_out)))
-                rad = ally_r if team_int == 0 else enemy_r
-                spr_sz = rad * 2 + 8
-                spr = pygame.Surface((spr_sz, spr_sz), pygame.SRCALPHA)
-                sc = spr_sz // 2
-                if team_int == 0:
-                    gd_gfx.draw_ally_unit_shape(spr, sc, sc, ally_r)
-                else:
-                    gd_gfx.draw_enemy_unit_shape(spr, lvl, sc, sc, enemy_r)
-                spr.set_alpha(alpha)
-                self.surface.blit(spr, (ucx - sc, ucy + y_off - sc))
+            motion = self._gd_unit_motion.get(uid)
+            if motion is not None:
+                rx, ry = self._gd_unit_render_pos(motion, now)
             else:
-                if team_int == 0:
-                    gd_gfx.draw_ally_unit_shape(self.surface, ucx, ucy, ally_r)
-                else:
-                    gd_gfx.draw_enemy_unit_shape(self.surface, lvl, ucx, ucy, enemy_r)
+                rx, ry = float(u[3]), float(u[4])
+            if not (-0.5 <= rx < n + 0.5 and -0.5 <= ry < n + 0.5):
+                continue
+            ucx = bx + int(round((rx + 0.5) * cell_px))
+            ucy = by + int(round((ry + 0.5) * cell_px))
+            base_r = ally_r if team_int == 0 else enemy_r
+            spawn_t = self._gd_unit_spawn_at.get(uid)
+            t_sp = (now - spawn_t) if spawn_t is not None else gd_gfx.GD_UNIT_SPAWN_SEC
+            if 0.0 <= t_sp < gd_gfx.GD_UNIT_SPAWN_PHASE1_SEC:
+                u_sp = t_sp / gd_gfx.GD_UNIT_SPAWN_PHASE1_SEC
+                scale_sp = 2.26 + (1.0 - 2.26) * (u_sp ** 3)
+                gd_gfx.draw_ai_unit(self.surface, team_int, lvl, ucx, ucy, base_r, scale=scale_sp, alpha=u_sp)
+            elif gd_gfx.GD_UNIT_SPAWN_PHASE1_SEC <= t_sp < gd_gfx.GD_UNIT_SPAWN_SEC:
+                v_sp = (t_sp - gd_gfx.GD_UNIT_SPAWN_PHASE1_SEC) / gd_gfx.GD_UNIT_SPAWN_PHASE2_SEC
+                gd_gfx.draw_ai_unit(self.surface, team_int, lvl, ucx, ucy, base_r, scale=1.0, alpha=1.0)
+                ring_col = gd_gfx.GD_SPAWN_RING_ALLY_RGB if team_int == 0 else gd_gfx.GD_SPAWN_RING_ENEMY_RGB
+                gd_gfx.draw_spawn_shockwave_ring(self.surface, ucx, ucy, base_r * (1.0 + 2.2 * v_sp), ring_col, alpha=1.0 - v_sp)
+            else:
+                gd_gfx.draw_ai_unit(self.surface, team_int, lvl, ucx, ucy, base_r, scale=1.0, alpha=1.0)
 
         # 10. Players (Team Shape + White Outline + Directional '^' Aim Caret, or KO marker)
         wall_lw = max(1, min(4, round(cell_px * 0.11)))

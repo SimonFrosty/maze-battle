@@ -1212,7 +1212,7 @@ class HeadlessUIAppTests(unittest.TestCase):
             ]
         )
         self.app._apply_state_update(state_pkt, now=11.0)
-        for cue in ("laser", "coin", "medkit", "poi_capture", "ko", "revive"):
+        for cue in ("laser", "coin", "medkit", "poi_capture_ally", "ko", "revive"):
             self.assertIn(cue, played, f"Expected SFX {cue!r} to trigger on GD event")
 
         # Post-game Ground Defense victory and defeat screens render cleanly
@@ -1325,16 +1325,15 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(shoots, [])
         self.assertEqual(played, ["move_fail"])
 
-        # 2. Spawn animation recorded for unit 101 and instant-blip draws at (4, 2), NOT sliding near prev (1, 2)
+        # 2. Spawn animation recorded for unit 101; after 0.583s spawn completes (now=20.65), unit draws at (4, 2)
         self.assertIn(101, self.app._gd_unit_spawn_at)
         self.assertAlmostEqual(self.app._gd_unit_spawn_at[101], 20.0, places=3)
-        # Render after 0.28s spawn finishes (now=20.35), with p1 moved off (6,5) so pulse pixel check is unobstructed
         self.app.game_players[0]["x"] = 1
         self.app.game_players[0]["y"] = 1
-        # Keep pulse strictly at (3,5) head on 5-tile path (1-block pulse only: ONLY (3,5) glows GREEN_PULSE; trailing (4..7,5) stay GREEN_BASE)
+        # Pulse at (3,5) head on 5-tile path: (3,5) & (4,5) glow with rolling afterglow while (7,5) (lag=4 & in POI) stays GREEN_BASE
         self.app.gd_pulses = [[1, 1.0, [7, 5, 6, 5, 5, 5, 4, 5, 3, 5]]]
-        self.app._gd_pulses_updated_at = 20.35
-        self.app.render_frame(20.35)
+        self.app._gd_pulses_updated_at = 20.65
+        self.app.render_frame(20.65)
         bx, by, board_px = self.app._last_board_rect
         edges = [round(i * board_px / 10) for i in range(11)]
 
@@ -1346,12 +1345,13 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(self.app.surface.get_at((u_cx, u_cy))[:3], gd_gfx.GD_ALLY_AI_FILL)
         self.assertEqual(self.app.surface.get_at((prev_cx, prev_cy))[:3], ui_app.FLOOR_BG)
 
-        # Single-tile pulse head (3,5) glows GREEN_PULSE while trailing (4,5), (5,5), (6,5), (7,5) stay calm GREEN_BASE
+        # Rolling pulse wave: head (3,5) and trailing afterglow (4,5) are brighter green than base, while (7,5) stays GREEN_BASE
         head_px = self.app.surface.get_at((bx + edges[3] + 6, by + edges[5] + 6))[:3]
-        self.assertEqual(head_px, gd_gfx.GD_ENEMY_GREEN_PULSE)
-        for tx_base in (4, 5, 6, 7):
-            base_px = self.app.surface.get_at((bx + edges[tx_base] + 6, by + edges[5] + 6))[:3]
-            self.assertEqual(base_px, gd_gfx.GD_ENEMY_GREEN_BASE, f"Expected GREEN_BASE on trailing tile ({tx_base}, 5)")
+        trail_px = self.app.surface.get_at((bx + edges[4] + 6, by + edges[5] + 6))[:3]
+        base_px = self.app.surface.get_at((bx + edges[7] + 6, by + edges[5] + 6))[:3]
+        self.assertGreater(head_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 40)
+        self.assertGreater(trail_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 20)
+        self.assertEqual(base_px, gd_gfx.GD_ENEMY_GREEN_BASE)
 
         # 3. Dual Shop gating: 35Y + 1R -> Medkit (needs 50Y) DISABLED, Buy Ally (needs 20Y) ENABLED
         med_btn = next(c for c in self.app.controls if c.cid == "btn_medkit")
@@ -1454,18 +1454,25 @@ class HeadlessUIAppTests(unittest.TestCase):
         edges = [round(i * board_px / 12) for i in range(13)]
         self.assertEqual(self.app.surface.get_at((bx + edges[2] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
 
-        # dt=1.5s -> head at x=3 (just exited 3x3 POI zone) -> ONLY x=3 glows GREEN_PULSE
-        self.app.render_frame(11.5)
-        self.assertEqual(self.app.surface.get_at((bx + edges[3] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_PULSE)
+        # dt=1.575s -> head at x=3.15 (just exited 3x3 POI zone, peak glow=1.0 & swell~1.12x) -> x=3 glows & bulges above row 5, x=2 stays BASE
+        self.app.render_frame(11.575)
+        x3_px = self.app.surface.get_at((bx + edges[3] + 6, by + edges[5] + 6))[:3]
+        self.assertGreater(x3_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 60)
+        # Verify 1.12x swell overflows at least 1px above row 5 into empty FLOOR_BG row 4
+        above_x3 = self.app.surface.get_at((bx + (edges[3] + edges[4]) // 2, by + edges[5] - 2))[:3]
+        self.assertGreater(above_x3[1], ui_app.FLOOR_BG[1] + 50, "Expected 1.12x swelled pulse tile to bulge above cell border")
         self.assertEqual(self.app.surface.get_at((bx + edges[2] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
 
         # dt=2.5s -> head at x=5 (inside 5x5 center POI zone) -> HIDDEN (stays GREEN_BASE)
         self.app.render_frame(12.5)
         self.assertEqual(self.app.surface.get_at((bx + edges[5] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
 
-        # dt=4.5s -> head at x=9 (exited 5x5 center POI zone) -> ONLY x=9 glows GREEN_PULSE, x=8 stays GREEN_BASE
-        self.app.render_frame(14.5)
-        self.assertEqual(self.app.surface.get_at((bx + edges[9] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_PULSE)
+        # dt=5.1s -> head at x=10.2 (exited 5x5 center POI zone) -> x=10 peaks & x=9 has trailing afterglow, x=8 (in POI) stays BASE
+        self.app.render_frame(15.1)
+        x10_px = self.app.surface.get_at((bx + edges[10] + 6, by + edges[5] + 6))[:3]
+        x9_px = self.app.surface.get_at((bx + edges[9] + 6, by + edges[5] + 6))[:3]
+        self.assertGreater(x10_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 60)
+        self.assertGreater(x9_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 25)
         self.assertEqual(self.app.surface.get_at((bx + edges[8] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
 
     def test_uniform_poi_flag_icon_size_across_alternating_cell_widths(self) -> None:
@@ -1983,6 +1990,250 @@ class HeadlessUIAppTests(unittest.TestCase):
             t += 1.0 / 60.0
             self.app.render_frame(t)
         self.assertAlmostEqual(self.app._gd_display_hp["p1"], 80.0, places=2)
+
+    def test_split_poi_capture_ally_vs_enemy_sfx(self) -> None:
+        played: list[str] = []
+        self.app.sfx.play = lambda name, volume_scale=1.0: played.append(name)  # type: ignore[method-assign]
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {"difficulty": protocol.GD_DIFF_MEDIUM, "pois": [], "ally_tiles": [], "enemy_tiles": [], "max_enemy_level": 5},
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "P1", "slot": 0, "x": 0, "y": 0, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                },
+            },
+            now=1.0,
+        )
+        played.clear()
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 200,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [
+                    {"kind": "POI_CAPTURED", "poi_id": 1, "owner": "ALLY", "x": 5, "y": 5},
+                    {"kind": "POI_CAPTURED", "poi_id": 2, "owner": "ENEMY", "x": 8, "y": 5},
+                ],
+                "gd": {},
+            },
+            now=1.2,
+        )
+        self.assertEqual(played, ["poi_capture_ally", "poi_capture_enemy"])
+
+    def test_ai_unit_spawn_shockwave_fast_out_move_zip_and_death_ghost(self) -> None:
+        import ui_gd_render as gd_gfx
+
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {"difficulty": protocol.GD_DIFF_MEDIUM, "pois": [], "ally_tiles": [], "enemy_tiles": [], "max_enemy_level": 5},
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "P1", "slot": 0, "x": 0, "y": 0, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {
+                        "units": [
+                            [501, 0, 1, 3, 5, 3, 5, 3.0],  # Ally at (3,5)
+                            [502, 1, 2, 7, 5, 7, 5, 3.0],  # Enemy at (7,5)
+                        ]
+                    },
+                },
+            },
+            now=10.0,
+        )
+        # Phase 1 (t=0.05s): scaled larger (2.26x -> 1.0x) and faded in
+        self.app.render_frame(10.05)
+        bx, by, board_px = self.app._last_board_rect
+        cell_px = board_px / 10.0
+        ally_r = max(3, int(round(cell_px * 0.28)))
+        enemy_r = max(4, int(round(cell_px * 0.34)))
+
+        # Phase 2 (t=0.35s, v=(0.35-0.233)/0.35=0.334): expanding white ring for Ally & red ring for Enemy
+        self.app.render_frame(10.35)
+        a_cx = bx + int(round(3.5 * cell_px))
+        a_cy = by + int(round(5.5 * cell_px))
+        e_cx = bx + int(round(7.5 * cell_px))
+        e_cy = by + int(round(5.5 * cell_px))
+        v = (0.35 - 0.233) / 0.350
+        a_ring_r = int(round(ally_r * (1.0 + 2.2 * v)))
+        e_ring_r = int(round(enemy_r * (1.0 + 2.2 * v)))
+        # Sample ring perimeter horizontally right of center (within +/- 1px)
+        a_ring_hit = any(
+            self.app.surface.get_at((a_cx + a_ring_r + d, a_cy))[:3][0] > 80
+            and self.app.surface.get_at((a_cx + a_ring_r + d, a_cy))[:3][1] > 80
+            and self.app.surface.get_at((a_cx + a_ring_r + d, a_cy))[:3][2] > 80
+            for d in (-1, 0, 1)
+        )
+        e_ring_hit = any(
+            self.app.surface.get_at((e_cx + e_ring_r + d, e_cy))[:3][0] > 90
+            and self.app.surface.get_at((e_cx + e_ring_r + d, e_cy))[:3][1] < 70
+            for d in (-1, 0, 1)
+        )
+        self.assertTrue(a_ring_hit, "Expected expanding white shockwave ring around Ally unit in spawn Phase 2")
+        self.assertTrue(e_ring_hit, "Expected expanding red shockwave ring around Enemy unit in spawn Phase 2")
+
+        # Movement zip: unit 501 moves (3,5) -> (5,5) at t=11.0 (dur = 0.85/3.0 = 0.2833s)
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 1000,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {"units": [[501, 0, 1, 5, 5, 3, 5, 3.0], [502, 1, 2, 7, 5, 7, 5, 3.0]]},
+            },
+            now=11.0,
+        )
+        rx_mid, _ = self.app._gd_unit_render_pos(self.app._gd_unit_motion[501], 11.07)
+        # Fast-out quartic ease: at ~25% of duration, unit has already crossed well past 50% of distance!
+        self.assertGreater(rx_mid, 4.0)
+        self.assertLess(rx_mid, 5.0)
+        rx_end, _ = self.app._gd_unit_render_pos(self.app._gd_unit_motion[501], 11.35)
+        self.assertAlmostEqual(rx_end, 5.0, places=3)
+
+        # Death ghost: remove unit 502 at t=12.0 -> spawns 0.333s death ghost, rendered mid-fade and pruned after 0.333s
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 2000,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {"units": [[501, 0, 1, 5, 5, 5, 5, 3.0]]},
+            },
+            now=12.0,
+        )
+        self.assertEqual(len(self.app._gd_unit_deaths), 1)
+        self.assertEqual(self.app._gd_unit_deaths[0]["team"], 1)
+        self.assertAlmostEqual(self.app._gd_unit_deaths[0]["dur"], 0.333, places=3)
+        self.app.render_frame(12.10)  # mid-death: ghost still alive and visible at (7,5)
+        self.assertEqual(len(self.app._gd_unit_deaths), 1)
+        ghost_px = self.app.surface.get_at((e_cx, e_cy))[:3]
+        self.assertGreater(ghost_px[1], ui_app.FLOOR_BG[1] + 25, "Expected fading death ghost at unit's death position")
+        self.app.render_frame(12.40)  # past 0.333s -> pruned
+        self.assertEqual(len(self.app._gd_unit_deaths), 0)
+
+    def test_cascading_tile_rip_bfs_stagger_for_enemy_and_ally_tiles(self) -> None:
+        import ui_gd_render as gd_gfx
+
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [],
+                    "ally_tiles": [[1, 2], [2, 2], [3, 2], [4, 2], [5, 2]],
+                    "enemy_tiles": [[1, 7], [2, 7], [3, 7], [4, 7], [5, 7]],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "P1", "slot": 0, "x": 0, "y": 0, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                },
+            },
+            now=5.0,
+        )
+        # Sever chains after (1,2) for Ally and after (1,7) for Enemy: tiles x=2,3,4,5 removed in one batch!
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 500,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {
+                    "ally_removed": [[5, 2], [3, 2], [4, 2], [2, 2]],
+                    "enemy_removed": [[5, 7], [4, 7], [2, 7], [3, 7]],
+                },
+            },
+            now=6.0,
+        )
+        rips_by_key = {(r["team"], r["x"], r["y"]): r for r in self.app._gd_tile_rips}
+        self.assertEqual(len(rips_by_key), 8)
+        # Break-point hop 0 (adjacent to remaining x=1) rips strictly before hop 1, hop 2, hop 3!
+        for team, y in (("ALLY", 2), ("ENEMY", 7)):
+            self.assertEqual(rips_by_key[(team, 2, y)]["dist"], 0)
+            self.assertEqual(rips_by_key[(team, 3, y)]["dist"], 1)
+            self.assertEqual(rips_by_key[(team, 4, y)]["dist"], 2)
+            self.assertEqual(rips_by_key[(team, 5, y)]["dist"], 3)
+            self.assertLess(rips_by_key[(team, 2, y)]["start_at"], rips_by_key[(team, 5, y)]["start_at"])
+
+        # At t=6.01s: hop 3 tile (5, 7) is still pending (start_at=6.066s), so it renders statically in GREEN_BASE
+        self.app.render_frame(6.01)
+        bx, by, board_px = self.app._last_board_rect
+        edges = [round(i * board_px / 10) for i in range(11)]
+        pending_enemy_px = self.app.surface.get_at((bx + edges[5] + 6, by + edges[7] + 6))[:3]
+        pending_ally_px = self.app.surface.get_at((bx + edges[5] + 6, by + edges[2] + 6))[:3]
+        self.assertEqual(pending_enemy_px, gd_gfx.GD_ENEMY_GREEN_BASE)
+        self.assertEqual(pending_ally_px, gd_gfx.GD_ALLY_TILE_RGB)
+
+        # Mid-rip at t=6.20s: all chips are actively flying/spinning without errors
+        self.app.render_frame(6.20)
+        self.assertGreater(len(self.app._gd_tile_rips), 0)
+
+        # Past max delay + dur (6.0 + 0.066 + 0.42 = 6.486s) -> all rip records cleaned up
+        self.app.render_frame(6.60)
+        self.assertEqual(len(self.app._gd_tile_rips), 0)
 
 
 if __name__ == "__main__":

@@ -77,6 +77,8 @@ class SoundBank:
         "medkit": 0.78,
         "coin": 0.76,
         "poi_capture": 0.84,
+        "poi_capture_ally": 0.84,
+        "poi_capture_enemy": 0.84,
         "ko": 0.80,
         "revive": 0.82,
         "defeat": 0.78,
@@ -175,10 +177,16 @@ class SoundBank:
                 ((1108.73,), 0.040, 6200),
                 ((1760.0,), 0.095, 6600),
             ],
-            "poi_capture": [
-                ((440.0,), 0.052, 6000),
-                ((659.25,), 0.052, 6400),
-                ((880.0, 1318.51), 0.210, 7000),
+            "poi_capture_ally": [
+                ((440.0,), 0.048, 6000),
+                ((554.37,), 0.048, 6200),
+                ((659.25,), 0.052, 6500),
+                ((880.0, 1108.73, 1760.0), 0.220, 7200),
+            ],
+            "poi_capture_enemy": [
+                ((220.0, 164.81), 0.095, 6800),
+                ((185.0, 138.59), 0.100, 6800),
+                ((146.83, 110.0, 82.41), 0.260, 7200),
             ],
             "ko": [
                 ((329.63,), 0.080, 6200),
@@ -215,6 +223,8 @@ class SoundBank:
             snd = self._load_synth(notes)
             if snd is not None:
                 self.sounds[cue] = snd
+        if "poi_capture_ally" in self.sounds:
+            self.sounds["poi_capture"] = self.sounds["poi_capture_ally"]
 
     def _load_file_or_synth(
         self,

@@ -296,14 +296,31 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(e_poi.owner, "ENEMY")
         self.assertEqual(e_poi.hp, 40.0)
 
-        # Standing inside weakened Enemy POI reclaims it in exactly 2.0 seconds!
+        # Standing inside laser-weakened (40 HP) Enemy POI neutralizes it in 2.0s, then 5.0s more captures NEUTRAL -> ALLY!
         match.tick(now=t0 + 14.5)
         p1.x, p1.y = e_poi.x, e_poi.y
         match.tick(now=t0 + 15.5)  # 1.0s inside -> 20 HP
         self.assertEqual(e_poi.owner, "ENEMY")
-        match.tick(now=t0 + 16.55)  # >2.0s inside -> flips to ALLY!
+        neut_evts = match.tick(now=t0 + 16.55)  # >2.0s inside -> flips to NEUTRAL first!
+        self.assertEqual(e_poi.owner, "NEUTRAL")
+        self.assertEqual(e_poi.hp, 0.0)
+        self.assertTrue(
+            any(e["kind"] == "POI_NEUTRALIZED" and e["poi_id"] == e_poi.id and e["prev_owner"] == "ENEMY" for e in neut_evts)
+        )
+        # Stay inside for 5.0s more -> captures NEUTRAL -> ALLY!
+        cap_evts = match.tick(now=t0 + 21.6)
         self.assertEqual(e_poi.owner, "ALLY")
         self.assertEqual(e_poi.hp, 100.0)
+        self.assertTrue(
+            any(
+                e["kind"] == "POI_CAPTURED"
+                and e["poi_id"] == e_poi.id
+                and e["owner"] == "ALLY"
+                and e["x"] == e_poi.x
+                and e["y"] == e_poi.y
+                for e in cap_evts
+            )
+        )
 
         # Shooting while standing on an Enemy infected tile is blocked without spending reload cooldown
         p1.reload_cd = 0.0
@@ -354,7 +371,7 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 match._resolve_unit_interactions(cap_repeat)
                 self.assertEqual(match.enemy_unit_level, 2)
 
-                # Enemy Capturer hitting Ally POI deals -40 / -50 / -100 HP and dies
+                # Enemy Capturer hitting Ally POI deals -40 / -50 / -100 HP and dies; at <=0 flips to NEUTRAL first!
                 ally_poi = next(p for p in match.pois if p.owner == "ALLY" and (p.x, p.y) != (match.players[0].x, match.players[0].y))
                 cap2 = match._spawn_unit(
                     team="ENEMY",
@@ -366,6 +383,18 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 )
                 match._resolve_unit_interactions(cap2)
                 if expected_dmg >= 100.0:
+                    self.assertEqual(ally_poi.owner, "NEUTRAL")
+                    self.assertEqual(ally_poi.hp, 0.0)
+                    # 1 additional Enemy unit on the NEUTRAL flag captures it to ENEMY
+                    cap2_fin = match._spawn_unit(
+                        team="ENEMY",
+                        x=ally_poi.x,
+                        y=ally_poi.y,
+                        level=1,
+                        role="CAPTURER",
+                        source="poi",
+                    )
+                    match._resolve_unit_interactions(cap2_fin)
                     self.assertEqual(ally_poi.owner, "ENEMY")
                 else:
                     self.assertEqual(ally_poi.owner, "ALLY")
@@ -397,19 +426,30 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
             self.assertNotIn(pos, match.enemy_tiles)
         self.assertNotIn(ally.uid, {u.uid for u in match.units})
 
-        # Ally AI hitting Enemy POI flag center deals -25 HP & dies; 4 hits flip it straight to ALLY!
+        # Ally AI hitting Enemy POI flag center deals -25 HP & dies; 4 hits neutralize it, 5th hit captures to ALLY!
         e_poi = next(p for p in match.pois if p.owner == "ENEMY")
         e_poi.hp = 100.0
         for hit_num in range(1, 5):
             a_hit = match._spawn_unit(team="ALLY", x=e_poi.x, y=e_poi.y, level=1, role="ALLY", source="poi")
-            match._resolve_unit_interactions(a_hit)
+            evts_hit: list[dict] = []
+            match._resolve_unit_interactions(a_hit, evts_hit)
             self.assertNotIn(a_hit.uid, {u.uid for u in match.units})
             if hit_num < 4:
                 self.assertEqual(e_poi.owner, "ENEMY")
                 self.assertEqual(e_poi.hp, 100.0 - 25.0 * hit_num)
             else:
-                self.assertEqual(e_poi.owner, "ALLY")
-                self.assertEqual(e_poi.hp, 100.0)
+                self.assertEqual(e_poi.owner, "NEUTRAL")
+                self.assertEqual(e_poi.hp, 0.0)
+                self.assertTrue(
+                    any(e["kind"] == "POI_NEUTRALIZED" and e["poi_id"] == e_poi.id and e["prev_owner"] == "ENEMY" for e in evts_hit)
+                )
+        # 5th Ally AI hitting the now-NEUTRAL flag captures it to ALLY!
+        a_cap = match._spawn_unit(team="ALLY", x=e_poi.x, y=e_poi.y, level=1, role="ALLY", source="poi")
+        evts_cap: list[dict] = []
+        match._resolve_unit_interactions(a_cap, evts_cap)
+        self.assertEqual(e_poi.owner, "ALLY")
+        self.assertEqual(e_poi.hp, 100.0)
+        self.assertTrue(any(e["kind"] == "POI_CAPTURED" and e["poi_id"] == e_poi.id and e["owner"] == "ALLY" for e in evts_cap))
 
         # Ally AI colliding with lvl-2 Enemy AI -> Ally dies, Enemy drops to lvl 1
         ally2 = match._spawn_unit(team="ALLY", x=15, y=15, level=1, role="ALLY", source="poi")
@@ -824,6 +864,120 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         before_cnt = sum(1 for u in match.units if u.team == "ALLY")
         match._flip_poi_to_ally(next_neutral, [], [])
         self.assertEqual(sum(1 for u in match.units if u.team == "ALLY"), before_cnt)
+
+    def test_mandatory_neutral_transition_prunes_tiles_clears_pulses_and_spawns_only_on_capture(self) -> None:
+        # 1. Player draining Enemy POI -> NEUTRAL prunes enemy tiles & pulses, spawns 0 defenders; 5s later -> ALLY spawns 1
+        m_e = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY)
+        t0 = m_e.start_time
+        e_poi = next(p for p in m_e.pois if p.owner == "ENEMY")
+        p1 = m_e.players[0]
+        m_e.units.clear()
+        m_e.enemy_tiles.clear()
+        m_e.pulses.clear()
+        # Attach enemy tile & active pulse to e_poi
+        m_e._add_enemy_tile((e_poi.x - 2, e_poi.y))
+        m_e.pulses.append(
+            gd.NeoplasmPulse(
+                pid=77,
+                poi_id=e_poi.id,
+                path=[(e_poi.x, e_poi.y), (e_poi.x - 1, e_poi.y), (e_poi.x - 2, e_poi.y)],
+                flat_path=[e_poi.x, e_poi.y, e_poi.x - 1, e_poi.y, e_poi.x - 2, e_poi.y],
+                target=(e_poi.x - 2, e_poi.y),
+                start_at=t0,
+                duration=2.0,
+            )
+        )
+        e_poi.hp = 20.0
+        p1.x, p1.y = e_poi.x, e_poi.y
+        evts_n = m_e.tick(now=t0 + 1.05)
+        self.assertEqual(e_poi.owner, "NEUTRAL")
+        self.assertEqual(e_poi.hp, 0.0)
+        self.assertEqual(e_poi.capture_progress, 0.0)
+        self.assertEqual(e_poi.spawn_timer, 0.0)
+        self.assertNotIn((e_poi.x - 2, e_poi.y), m_e.enemy_tiles)
+        self.assertFalse(any(pl.poi_id == e_poi.id for pl in m_e.pulses))
+        self.assertEqual([u for u in m_e.units if (u.x, u.y) == (e_poi.x, e_poi.y)], [])
+        self.assertTrue(
+            any(
+                e["kind"] == "POI_NEUTRALIZED"
+                and e["poi_id"] == e_poi.id
+                and e["prev_owner"] == "ENEMY"
+                and e["x"] == e_poi.x
+                and e["y"] == e_poi.y
+                for e in evts_n
+            )
+        )
+        # Keep standing 5.0s -> NEUTRAL -> ALLY spawns 1 Ally defender at e_poi
+        m_e.tick(now=t0 + 6.00)  # 4.95s -> 99% neutral
+        self.assertEqual(e_poi.owner, "NEUTRAL")
+        m_e.units.clear()
+        evts_a = m_e.tick(now=t0 + 6.10)  # +0.10s -> 100% ALLY!
+        self.assertEqual(e_poi.owner, "ALLY")
+        self.assertTrue(any(e["kind"] == "POI_CAPTURED" and e["owner"] == "ALLY" and e["poi_id"] == e_poi.id for e in evts_a))
+        self.assertEqual(len([u for u in m_e.units if u.team == "ALLY" and (u.x, u.y) == (e_poi.x, e_poi.y)]), 1)
+
+        # 2. Enemy AI draining Ally POI across Easy (3+1), Medium (2+1), Hard (1+1)
+        for diff, hits_to_neut in (
+            (protocol.GD_DIFF_EASY, 3),
+            (protocol.GD_DIFF_MEDIUM, 2),
+            (protocol.GD_DIFF_HARD, 1),
+        ):
+            with self.subTest(difficulty=diff, hits_to_neut=hits_to_neut):
+                m = self._open_match(num_players=1, difficulty=diff)
+                m.players[0].x, m.players[0].y = 15, 15
+                m.units.clear()
+                ally_poi = next(p for p in m.pois if p.owner == "ALLY")
+                # Attach an Ally tile exclusively to ally_poi (e.g. (2, 2) -> (4, 2))
+                test_tile = (ally_poi.x + 2, ally_poi.y)
+                m._add_ally_tile(test_tile)
+                last_evts: list[dict] = []
+                for h in range(hits_to_neut):
+                    last_evts = []
+                    u = m._spawn_unit("ENEMY", ally_poi.x, ally_poi.y, 1, "CAPTURER", "poi", speed=0.0)
+                    m._resolve_unit_interactions(u, last_evts)
+                    if h < hits_to_neut - 1:
+                        self.assertEqual(ally_poi.owner, "ALLY")
+                # After hits_to_neut: NEUTRAL, ally tile pruned, 0 Enemy defenders spawned!
+                self.assertEqual(ally_poi.owner, "NEUTRAL")
+                self.assertNotIn(test_tile, m.ally_tiles)
+                self.assertEqual(len([u for u in m.units if u.team == "ENEMY" and (u.x, u.y) == (ally_poi.x, ally_poi.y)]), 0)
+                self.assertTrue(
+                    any(e["kind"] == "POI_NEUTRALIZED" and e["prev_owner"] == "ALLY" and e["poi_id"] == ally_poi.id for e in last_evts)
+                )
+
+                # 1 additional Enemy hit captures NEUTRAL -> ENEMY and spawns 1 Enemy defender
+                cap_evts: list[dict] = []
+                u_fin = m._spawn_unit("ENEMY", ally_poi.x, ally_poi.y, 1, "CAPTURER", "poi", speed=0.0)
+                m._resolve_unit_interactions(u_fin, cap_evts)
+                self.assertEqual(ally_poi.owner, "ENEMY")
+                self.assertTrue(
+                    any(
+                        e["kind"] == "POI_CAPTURED"
+                        and e["owner"] == "ENEMY"
+                        and e["poi_id"] == ally_poi.id
+                        and e["x"] == ally_poi.x
+                        and e["y"] == ally_poi.y
+                        for e in cap_evts
+                    )
+                )
+                self.assertEqual(len([u for u in m.units if u.team == "ENEMY" and (u.x, u.y) == (ally_poi.x, ally_poi.y)]), 1)
+
+    def test_sound_bank_split_ally_and_enemy_capture_cues_and_compat_alias(self) -> None:
+        import sound_fx
+
+        self.assertAlmostEqual(sound_fx.SoundBank._VOLUMES["stray_spawn"], 0.38, places=2)
+        for cue in ("poi_capture_ally", "poi_capture_enemy", "poi_capture"):
+            self.assertIn(cue, sound_fx.SoundBank._VOLUMES)
+        bank = sound_fx.SoundBank()
+        if bank.enabled:
+            self.assertIn("poi_capture_ally", bank.sounds)
+            self.assertIn("poi_capture_enemy", bank.sounds)
+            self.assertIn("poi_capture", bank.sounds)
+            self.assertIs(bank.sounds["poi_capture"], bank.sounds["poi_capture_ally"])
+            self.assertNotEqual(
+                bank.sounds["poi_capture_ally"].get_raw(),
+                bank.sounds["poi_capture_enemy"].get_raw(),
+            )
 
     def test_flag_center_only_ai_hits_and_attacker_flag_capture(self) -> None:
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)

@@ -11,7 +11,7 @@ import protocol
 # Approved v2 palette (exact match to ground_defense_hud_mockup_v2.png)
 GD_ALLY_TILE_RGB = (27, 83, 108)       # Soft 0.42 blue ally supply line
 GD_ENEMY_GREEN_BASE = (36, 98, 44)     # Shade 1: calm zombie green neoplasm
-GD_ENEMY_GREEN_PULSE = (78, 188, 84)   # Shade 2: purposeful active spread pulse
+GD_ENEMY_GREEN_PULSE = (88, 206, 76)   # Shade 2: vibrant rolling wave peak
 GD_ALLY_OUTLINE = (56, 189, 248)
 GD_ENEMY_OUTLINE = (134, 239, 128)
 GD_NEUTRAL_OUTLINE = (182, 190, 200)
@@ -23,8 +23,13 @@ GD_ALLY_AI_FILL = (56, 189, 248)
 GD_ALLY_AI_RIM = (186, 230, 253)
 GD_HEAL_GREEN = (74, 222, 128)
 GD_JAMMED_CARET_RGB = (248, 113, 113)
+GD_SPAWN_RING_ALLY_RGB = (255, 255, 255)
+GD_SPAWN_RING_ENEMY_RGB = (255, 68, 68)
 GD_LASER_DURATION = 0.18
-GD_UNIT_SPAWN_SEC = 0.28
+GD_UNIT_SPAWN_PHASE1_SEC = 0.233
+GD_UNIT_SPAWN_PHASE2_SEC = 0.350
+GD_UNIT_SPAWN_SEC = 0.583
+GD_UNIT_DEATH_SEC = 0.333
 GD_MEDKIT_CD_MAX = 30.0
 GD_ALLY_BUY_CD_MAX = 2.0
 GD_MEDKIT_YELLOW_COST = 50
@@ -246,6 +251,67 @@ def draw_enemy_unit_shape(surf: pygame.Surface, level: int, cx: int, cy: int, ra
         start_a = 0.0 if sides == 6 else -math.pi / 2
         pygame.draw.polygon(surf, GD_ZOMBIE_FILL, regular_polygon_pts(cx, cy, r, sides, start_a))
         pygame.draw.polygon(surf, GD_ZOMBIE_RIM, regular_polygon_pts(cx, cy, r + 1, sides, start_a), rim_w)
+
+
+def lerp_rgb(c0: tuple[int, int, int], c1: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    k = max(0.0, min(1.0, float(t)))
+    return (
+        int(round(c0[0] + (c1[0] - c0[0]) * k)),
+        int(round(c0[1] + (c1[1] - c0[1]) * k)),
+        int(round(c0[2] + (c1[2] - c0[2]) * k)),
+    )
+
+
+def draw_ai_unit(
+    surf: pygame.Surface,
+    team_int: int,
+    level: int,
+    cx: int,
+    cy: int,
+    base_radius: int,
+    scale: float = 1.0,
+    alpha: float = 1.0,
+) -> None:
+    """Draw an Ally or Enemy AI unit with optional scale and alpha blending."""
+    a = max(0.0, min(1.0, float(alpha)))
+    if a <= 0.005:
+        return
+    r = max(2, int(round(base_radius * max(0.2, float(scale)))))
+    if a >= 0.99:
+        if team_int == 0:
+            draw_ally_unit_shape(surf, cx, cy, r)
+        else:
+            draw_enemy_unit_shape(surf, level, cx, cy, r)
+        return
+    spr_sz = r * 2 + 10
+    spr = pygame.Surface((spr_sz, spr_sz), pygame.SRCALPHA)
+    sc = spr_sz // 2
+    if team_int == 0:
+        draw_ally_unit_shape(spr, sc, sc, r)
+    else:
+        draw_enemy_unit_shape(spr, level, sc, sc, r)
+    spr.set_alpha(max(0, min(255, int(round(255.0 * a)))))
+    surf.blit(spr, (cx - sc, cy - sc))
+
+
+def draw_spawn_shockwave_ring(
+    surf: pygame.Surface,
+    cx: int,
+    cy: int,
+    radius: float,
+    color: tuple[int, int, int],
+    alpha: float,
+) -> None:
+    """Draw a hollow expanding spawn shockwave ring centered at (cx, cy)."""
+    a = max(0.0, min(1.0, float(alpha)))
+    r = max(2, int(round(radius)))
+    if a <= 0.01:
+        return
+    sz = r * 2 + 6
+    sc = sz // 2
+    ov = pygame.Surface((sz, sz), pygame.SRCALPHA)
+    pygame.draw.circle(ov, (color[0], color[1], color[2], max(0, min(255, int(round(255.0 * a))))), (sc, sc), r, 2)
+    surf.blit(ov, (cx - sc, cy - sc))
 
 
 def draw_poi_overlay(

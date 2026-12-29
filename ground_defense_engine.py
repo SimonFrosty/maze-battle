@@ -810,6 +810,23 @@ class GroundDefenseMatch:
             self.red_coins[pos] = cid
             return
 
+    def _flip_poi_to_neutral(self, poi: POIState, events: list[dict[str, Any]] | None = None) -> None:
+        prev_owner = poi.owner
+        poi.owner = "NEUTRAL"
+        poi.hp = 0.0
+        poi.capture_progress = 0.0
+        poi.capturing_team = None
+        poi.spawn_timer = 0.0
+        poi.pulse_accum = 0.0
+        self.pulses = [pl for pl in self.pulses if pl.poi_id != poi.id]
+        if prev_owner == "ALLY":
+            self._prune_disconnected_ally_tiles()
+        elif prev_owner == "ENEMY":
+            self._prune_disconnected_enemy_tiles()
+        self._ff_dirty = True
+        if events is not None:
+            events.append({"kind": "POI_NEUTRALIZED", "poi_id": poi.id, "prev_owner": prev_owner, "x": poi.x, "y": poi.y})
+
     def _flip_poi_to_enemy(self, poi: POIState, events: list[dict[str, Any]] | None = None) -> None:
         was_ally = poi.owner == "ALLY"
         poi.owner = "ENEMY"
@@ -825,7 +842,7 @@ class GroundDefenseMatch:
             self._prune_disconnected_ally_tiles()
         self._ff_dirty = True
         if events is not None:
-            events.append({"kind": "POI_CAPTURED", "poi_id": poi.id, "owner": "ENEMY"})
+            events.append({"kind": "POI_CAPTURED", "poi_id": poi.id, "owner": "ENEMY", "x": poi.x, "y": poi.y})
         self._check_end_conditions()
         if not self.finished:
             enemy_poi_count = sum(1 for p in self.pois if p.owner == "ENEMY")
@@ -860,10 +877,11 @@ class GroundDefenseMatch:
             p.yellow_coins += 20.0
             p.can_paint = True
         if was_enemy:
+            self.pulses = [pl for pl in self.pulses if pl.poi_id != poi.id]
             self._prune_disconnected_enemy_tiles()
         self._ff_dirty = True
         if events is not None:
-            events.append({"kind": "POI_CAPTURED", "poi_id": poi.id, "owner": "ALLY"})
+            events.append({"kind": "POI_CAPTURED", "poi_id": poi.id, "owner": "ALLY", "x": poi.x, "y": poi.y})
         self._check_end_conditions()
         if not self.finished:
             ally_poi_count = sum(1 for p in self.pois if p.owner == "ALLY")
@@ -926,7 +944,7 @@ class GroundDefenseMatch:
                 dmg = _CAPTURER_ALLY_POI_DMG_BY_DIFF[self.difficulty]
                 poi.hp = max(0.0, poi.hp - dmg)
                 if poi.hp <= 0.0:
-                    self._flip_poi_to_enemy(poi, events)
+                    self._flip_poi_to_neutral(poi, events)
                 elif events is not None:
                     events.append({"kind": "POI_DAMAGED", "poi_id": poi.id, "hp": round(poi.hp, 1)})
                 return
@@ -965,7 +983,7 @@ class GroundDefenseMatch:
                     events.append({"kind": "ALLY_HIT_POI", "poi_id": poi.id, "x": poi.x, "y": poi.y})
                 poi.hp = max(0.0, poi.hp - 25.0)
                 if poi.hp <= 0.0:
-                    self._flip_poi_to_ally(poi, [], events)
+                    self._flip_poi_to_neutral(poi, events)
                 elif events is not None:
                     events.append({"kind": "POI_DAMAGED", "poi_id": poi.id, "hp": round(poi.hp, 1)})
                 return
@@ -1397,10 +1415,8 @@ class GroundDefenseMatch:
                 if capturers:
                     poi.hp = max(0.0, poi.hp - 20.0 * dt)
                     if poi.hp <= 0.0:
-                        self._flip_poi_to_ally(poi, capturers, events)
-                        ally_poi_count += 1
+                        self._flip_poi_to_neutral(poi, events)
                         enemy_poi_count -= 1
-                        ally_unit_count = sum(1 for u in self.units if u.team == "ALLY")
                         continue
                 poi.spawn_timer += dt
                 if poi.spawn_timer >= 30.0:

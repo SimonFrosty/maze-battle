@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.3.2</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.3.5</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -1200,7 +1200,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.2</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.5</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-sfx-toggle" aria-pressed="true">[ SFX: ON ]</button>
@@ -1212,7 +1212,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.3.2 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
+        <p class="hero-sub">WEB CLIENT v1.3.5 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
       </div>
 
       <div class="panel">
@@ -1404,9 +1404,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.3.2)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.3.5)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.3.2";
+    const APP_VERSION = "v1.3.5";
     const PROTOCOL_VERSION = 1;
     const MAX_PACKET_BYTES = 4096;
     const MIN_PLAYERS = 2;
@@ -1475,8 +1475,10 @@
     const HOLD_SHOOT_INTERVAL_SEC = 1 / 3;
     const GD_SHOOT_COOLDOWN_SEC = 0.10;
     const GD_ALLY_TILE_COLOR = "rgb(27, 83, 108)";
+    const GD_ENEMY_BASE_RGB = [36, 98, 44];
+    const GD_ENEMY_PULSE_RGB = [88, 206, 76];
     const GD_ENEMY_GREEN_BASE = "rgb(36, 98, 44)";
-    const GD_ENEMY_GREEN_PULSE = "rgb(78, 188, 84)";
+    const GD_ENEMY_GREEN_PULSE = "rgb(88, 206, 76)";
     const GD_ALLY_OUTLINE = "#38bdf8";
     const GD_ENEMY_OUTLINE = "#86ef80";
     const GD_NEUTRAL_OUTLINE = "#b6bec8";
@@ -1493,7 +1495,16 @@
     const GD_MEDKIT_RED_COST = 1;
     const GD_ALLY_YELLOW_COST = 20;
     const GD_ALLY_BUY_CD_MAX = 2.0;
-    const GD_UNIT_SPAWN_SEC = 0.28;
+    const GD_UNIT_SPAWN_P1_SEC = 0.233;
+    const GD_UNIT_SPAWN_P2_SEC = 0.350;
+    const GD_UNIT_SPAWN_TOTAL_SEC = 0.583;
+    const GD_UNIT_DEATH_SEC = 0.333;
+    const GD_UNIT_DEATH_MAX = 60;
+    const GD_TILE_RIP_DUR = 0.42;
+    const GD_TILE_RIP_STEP_SEC = 0.022;
+    const GD_TILE_RIP_MAX_DELAY = 0.42;
+    const GD_TILE_RIP_GRAVITY = 260;
+    const GD_TILE_RIP_MAX = 96;
     const GD_JAMMED_CARET_COLOR = "#f87171";
 
     const DENSITY_SPARSE = "SPARSE";
@@ -2287,6 +2298,8 @@
           medkit: 0.78,
           coin: 0.76,
           poi_capture: 0.84,
+          poi_capture_ally: 0.84,
+          poi_capture_enemy: 0.86,
           ko: 0.80,
           revive: 0.82,
           defeat: 0.78,
@@ -2361,6 +2374,8 @@
           medkit: [[[554.37], 0.055, 0.26], [[659.25], 0.055, 0.27], [[880, 1108.73], 0.175, 0.30]],
           coin: [[[1108.73], 0.04, 0.28], [[1760], 0.095, 0.30]],
           poi_capture: [[[440], 0.052, 0.27], [[659.25], 0.052, 0.29], [[880, 1318.51], 0.21, 0.32]],
+          poi_capture_ally: [[[440], 0.052, 0.27], [[554.37], 0.052, 0.28], [[659.25], 0.055, 0.29], [[880, 1108.73, 1318.51], 0.22, 0.32]],
+          poi_capture_enemy: [[[220, 164.81], 0.085, 0.30], [[196, 146.83], 0.095, 0.30], [[146.83, 110, 73.42], 0.26, 0.33]],
           ko: [[[329.63], 0.08, 0.28], [[277.18], 0.085, 0.27], [[220, 146.83], 0.20, 0.29]],
           revive: [[[440], 0.048, 0.26], [[554.37], 0.048, 0.28], [[880], 0.055, 0.30], [[1108.73, 1318.51], 0.165, 0.31]],
           defeat: [[[440], 0.105, 0.27], [[392], 0.105, 0.26], [[329.63], 0.12, 0.26], [[220, 261.63], 0.30, 0.28]],
@@ -2478,6 +2493,9 @@
       gdLastStateAt: 0,
       gdUnits: [],
       gdUnitSpawnAt: new Map(),
+      gdUnitMotion: new Map(),
+      gdUnitDeaths: [],
+      gdTileRips: [],
       gdRedCoins: [],
       gdHealBubbles: [],
       gdLasers: [],
@@ -3245,7 +3263,7 @@
       }
 
       if (state.gamemode === MODE_GROUND && pkt.gd && typeof pkt.gd === "object") {
-        applyGdState(pkt.gd, now);
+        applyGdState(pkt.gd, now, initial, Array.isArray(pkt.events) ? pkt.events : []);
       }
 
       const spawnedTick = new Set();
@@ -3303,7 +3321,10 @@
               }
             }
           } else if (kind === "POI_CAPTURED") {
-            if (!initial) sfx.play("poi_capture");
+            if (!initial) {
+              const owner = String(ev.owner || "").toUpperCase();
+              sfx.play(owner === "ENEMY" ? "poi_capture_enemy" : "poi_capture_ally");
+            }
           } else if (kind === "ALLY_HIT_POI" && !initial) {
             sfx.play("ally_hit_poi");
           } else if (kind === "ENEMY_HIT_POI" && !initial) {
@@ -3369,6 +3390,9 @@
       state.gdLastStateAt = 0;
       state.gdUnits = [];
       state.gdUnitSpawnAt.clear();
+      state.gdUnitMotion.clear();
+      state.gdUnitDeaths = [];
+      state.gdTileRips = [];
       state.gdRedCoins = [];
       state.gdHealBubbles = [];
       state.gdLasers = [];
@@ -3391,16 +3415,173 @@
       state.lastBoardRect = null;
     }
 
-    function applyGdState(gd, now) {
+    function blendRgbStr(a, b, t) {
+      const k = Math.max(0, Math.min(1, t));
+      const r = Math.round(a[0] + (b[0] - a[0]) * k);
+      const g = Math.round(a[1] + (b[1] - a[1]) * k);
+      const bl = Math.round(a[2] + (b[2] - a[2]) * k);
+      return `rgb(${r}, ${g}, ${bl})`;
+    }
+
+    function isTileInPoi(tx, ty, poi) {
+      if (!poi || typeof poi !== "object") return false;
+      const r = poi.radius != null
+        ? Number(poi.radius)
+        : (poi.span != null ? Math.floor(Number(poi.span) / 2) : (poi.is_center ? 2 : 1));
+      return Math.abs(tx - Number(poi.x || 0)) <= r && Math.abs(ty - Number(poi.y || 0)) <= r;
+    }
+
+    function isTileInAnyPoi(tx, ty) {
+      for (const poi of state.gdPois) {
+        if (isTileInPoi(tx, ty, poi)) return true;
+      }
+      return false;
+    }
+
+    function getGdUnitRenderPos(m, now) {
+      if (!m) return [0, 0];
+      const dur = Math.max(0.001, Number(m.dur || 0.15));
+      const u = Math.max(0, Math.min(1, (now - m.startAt) / dur));
+      const ease = 1 - Math.pow(1 - u, 4);
+      return [m.fromX + (m.toX - m.fromX) * ease, m.fromY + (m.toY - m.fromY) * ease];
+    }
+
+    function enqueueGdTileRips(removedPts, team, remainingSet, now, events = []) {
+      if (!Array.isArray(removedPts) || removedPts.length === 0) return;
+      const remMap = new Map();
+      for (const [tx, ty] of removedPts) {
+        remMap.set(`${tx},${ty}`, [tx, ty]);
+      }
+
+      const neutralizedPoiIds = new Set();
+      for (const ev of events || []) {
+        if (ev && ev.kind === "POI_NEUTRALIZED" && String(ev.prev_owner || "").toUpperCase() === team && ev.poi_id != null) {
+          neutralizedPoiIds.add(Number(ev.poi_id));
+        }
+      }
+
+      const isSameTeamPoiTile = (x, y) => {
+        for (const poi of state.gdPois) {
+          if (!poi) continue;
+          const own = String(poi.owner || "").toUpperCase();
+          const pid = poi.id != null ? Number(poi.id) : -1;
+          if ((own === team || neutralizedPoiIds.has(pid)) && isTileInPoi(x, y, poi)) return true;
+        }
+        return false;
+      };
+
+      const distMap = new Map();
+      const queue = [];
+      const dirs4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      for (const [k, [tx, ty]] of remMap.entries()) {
+        for (const [dx, dy] of dirs4) {
+          const nx = tx + dx;
+          const ny = ty + dy;
+          if (remainingSet.has(`${nx},${ny}`) || isSameTeamPoiTile(nx, ny)) {
+            distMap.set(k, 0);
+            queue.push([tx, ty, 0]);
+            break;
+          }
+        }
+      }
+
+      if (queue.length === 0) {
+        let seedPt = removedPts[0];
+        let hitPt = null;
+        for (let i = (events || []).length - 1; i >= 0; i--) {
+          const ev = events[i];
+          if (ev && ev.kind === "LASER_FIRED" && Number.isInteger(ev.x1) && Number.isInteger(ev.y1)) {
+            hitPt = [ev.x1, ev.y1];
+            break;
+          }
+        }
+        if (!hitPt && state.gdLasers.length > 0) {
+          const lastL = state.gdLasers[state.gdLasers.length - 1];
+          hitPt = [lastL.x1, lastL.y1];
+        }
+        if (hitPt) {
+          let bestD = Infinity;
+          for (const pt of removedPts) {
+            const d = Math.abs(pt[0] - hitPt[0]) + Math.abs(pt[1] - hitPt[1]);
+            if (d < bestD) {
+              bestD = d;
+              seedPt = pt;
+            }
+          }
+        }
+        const sk = `${seedPt[0]},${seedPt[1]}`;
+        distMap.set(sk, 0);
+        queue.push([seedPt[0], seedPt[1], 0]);
+      }
+
+      const bfsRun = (startIdx) => {
+        let head = startIdx;
+        while (head < queue.length) {
+          const [cx, cy, cd] = queue[head++];
+          for (const [dx, dy] of dirs4) {
+            const nx = cx + dx;
+            const ny = cy + dy;
+            const nk = `${nx},${ny}`;
+            if (remMap.has(nk) && !distMap.has(nk)) {
+              distMap.set(nk, cd + 1);
+              queue.push([nx, ny, cd + 1]);
+            }
+          }
+        }
+      };
+      bfsRun(0);
+      for (const [k, [tx, ty]] of remMap.entries()) {
+        if (!distMap.has(k)) {
+          distMap.set(k, 0);
+          const sIdx = queue.length;
+          queue.push([tx, ty, 0]);
+          bfsRun(sIdx);
+        }
+      }
+
+      const ordered = [];
+      for (const [k, [tx, ty]] of remMap.entries()) {
+        ordered.push([tx, ty, distMap.get(k) || 0]);
+      }
+      ordered.sort((a, b) => (a[2] - b[2]) || (a[0] - b[0]) || (a[1] - b[1]));
+      const cappedOrdered = ordered.slice(0, GD_TILE_RIP_MAX);
+
+      const existing = state.gdTileRips.filter((r) => now < r.startAt + r.dur);
+      const newRips = [];
+      const teamSalt = team === "ALLY" ? 1337 : 7919;
+      for (const [tx, ty, dist] of cappedOrdered) {
+        const h = ((tx * 73856093) ^ (ty * 19349663) ^ teamSalt) >>> 0;
+        const u1 = (h & 0xffff) / 65535;
+        const u2 = ((h >>> 8) & 0xffff) / 65535;
+        const u3 = ((h >>> 16) & 0xffff) / 65535;
+        const delay = Math.min(GD_TILE_RIP_MAX_DELAY, dist * GD_TILE_RIP_STEP_SEC);
+        newRips.push({
+          x: tx,
+          y: ty,
+          team,
+          startAt: now + delay,
+          dur: GD_TILE_RIP_DUR,
+          vx: -22 + u1 * 44,
+          vy: -60 + u2 * 25,
+          spinDeg: -220 + u3 * 440,
+        });
+      }
+      const keepOld = Math.max(0, GD_TILE_RIP_MAX - newRips.length);
+      state.gdTileRips = (keepOld > 0 ? existing.slice(-keepOld) : []).concat(newRips);
+    }
+
+    function applyGdState(gd, now, initial = false, events = []) {
       if (Array.isArray(gd.pois) && gd.pois.length > 0) {
         state.gdPois = gd.pois;
       }
+      const readdedKeys = new Set();
       if (Array.isArray(gd.ally_added)) {
         for (const pt of gd.ally_added) {
           if (Array.isArray(pt) && pt.length >= 2) {
             const tx = Number(pt[0]);
             const ty = Number(pt[1]);
             const k = `${tx},${ty}`;
+            readdedKeys.add(k);
             if (!state.gdAllyTiles.has(k)) {
               state.gdAllyTiles.add(k);
               state.gdAllyDirtyAdd.push([tx, ty]);
@@ -3408,6 +3589,7 @@
           }
         }
       }
+      const removedAlly = [];
       if (Array.isArray(gd.ally_removed)) {
         for (const pt of gd.ally_removed) {
           if (Array.isArray(pt) && pt.length >= 2) {
@@ -3417,6 +3599,7 @@
             if (state.gdAllyTiles.has(k)) {
               state.gdAllyTiles.delete(k);
               state.gdAllyDirtyRem.push([tx, ty]);
+              removedAlly.push([tx, ty]);
             }
           }
         }
@@ -3424,15 +3607,35 @@
       if (Array.isArray(gd.enemy_added)) {
         for (const pt of gd.enemy_added) {
           if (Array.isArray(pt) && pt.length >= 2) {
-            state.gdEnemyTiles.add(`${Number(pt[0])},${Number(pt[1])}`);
+            const k = `${Number(pt[0])},${Number(pt[1])}`;
+            readdedKeys.add(k);
+            state.gdEnemyTiles.add(k);
           }
         }
       }
+      if (readdedKeys.size > 0 && state.gdTileRips.length > 0) {
+        state.gdTileRips = state.gdTileRips.filter(
+          (r) => !(now < r.startAt && readdedKeys.has(`${r.x},${r.y}`))
+        );
+      }
+      if (!initial && removedAlly.length > 0) {
+        enqueueGdTileRips(removedAlly, "ALLY", state.gdAllyTiles, now, events);
+      }
       if (Array.isArray(gd.enemy_removed)) {
+        const removedEnemy = [];
         for (const pt of gd.enemy_removed) {
           if (Array.isArray(pt) && pt.length >= 2) {
-            state.gdEnemyTiles.delete(`${Number(pt[0])},${Number(pt[1])}`);
+            const tx = Number(pt[0]);
+            const ty = Number(pt[1]);
+            const k = `${tx},${ty}`;
+            if (state.gdEnemyTiles.has(k)) {
+              state.gdEnemyTiles.delete(k);
+              removedEnemy.push([tx, ty]);
+            }
           }
+        }
+        if (!initial && removedEnemy.length > 0) {
+          enqueueGdTileRips(removedEnemy, "ENEMY", state.gdEnemyTiles, now, events);
         }
       }
 
@@ -3447,9 +3650,38 @@
         for (const u of gd.units) {
           if (!Array.isArray(u) || u.length < 5) continue;
           const uid = Number(u[0]);
+          const team = Number(u[1]);
+          const level = Number(u[2]);
+          const nx = Number(u[3]);
+          const ny = Number(u[4]);
+          const speed = u.length >= 8 ? Number(u[7] || 1.5) : 1.5;
           alive.add(uid);
           if (!state.gdUnitSpawnAt.has(uid)) {
             state.gdUnitSpawnAt.set(uid, now);
+          }
+          const prev = state.gdUnitMotion.get(uid);
+          if (!prev) {
+            state.gdUnitMotion.set(uid, { fromX: nx, fromY: ny, toX: nx, toY: ny, startAt: now, dur: 0.15, team, level, speed });
+          } else if (prev.toX !== nx || prev.toY !== ny) {
+            const [rx, ry] = getGdUnitRenderPos(prev, now);
+            const dur = Math.min(0.30, Math.max(0.10, 0.85 / Math.max(0.5, speed)));
+            state.gdUnitMotion.set(uid, { fromX: rx, fromY: ry, toX: nx, toY: ny, startAt: now, dur, team, level, speed });
+          } else {
+            prev.team = team;
+            prev.level = level;
+            prev.speed = speed;
+          }
+        }
+        for (const [uid, prev] of Array.from(state.gdUnitMotion.entries())) {
+          if (!alive.has(uid)) {
+            if (!initial) {
+              const [rx, ry] = getGdUnitRenderPos(prev, now);
+              state.gdUnitDeaths.push({ rx, ry, team: prev.team, level: prev.level, startAt: now, dur: GD_UNIT_DEATH_SEC });
+              if (state.gdUnitDeaths.length > GD_UNIT_DEATH_MAX) {
+                state.gdUnitDeaths.splice(0, state.gdUnitDeaths.length - GD_UNIT_DEATH_MAX);
+              }
+            }
+            state.gdUnitMotion.delete(uid);
           }
         }
         for (const uid of Array.from(state.gdUnitSpawnAt.keys())) {
@@ -4226,11 +4458,22 @@
           }
         }
 
-        // Purposeful active pulses traveling at constant speed (1-tile head only, hidden inside POI zones)
+        // Pending Minesweeper tile-rip chips stay statically in their cells until their stagger startAt
+        if (state.gdTileRips.length > 0) {
+          for (const rip of state.gdTileRips) {
+            const rKey = `${rip.x},${rip.y}`;
+            if (now < rip.startAt && rip.x >= 0 && rip.x < n && rip.y >= 0 && rip.y < n && !state.gdAllyTiles.has(rKey) && !state.gdEnemyTiles.has(rKey)) {
+              ctx.fillStyle = rip.team === "ALLY" ? GD_ALLY_TILE_COLOR : GD_ENEMY_GREEN_BASE;
+              ctx.fillRect(bx + edges[rip.x], by + edges[rip.y], edges[rip.x + 1] - edges[rip.x], edges[rip.y + 1] - edges[rip.y]);
+            }
+          }
+        }
+
+        // Rolling 1.12x swell + afterglow tile pulse wave (hidden inside any 3x3 or 5x5 POI zone)
         if (state.gdPulses.length > 0) {
           const dtPulse = Math.max(0, now - state.gdLastStateAt);
           const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 3.0;
-          ctx.fillStyle = GD_ENEMY_GREEN_PULSE;
+          const pulseFx = new Map();
           for (const pulse of state.gdPulses) {
             if (!Array.isArray(pulse) || pulse.length < 3) continue;
             const prog0 = Number(pulse[1] || 0);
@@ -4241,29 +4484,53 @@
             const steps = Math.max(1, numPts - 1);
             const estDur = steps / speedTps;
             const liveProg = Math.max(0, Math.min(1, prog0 + dtPulse / estDur));
-            const headIdx = Math.min(numPts - 1, Math.max(0, Math.round(liveProg * (numPts - 1))));
-            const pxTile = Number(flat[headIdx * 2]);
-            const pyTile = Number(flat[headIdx * 2 + 1]);
-            if (pxTile < 0 || pxTile >= n || pyTile < 0 || pyTile >= n) continue;
-            let inPoi = false;
-            for (const poi of state.gdPois) {
-              if (!poi || typeof poi !== "object") continue;
-              const r = poi.radius != null
-                ? Number(poi.radius)
-                : (poi.span != null ? Math.floor(Number(poi.span) / 2) : (poi.is_center ? 2 : 1));
-              if (Math.abs(pxTile - Number(poi.x || 0)) <= r && Math.abs(pyTile - Number(poi.y || 0)) <= r) {
-                inPoi = true;
-                break;
+            const headF = liveProg * (numPts - 1);
+            const maxIdx = Math.min(numPts - 1, Math.ceil(headF));
+            for (let idx = 0; idx <= maxIdx; idx++) {
+              const lag = headF - idx;
+              if (lag < -0.35 || lag > 3.0) continue;
+              const pxTile = Number(flat[idx * 2]);
+              const pyTile = Number(flat[idx * 2 + 1]);
+              if (pxTile < 0 || pxTile >= n || pyTile < 0 || pyTile >= n || isTileInAnyPoi(pxTile, pyTile) || !state.gdEnemyTiles.has(`${pxTile},${pyTile}`)) continue;
+              const glow = lag <= 0.15
+                ? Math.max(0, Math.min(1, (lag + 0.35) / 0.50))
+                : Math.max(0, Math.min(1, 1 - (lag - 0.15) / 2.85));
+              const swell = lag <= 1.15
+                ? 1.0 + 0.12 * Math.sin(Math.PI * (lag + 0.35) / 1.50)
+                : 1.0;
+              const key = `${pxTile},${pyTile}`;
+              const prev = pulseFx.get(key);
+              if (!prev) {
+                pulseFx.set(key, { tx: pxTile, ty: pyTile, glow, swell });
+              } else {
+                if (glow > prev.glow) prev.glow = glow;
+                if (swell > prev.swell) prev.swell = swell;
               }
             }
-            if (!inPoi) {
+          }
+          const swelled = [];
+          for (const fx of pulseFx.values()) {
+            if (fx.swell > 1.005) {
+              swelled.push(fx);
+            } else if (fx.glow > 0.01) {
+              ctx.fillStyle = blendRgbStr(GD_ENEMY_BASE_RGB, GD_ENEMY_PULSE_RGB, fx.glow);
               ctx.fillRect(
-                bx + edges[pxTile],
-                by + edges[pyTile],
-                edges[pxTile + 1] - edges[pxTile],
-                edges[pyTile + 1] - edges[pyTile]
+                bx + edges[fx.tx],
+                by + edges[fx.ty],
+                edges[fx.tx + 1] - edges[fx.tx],
+                edges[fx.ty + 1] - edges[fx.ty]
               );
             }
+          }
+          for (const fx of swelled) {
+            const cw = edges[fx.tx + 1] - edges[fx.tx];
+            const ch = edges[fx.ty + 1] - edges[fx.ty];
+            const sw = cw * fx.swell;
+            const sh = ch * fx.swell;
+            const cx = bx + edges[fx.tx] + cw / 2;
+            const cy = by + edges[fx.ty] + ch / 2;
+            ctx.fillStyle = blendRgbStr(GD_ENEMY_BASE_RGB, GD_ENEMY_PULSE_RGB, fx.glow);
+            ctx.fillRect(cx - sw / 2, cy - sh / 2, sw, sh);
           }
         }
       } else if (state.gamemode === MODE_TILES) {
@@ -4348,8 +4615,38 @@
       }
       ctx.drawImage(state.wallCacheCanvas, bx, by);
 
-      // 3b. Ground Defense Overlays: 5x5 Healing Bubbles, POIs, Red Coins, Interpolated AI Units
+      // 3b. Ground Defense Overlays: Ripping Tiles, 5x5 Healing Bubbles, POIs, Red Coins, Animated AI Units
       if (state.gamemode === MODE_GROUND) {
+        if (state.gdTileRips.length > 0) {
+          const aliveRips = [];
+          for (const rip of state.gdTileRips) {
+            if (now < rip.startAt) {
+              aliveRips.push(rip);
+              continue;
+            }
+            const dtRip = now - rip.startAt;
+            if (dtRip >= rip.dur) continue;
+            aliveRips.push(rip);
+            if (rip.x < 0 || rip.x >= n || rip.y < 0 || rip.y >= n) continue;
+            const u = dtRip / rip.dur;
+            const scale = 1.0 - 0.28 * u;
+            const cw = edges[rip.x + 1] - edges[rip.x];
+            const ch = edges[rip.y + 1] - edges[rip.y];
+            const cx = bx + edges[rip.x] + cw / 2 + rip.vx * dtRip;
+            const cy = by + edges[rip.y] + ch / 2 + rip.vy * dtRip + 0.5 * GD_TILE_RIP_GRAVITY * dtRip * dtRip;
+            const sw = cw * scale;
+            const sh = ch * scale;
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, 1 - u);
+            ctx.translate(cx, cy);
+            ctx.rotate((rip.spinDeg * dtRip * Math.PI) / 180);
+            ctx.fillStyle = rip.team === "ALLY" ? GD_ALLY_TILE_COLOR : GD_ENEMY_GREEN_BASE;
+            ctx.fillRect(-sw / 2, -sh / 2, sw, sh);
+            ctx.restore();
+          }
+          state.gdTileRips = aliveRips;
+        }
+
         for (const b of state.gdHealBubbles) {
           if (!Array.isArray(b) || b.length < 3) continue;
           const hx = Number(b[0]);
@@ -4386,6 +4683,16 @@
           }
         }
 
+        const gridToPxCenter = (g) => {
+          const i = Math.floor(g);
+          const f = g - i;
+          const c0 = Math.max(0, Math.min(n - 1, i));
+          const c1 = Math.max(0, Math.min(n - 1, i + 1));
+          const p0 = (edges[c0] + edges[c0 + 1]) / 2;
+          const p1 = (edges[c1] + edges[c1 + 1]) / 2;
+          return p0 + (p1 - p0) * f;
+        };
+
         const allyR = Math.max(3, Math.round(cellPx * 0.28));
         const enemyR = Math.max(4, Math.round(cellPx * 0.34));
         for (const u of state.gdUnits) {
@@ -4396,23 +4703,58 @@
           const ux = Number(u[3]);
           const uy = Number(u[4]);
           if (ux < 0 || ux >= n || uy < 0 || uy >= n) continue;
-          const ucx = bx + (edges[ux] + edges[ux + 1]) / 2;
-          const ucy = by + (edges[uy] + edges[uy + 1]) / 2;
+          const mot = state.gdUnitMotion.get(uid);
+          const [rx, ry] = mot ? getGdUnitRenderPos(mot, now) : [ux, uy];
+          const ucx = bx + gridToPxCenter(rx);
+          const ucy = by + gridToPxCenter(ry);
+          const baseR = teamInt === 0 ? allyR : enemyR;
           const spawnT = state.gdUnitSpawnAt.get(uid);
-          const dtSpawn = spawnT !== undefined ? now - spawnT : GD_UNIT_SPAWN_SEC;
-          if (dtSpawn >= 0 && dtSpawn < GD_UNIT_SPAWN_SEC) {
-            const tNorm = Math.max(0, Math.min(1, dtSpawn / GD_UNIT_SPAWN_SEC));
-            const easeOut = 1 - Math.pow(1 - tNorm, 3);
-            const yOff = -14 * (1 - easeOut);
+          const dtSpawn = spawnT !== undefined ? now - spawnT : GD_UNIT_SPAWN_TOTAL_SEC;
+          if (dtSpawn >= 0 && dtSpawn < GD_UNIT_SPAWN_P1_SEC) {
+            const p1u = dtSpawn / GD_UNIT_SPAWN_P1_SEC;
+            const scale = 2.26 + (1.0 - 2.26) * (p1u * p1u * p1u);
             ctx.save();
-            ctx.globalAlpha = tNorm;
-            if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy + yOff, allyR);
-            else drawEnemyUnitShape(ctx, lvl, ucx, ucy + yOff, enemyR);
+            ctx.globalAlpha = p1u;
+            if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy, baseR * scale);
+            else drawEnemyUnitShape(ctx, lvl, ucx, ucy, baseR * scale);
+            ctx.restore();
+          } else if (dtSpawn >= GD_UNIT_SPAWN_P1_SEC && dtSpawn < GD_UNIT_SPAWN_TOTAL_SEC) {
+            if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy, baseR);
+            else drawEnemyUnitShape(ctx, lvl, ucx, ucy, baseR);
+            const v = (dtSpawn - GD_UNIT_SPAWN_P1_SEC) / GD_UNIT_SPAWN_P2_SEC;
+            const ringR = baseR * (1 + 2.2 * v);
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, 1 - v);
+            ctx.strokeStyle = teamInt === 0 ? "#ffffff" : "#ff4444";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(ucx, ucy, ringR, 0, Math.PI * 2);
+            ctx.stroke();
             ctx.restore();
           } else {
-            if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy, allyR);
-            else drawEnemyUnitShape(ctx, lvl, ucx, ucy, enemyR);
+            if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy, baseR);
+            else drawEnemyUnitShape(ctx, lvl, ucx, ucy, baseR);
           }
+        }
+
+        if (state.gdUnitDeaths.length > 0) {
+          const aliveDeaths = [];
+          for (const d of state.gdUnitDeaths) {
+            const dtDeath = now - d.startAt;
+            if (dtDeath < 0 || dtDeath >= d.dur) continue;
+            aliveDeaths.push(d);
+            const du = dtDeath / d.dur;
+            const scale = 1.0 - 0.43 * (1 - (1 - du) * (1 - du));
+            const baseR = d.team === 0 ? allyR : enemyR;
+            const dcx = bx + gridToPxCenter(d.rx);
+            const dcy = by + gridToPxCenter(d.ry);
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, 1 - du);
+            if (d.team === 0) drawAllyUnitShape(ctx, dcx, dcy, baseR * scale);
+            else drawEnemyUnitShape(ctx, d.level, dcx, dcy, baseR * scale);
+            ctx.restore();
+          }
+          state.gdUnitDeaths = aliveDeaths;
         }
       }
 
