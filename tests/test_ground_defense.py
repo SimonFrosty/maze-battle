@@ -194,7 +194,7 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         match.apply_move("p1", "LEFT")  # steps into (3, 2) inside Ally POI zone
         self.assertTrue(p1.can_paint)
 
-        # Stalemate for neoplasm: Enemy spread cannot overwrite Ally blue tiles
+        # Stalemate for neoplasm: Enemy pulses cannot overwrite Ally blue tiles
         for e_poi in [p for p in match.pois if p.owner == "ENEMY"]:
             zone = e_poi.zone_tiles()
             for zx, zy in zone:
@@ -206,8 +206,9 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         for dx, dy in protocol.DIRECTIONS.values():
             match._add_ally_tile((7 + dx, 2 + dy))
         before_enemy = set(match.enemy_tiles)
-        match._spread_neoplasm()
+        match.tick(now=match.start_time + 2.0)
         self.assertEqual(match.enemy_tiles, before_enemy)
+        self.assertEqual(match.pulses, [])
 
     def test_laser_range_wall_block_priority_reload_enemy_cutoff_and_poi_floor(self) -> None:
         match = self._open_match(num_players=2)
@@ -241,6 +242,7 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
 
         # Shot 2 after 1.0s reload kills lvl-1 enemy unit
         match.tick(now=t0 + 2.1)
+        match.pulses.clear()
         match.enemy_tiles.intersection_update({(32, 4), (32, 5), (33, 5), (34, 5)})
         evts2 = match.apply_shoot("p1", "RIGHT", now=t0 + 2.1)
         self.assertEqual(evts2[0]["hit"], "enemy_unit")
@@ -249,6 +251,7 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
 
         # Shot 3 hits Enemy tile (32, 5) -> destroys (32, 5) AND cuts off (33, 5) & (34, 5)!
         match.tick(now=t0 + 3.2)
+        match.pulses.clear()
         match.enemy_tiles.intersection_update({(32, 4), (32, 5), (33, 5), (34, 5)})
         evts3 = match.apply_shoot("p1", "RIGHT", now=t0 + 3.2)
         self.assertEqual(evts3[0]["hit"], "enemy_tile")
@@ -300,6 +303,13 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         match.tick(now=t0 + 16.55)  # >2.0s inside -> flips to ALLY!
         self.assertEqual(e_poi.owner, "ALLY")
         self.assertEqual(e_poi.hp, 100.0)
+
+        # Shooting while standing on an Enemy infected tile is blocked without spending reload cooldown
+        p1.reload_cd = 0.0
+        p1.x, p1.y = 15, 15
+        match._add_enemy_tile((15, 15))
+        self.assertEqual(match.apply_shoot("p1", "RIGHT", now=t0 + 17.0), [])
+        self.assertEqual(p1.reload_cd, 0.0)
 
     def test_enemy_capturer_poi_damage_unique_level_scaling_and_ratio(self) -> None:
         for diff, expected_dmg, max_lvl in (
@@ -377,14 +387,28 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
     def test_ally_ai_cleanse_limit_and_unit_collision(self) -> None:
         match = self._open_match(num_players=1)
         ally = match._spawn_unit(team="ALLY", x=10, y=10, level=1, role="ALLY", source="poi")
-        # 5 infected tiles cleansed -> Ally AI disappears on 5th cleanse
-        for i in range(5):
+        # 3 infected tiles cleansed -> Ally AI disappears on 3rd cleanse
+        for i in range(3):
             pos = (11 + i, 10)
             match._add_enemy_tile(pos)
             ally.x, ally.y = pos
             match._resolve_unit_interactions(ally)
             self.assertNotIn(pos, match.enemy_tiles)
         self.assertNotIn(ally.uid, {u.uid for u in match.units})
+
+        # Ally AI hitting Enemy POI flag center deals -25 HP & dies; 4 hits flip it straight to ALLY!
+        e_poi = next(p for p in match.pois if p.owner == "ENEMY")
+        e_poi.hp = 100.0
+        for hit_num in range(1, 5):
+            a_hit = match._spawn_unit(team="ALLY", x=e_poi.x, y=e_poi.y, level=1, role="ALLY", source="poi")
+            match._resolve_unit_interactions(a_hit)
+            self.assertNotIn(a_hit.uid, {u.uid for u in match.units})
+            if hit_num < 4:
+                self.assertEqual(e_poi.owner, "ENEMY")
+                self.assertEqual(e_poi.hp, 100.0 - 25.0 * hit_num)
+            else:
+                self.assertEqual(e_poi.owner, "ALLY")
+                self.assertEqual(e_poi.hp, 100.0)
 
         # Ally AI colliding with lvl-2 Enemy AI -> Ally dies, Enemy drops to lvl 1
         ally2 = match._spawn_unit(team="ALLY", x=15, y=15, level=1, role="ALLY", source="poi")
@@ -460,12 +484,12 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(p1.red_coins, 1)
         self.assertTrue(any(e["kind"] == "RED_COIN_COLLECTED" for e in coin_evts))
 
-        # Insufficient yellow coins -> medkit rejected
-        p1.yellow_coins = 50.0
+        # Insufficient yellow coins (< 250) -> medkit rejected
+        p1.yellow_coins = 200.0
         self.assertEqual(match.apply_use_medkit("p1", now=t0 + 1.5), [])
 
-        # Grant 100 yellow coins, put wall between player and POI center, stay inside 5x5 Chebyshev radius 2
-        p1.yellow_coins = 100.0
+        # Grant 250 yellow coins, put wall between player and POI center, stay inside 5x5 Chebyshev radius 2
+        p1.yellow_coins = 250.0
         p1.hp = 40.0
         p1.x, p1.y = ally_poi.x + 2, ally_poi.y
         match.walls[p1.y][p1.x] |= protocol.WALL_LEFT
@@ -484,9 +508,34 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(ally_poi.hp, 60.0)
 
         # Medkit cooldown blocks immediate reuse even with coins
-        p1.yellow_coins = 200.0
+        p1.yellow_coins = 300.0
         p1.red_coins = 2
         self.assertEqual(match.apply_use_medkit("p1", now=t0 + 5.0), [])
+
+        # Buy Ally Reinforcement: 100Y, 2.0s cooldown, spawns Lvl-1 Ally AI at nearest Ally POI, cap 10/POI
+        p1.yellow_coins = 100.0
+        buy_evts = match.apply_buy_ally_unit("p1", now=t0 + 5.0)
+        self.assertEqual(len(buy_evts), 1)
+        self.assertEqual(buy_evts[0]["kind"], "ALLY_BOUGHT")
+        self.assertEqual(buy_evts[0]["poi_id"], ally_poi.id)
+        self.assertEqual(p1.yellow_coins, 0.0)
+        self.assertAlmostEqual(p1.ally_buy_cd, 2.0, places=2)
+        self.assertEqual(match.get_state_payload()["players"][0]["ally_buy_cd"], 2.0)
+
+        # Blocked by 2s cooldown even with enough yellow coins
+        p1.yellow_coins = 200.0
+        self.assertEqual(match.apply_buy_ally_unit("p1", now=t0 + 5.5), [])
+
+        # After 2.0s cooldown expires, can buy again (up to 10 * num_ally_pois cap, bypassing 5/POI auto cap)
+        match.tick(now=t0 + 7.2)
+        ally_pois_count = sum(1 for p in match.pois if p.owner == "ALLY")
+        while sum(1 for u in match.units if u.team == "ALLY") < 10 * ally_pois_count - 1:
+            match._spawn_unit("ALLY", ally_poi.x, ally_poi.y, 1, "ALLY", "poi", speed=0.0)
+        p1.yellow_coins = 500.0
+        self.assertTrue(bool(match.apply_buy_ally_unit("p1", now=t0 + 7.2)))
+        # Now at 10 * num_ally_pois -> next buy is blocked
+        p1.ally_buy_cd = 0.0
+        self.assertEqual(match.apply_buy_ally_unit("p1", now=t0 + 7.3), [])
 
     def test_victory_and_enemy_victory_end_conditions(self) -> None:
         m_win = self._open_match(num_players=1)
@@ -548,6 +597,143 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         match._stray_spawn_timer = 0.01
         match.tick(now=t0 + 30.25)
         self.assertLessEqual(len([u for u in match.units if u.team == "ENEMY" and u.source == "stray"]), 40)
+
+    def test_per_poi_neoplasm_pulses_travel_infect_and_fizzle_when_severed(self) -> None:
+        for diff, expected_rate in (
+            (protocol.GD_DIFF_EASY, 2.0),
+            (protocol.GD_DIFF_MEDIUM, 3.0),
+            (protocol.GD_DIFF_HARD, 4.0),
+        ):
+            with self.subTest(difficulty=diff):
+                m = self._open_match(num_players=1, difficulty=diff)
+                self.assertAlmostEqual(m._neoplasm_pulse_rate(), expected_rate, places=5)
+
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY)
+        t0 = match.start_time
+        # After 0.6s on EASY (2.0/s per Enemy POI), at least 1 active pulse is in-flight and exposed in STATE_UPDATE
+        match.tick(now=t0 + 0.6)
+        self.assertGreaterEqual(len(match.pulses), 1)
+        state = match.get_state_payload()
+        self.assertIn("pulses", state["gd"])
+        self.assertGreaterEqual(len(state["gd"]["pulses"]), 1)
+        pl0 = state["gd"]["pulses"][0]
+        self.assertEqual(len(pl0), 3)
+        self.assertTrue(0.0 <= pl0[1] <= 1.0)
+        self.assertGreaterEqual(len(pl0[2]), 4)  # flat [x0, y0, x1, y1, ...]
+
+        # Verify pulse duration is clamped in [0.5, 1.0] and infects target upon arrival
+        first_pulse = match.pulses[0]
+        self.assertTrue(0.5 <= first_pulse.duration <= 1.0)
+        target = first_pulse.target
+        match.tick(now=first_pulse.start_at + first_pulse.duration + 0.05)
+        self.assertIn(target, match.enemy_tiles)
+
+        # Severing the trail mid-flight causes the pulse to fizzle out without infecting target
+        e_poi = next(p for p in match.pois if p.owner == "ENEMY")
+        # Build a 3-tile tendril from e_poi (32, 17 -> zone [31..33] x [16..18]) down to (32, 21)
+        match.pulses.clear()
+        match.enemy_tiles.clear()
+        match._add_enemy_tile((32, 19))
+        match._add_enemy_tile((32, 20))
+        fizzle_target = (32, 21)
+        fizzle_path = [(e_poi.x, e_poi.y), (32, 18), (32, 19), (32, 20), fizzle_target]
+        match.pulses.append(
+            gd.NeoplasmPulse(
+                pid=999,
+                poi_id=e_poi.id,
+                path=fizzle_path,
+                flat_path=[c for pt in fizzle_path for c in pt],
+                target=fizzle_target,
+                start_at=t0 + 5.0,
+                duration=0.6,
+            )
+        )
+        # Sever (32, 19) before pulse arrives -> (32, 20) collapses too, so pulse fizzles!
+        match._destroy_enemy_tile((32, 19))
+        self.assertNotIn((32, 20), match.enemy_tiles)
+        match.tick(now=t0 + 5.7)
+        self.assertNotIn(fizzle_target, match.enemy_tiles)
+
+    def test_flag_center_only_ai_hits_and_attacker_flag_capture(self) -> None:
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)
+        match.players[0].x, match.players[0].y = 15, 15  # Move player away from POIs
+        neutral_poi = next(p for p in match.pois if p.owner == "NEUTRAL")
+        ally_poi = next(p for p in match.pois if p.owner == "ALLY")
+
+        # Outer 3x3 ring of Neutral POI does NOT trigger AI capture!
+        cap_ring = match._spawn_unit("ENEMY", neutral_poi.x - 1, neutral_poi.y, 1, "CAPTURER", "poi", speed=0.0)
+        match._resolve_unit_interactions(cap_ring)
+        self.assertEqual(neutral_poi.owner, "NEUTRAL")
+        self.assertIn(cap_ring.uid, {u.uid for u in match.units})
+
+        # Outer 3x3 ring of Ally POI does NOT trigger AI damage!
+        cap_ring2 = match._spawn_unit("ENEMY", ally_poi.x + 1, ally_poi.y, 1, "CAPTURER", "poi", speed=0.0)
+        match._resolve_unit_interactions(cap_ring2)
+        self.assertEqual(ally_poi.hp, 100.0)
+        self.assertIn(cap_ring2.uid, {u.uid for u in match.units})
+
+        # Exact flag center (poi.x, poi.y) DOES trigger capture/damage even for an ATTACKER!
+        atk_flag = match._spawn_unit("ENEMY", neutral_poi.x, neutral_poi.y, 1, "ATTACKER", "poi", speed=0.0)
+        match._resolve_unit_interactions(atk_flag)
+        self.assertEqual(neutral_poi.owner, "ENEMY")
+        self.assertNotIn(atk_flag.uid, {u.uid for u in match.units})
+
+    def test_immediate_staggered_first_wave_and_difficulty_speed_buffs(self) -> None:
+        # Starting POIs spawn first wave within 0.5..5.0s after GO (no 30s wait!)
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)
+        t0 = match.start_time
+        self.assertEqual(len(match.units), 0)
+        match.tick(now=t0 + 5.0)
+        self.assertGreaterEqual(sum(1 for u in match.units if u.team == "ALLY"), 3)
+        self.assertGreaterEqual(sum(1 for u in match.units if u.team == "ENEMY"), 2)
+
+        # Speed multipliers: 1.5x Easy/Medium, 3.0x Hard for ALL AI units
+        for diff, ally_spd, min_e, max_e in (
+            (protocol.GD_DIFF_EASY, 1.125, 0.375, 2.25),
+            (protocol.GD_DIFF_MEDIUM, 1.125, 0.375, 2.25),
+            (protocol.GD_DIFF_HARD, 2.25, 0.75, 4.50),
+        ):
+            with self.subTest(difficulty=diff):
+                m = self._open_match(num_players=1, difficulty=diff)
+                a = m._spawn_unit("ALLY", 5, 5, 1, "ALLY", "poi")
+                self.assertAlmostEqual(a.speed, ally_spd, places=5)
+                for _ in range(10):
+                    e = m._spawn_unit("ENEMY", 25, 25, 1, "ATTACKER", "poi")
+                    self.assertTrue(min_e - 1e-6 <= e.speed <= max_e + 1e-6)
+
+    def test_multi_poi_shared_supply_line_survives_single_poi_loss(self) -> None:
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)
+        # Bridge Ally POI 1 (2, 2) [zone y=1..3] and Ally POI 2 (2, 17) [zone y=16..18] via column x=2, y=4..15
+        ally_chain = [(2, y) for y in range(4, 16)]
+        for pos in ally_chain:
+            match._add_ally_tile(pos)
+
+        # Lose Ally POI 1 -> chain MUST survive because Ally POI 2 still feeds it!
+        match._flip_poi_to_enemy(match.pois[1])
+        for pos in ally_chain:
+            self.assertIn(pos, match.ally_tiles)
+
+        # Lose Ally POI 2 as well -> now disconnected from ALL Ally POIs -> entire chain collapses!
+        match._flip_poi_to_enemy(match.pois[2])
+        for pos in ally_chain:
+            self.assertNotIn(pos, match.ally_tiles)
+
+        # Same for Enemy chain bridging Enemy POI 4 (32, 2) and Enemy POI 6 (32, 32) via x=32, y=4..30
+        # Ensure POI 5 (32, 17) is also Enemy or route around POI 5 at x=30
+        match.pois[5].owner = "NEUTRAL"
+        enemy_chain = [(31, 4)] + [(30, y) for y in range(4, 31)] + [(31, 30)]
+        for pos in enemy_chain:
+            match._add_enemy_tile(pos)
+
+        # Reclaim Enemy POI 4 -> chain survives via Enemy POI 6!
+        match._flip_poi_to_ally(match.pois[4], [])
+        for pos in enemy_chain:
+            self.assertIn(pos, match.enemy_tiles)
+
+        # Reclaim Enemy POI 6 -> now disconnected from ALL Enemy POIs -> chain collapses!
+        match._flip_poi_to_ally(match.pois[6], [])
+        for pos in enemy_chain:
+            self.assertNotIn(pos, match.enemy_tiles)
 
 
 class GroundDefensePerformanceBenchmarkTests(unittest.TestCase):

@@ -139,6 +139,9 @@ class GameClient:
     def send_use_medkit(self) -> None:
         self._enqueue({"type": "USE_MEDKIT"})
 
+    def send_buy_ally_unit(self) -> None:
+        self._enqueue({"type": "BUY_ALLY_UNIT"})
+
     def send_revive(self) -> None:
         self._enqueue({"type": "REVIVE"})
 

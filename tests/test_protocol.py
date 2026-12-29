@@ -233,8 +233,8 @@ class ProtocolContractTests(unittest.TestCase):
                 with self.assertRaises(protocol.ProtocolError):
                     protocol.validate_lobby_settings(bad_raw)
 
-        # Ground Defense client packets: AIM, SHOOT, USE_MEDKIT, REVIVE
-        for pkt_type in ("AIM", "SHOOT", "USE_MEDKIT", "REVIVE"):
+        # Ground Defense client packets: AIM, SHOOT, USE_MEDKIT, REVIVE, BUY_ALLY_UNIT
+        for pkt_type in ("AIM", "SHOOT", "USE_MEDKIT", "REVIVE", "BUY_ALLY_UNIT"):
             self.assertIn(pkt_type, protocol.ALLOWED_CLIENT_TYPES)
 
         self.assertEqual(
@@ -264,6 +264,10 @@ class ProtocolContractTests(unittest.TestCase):
         self.assertEqual(
             protocol.parse_packet(json.dumps({"type": "REVIVE"}), protocol.ALLOWED_CLIENT_TYPES)["type"],
             "REVIVE",
+        )
+        self.assertEqual(
+            protocol.parse_packet(json.dumps({"type": "BUY_ALLY_UNIT"}), protocol.ALLOWED_CLIENT_TYPES)["type"],
+            "BUY_ALLY_UNIT",
         )
 
 

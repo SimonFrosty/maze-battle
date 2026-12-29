@@ -678,9 +678,9 @@ class NetworkingIntegrationTests(unittest.TestCase):
         )
         self.assertTrue(any(ev.get("kind") == "LASER_FIRED" for ev in upd_shoot["events"]))
 
-        # Grant coins on host match and verify USE_MEDKIT round-trip
+        # Grant coins on host match and verify USE_MEDKIT (250Y + 1R) & BUY_ALLY_UNIT (100Y) round-trips
         p1_obj = host.match._players_by_id["p1"]
-        p1_obj.yellow_coins = 120.0
+        p1_obj.yellow_coins = 360.0
         p1_obj.red_coins = 1
         c_host.send_use_medkit()
         upd_mk = wait_for_event(
@@ -689,6 +689,15 @@ class NetworkingIntegrationTests(unittest.TestCase):
             predicate=lambda e: any(ev.get("kind") == "MEDKIT_USED" for ev in e.get("events", [])),
         )
         self.assertGreaterEqual(len(upd_mk["gd"]["heal_bubbles"]), 1)
+
+        c_host.send_buy_ally_unit()
+        upd_buy = wait_for_event(
+            c_host,
+            "STATE_UPDATE",
+            predicate=lambda e: any(ev.get("kind") == "ALLY_BOUGHT" for ev in e.get("events", [])),
+        )
+        self.assertTrue(any(ev.get("kind") == "ALLY_BOUGHT" for ev in upd_buy["events"]))
+        self.assertGreater(upd_buy["players"][0]["ally_buy_cd"], 0.0)
 
         # Knock out p1 and verify REVIVE round-trip
         p1_obj.hp = 0.0

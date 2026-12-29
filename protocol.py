@@ -155,6 +155,7 @@ ALLOWED_CLIENT_TYPES = {
     "AIM",
     "SHOOT",
     "USE_MEDKIT",
+    "BUY_ALLY_UNIT",
     "REVIVE",
     "UPDATE_SETTINGS",
     "START_GAME",

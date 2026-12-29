@@ -630,6 +630,15 @@ class GameHostServer:
                     self._broadcast_state(events)
             return
 
+        if pkt_type == "BUY_ALLY_UNIT":
+            if self.state != "IN_GAME" or self.match is None or self.match.finished:
+                return
+            if hasattr(self.match, "apply_buy_ally_unit"):
+                events = self.match.apply_buy_ally_unit(session.player_id)
+                if events:
+                    self._broadcast_state(events)
+            return
+
         if pkt_type == "REVIVE":
             if self.state != "IN_GAME" or self.match is None or self.match.finished:
                 return
