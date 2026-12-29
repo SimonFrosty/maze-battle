@@ -1148,35 +1148,40 @@ class HeadlessUIAppTests(unittest.TestCase):
         init_pkt = match.get_initial_payload()
         self.app._handle_game_start(init_pkt, now=10.0)
 
-        # Give p1 coins to enable Medkit, make p2 KO
-        self.app.game_players[0]["yellow_coins"] = 145
+        # Give p1 coins to enable BOTH Medkit (250Y + 1R) and Ally Buy (100Y), make p2 KO
+        self.app.game_players[0]["yellow_coins"] = 260
         self.app.game_players[0]["red_coins"] = 3
         self.app.game_players[0]["hp"] = 75.0
         self.app.game_players[1]["knocked_out"] = True
         self.app.game_players[1]["hp"] = 0.0
 
-        # Render at 1120x820 and minimum 840x640 -> zero overlap, Medkit enabled, Revive hidden while alive
+        # Render at 1120x820 and minimum 840x640 -> zero overlap, Medkit & Buy Ally enabled, Revive hidden while alive
         for w, h in ((1120, 820), (840, 640)):
             self.app.win_w, self.app.win_h = w, h
             self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
             self.app.render_frame(10.2)
             bx, by, board_px = self.app._last_board_rect
             board_r = pygame.Rect(bx, by, board_px, board_px)
-            med_btn = next((c for c in self.app.controls if c.cid == "btn_gd_medkit"), None)
+            med_btn = next((c for c in self.app.controls if c.cid == "btn_medkit"), None)
+            ally_btn = next((c for c in self.app.controls if c.cid == "btn_buy_ally"), None)
             abort_btn = next((c for c in self.app.controls if c.cid == "btn_abort_game"), None)
             rev_btn = next((c for c in self.app.controls if c.cid == "btn_gd_revive"), None)
             self.assertIsNotNone(med_btn)
+            self.assertIsNotNone(ally_btn)
             self.assertIsNotNone(abort_btn)
             self.assertIsNone(rev_btn, "Revive button must be hidden while local player is alive")
-            assert med_btn is not None and abort_btn is not None
+            assert med_btn is not None and ally_btn is not None and abort_btn is not None
             self.assertTrue(med_btn.enabled)
+            self.assertTrue(ally_btn.enabled)
+            self.assertFalse(med_btn.rect.colliderect(ally_btn.rect), "Shop cards must sit side-by-side cleanly")
             self.assertFalse(board_r.colliderect(med_btn.rect))
+            self.assertFalse(board_r.colliderect(ally_btn.rect))
             self.assertFalse(board_r.colliderect(abort_btn.rect))
             self.assertFalse(board_r.colliderect(self.app._last_gd_squad_rect))
             self.assertLessEqual(self.app._last_gd_squad_rect.bottom, med_btn.rect.top)
 
         # Clicking Medkit triggers send_use_medkit
-        med_btn = next(c for c in self.app.controls if c.cid == "btn_gd_medkit")
+        med_btn = next(c for c in self.app.controls if c.cid == "btn_medkit")
         self.app._handle_mouse_click(med_btn.rect.center)
         self.assertEqual(medkits, [True])
 
@@ -1185,7 +1190,7 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app.game_players[0]["knocked_out"] = True
         self.app.game_players[0]["lives"] = 2
         self.app.render_frame(10.4)
-        med_btn = next(c for c in self.app.controls if c.cid == "btn_gd_medkit")
+        med_btn = next(c for c in self.app.controls if c.cid == "btn_medkit")
         self.assertFalse(med_btn.enabled)
         rev_btn = next((c for c in self.app.controls if c.cid == "btn_gd_revive"), None)
         self.assertIsNotNone(rev_btn)
@@ -1228,6 +1233,161 @@ class HeadlessUIAppTests(unittest.TestCase):
             }
             self.app.screen = "LEADERBOARD"
             self.app.render_frame(12.0)
+
+    def test_gd_pulses_instant_blip_spawn_anim_jammed_shoot_and_dual_shop(self) -> None:
+        import pygame
+        import ui_gd_render as gd_gfx
+
+        shoots: list[str | None] = []
+        bought_ally: list[bool] = []
+        played: list[str] = []
+
+        class StubGDClient:
+            def send_shoot(self, direction: str | None = None) -> None:
+                shoots.append(direction)
+
+            def send_buy_ally_unit(self) -> None:
+                bought_ally.append(True)
+
+            def send_use_medkit(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubGDClient()
+        self.app.sfx.play = lambda name, volume_scale=1.0: played.append(name)  # type: ignore[method-assign]
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [
+                        {"id": 0, "x": 1, "y": 5, "span": 3, "is_center": False, "owner": "ALLY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
+                        {"id": 1, "x": 8, "y": 5, "span": 3, "is_center": False, "owner": "ENEMY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
+                    ],
+                    "ally_tiles": [[3, 5]],
+                    "enemy_tiles": [[5, 5], [6, 5], [7, 5]],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [
+                        {
+                            "player_id": "p1", "username": "Simon", "slot": 0, "x": 6, "y": 5, "score": 0,
+                            "escaped": False, "escape_ms": None, "hp": 100.0, "lives": 2, "knocked_out": False,
+                            "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 150, "red_coins": 1,
+                            "medkit_cd": 0.0, "ally_buy_cd": 0.0, "can_paint": True,
+                            "kills": 0, "tiles_cleansed": 0, "pois_captured": 0, "revives": 0,
+                        }
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {
+                        "pois": [
+                            {"id": 0, "x": 1, "y": 5, "span": 3, "is_center": False, "owner": "ALLY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
+                            {"id": 1, "x": 8, "y": 5, "span": 3, "is_center": False, "owner": "ENEMY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
+                        ],
+                        "ally_added": [],
+                        "ally_removed": [],
+                        "enemy_added": [],
+                        "enemy_removed": [],
+                        "units": [[101, 0, 1, 4, 2, 1, 2, 0.5]],
+                        "pulses": [[1, 0.5, [7, 5, 6, 5, 5, 5]]],
+                        "red_coins": [],
+                        "heal_bubbles": [],
+                        "enemy_level": 1,
+                        "attacker_pct": 20,
+                        "max_enemy_level": 5,
+                    },
+                },
+            },
+            now=20.0,
+        )
+
+        # 1. Shooting while standing on green infected tile (6, 5) is blocked locally with "move_fail"
+        played.clear()
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=20.1)
+        self.assertEqual(shoots, [])
+        self.assertEqual(played, ["move_fail"])
+
+        # 2. Spawn animation recorded for unit 101 and instant-blip draws at (4, 2), NOT sliding near prev (1, 2)
+        self.assertIn(101, self.app._gd_unit_spawn_at)
+        self.assertAlmostEqual(self.app._gd_unit_spawn_at[101], 20.0, places=3)
+        # Render after 0.28s spawn finishes (now=20.35), with p1 moved off (6,5) so pulse pixel check is unobstructed
+        self.app.game_players[0]["x"] = 1
+        self.app.game_players[0]["y"] = 1
+        # Keep pulse strictly at (5,5) head (progress=0.95 -> head_idx=2 -> tile (5,5); base tile (7,5) stays GREEN_BASE)
+        self.app.gd_pulses = [[1, 0.95, [7, 5, 6, 5, 5, 5]]]
+        self.app._gd_pulses_updated_at = 20.35
+        self.app.render_frame(20.35)
+        bx, by, board_px = self.app._last_board_rect
+        edges = [round(i * board_px / 10) for i in range(11)]
+
+        # Unit 101 at (4, 2) center must show Ally AI fill color, whereas prev cell (1, 2) center must stay FLOOR_BG
+        u_cx = bx + (edges[4] + edges[5]) // 2
+        u_cy = by + (edges[2] + edges[3]) // 2
+        prev_cx = bx + (edges[1] + edges[2]) // 2
+        prev_cy = by + (edges[2] + edges[3]) // 2
+        self.assertEqual(self.app.surface.get_at((u_cx, u_cy))[:3], gd_gfx.GD_ALLY_AI_FILL)
+        self.assertEqual(self.app.surface.get_at((prev_cx, prev_cy))[:3], ui_app.FLOOR_BG)
+
+        # Active pulse head (5, 5) is bright GREEN_PULSE while non-pulse tile (7, 5) is calm GREEN_BASE
+        head_px = self.app.surface.get_at((bx + edges[5] + 6, by + edges[5] + 6))[:3]
+        base_px = self.app.surface.get_at((bx + edges[7] + 6, by + edges[5] + 6))[:3]
+        self.assertEqual(head_px, gd_gfx.GD_ENEMY_GREEN_PULSE)
+        self.assertEqual(base_px, gd_gfx.GD_ENEMY_GREEN_BASE)
+
+        # 3. Dual Shop gating: 150Y + 1R -> Medkit (needs 250Y) DISABLED, Buy Ally (needs 100Y) ENABLED
+        med_btn = next(c for c in self.app.controls if c.cid == "btn_medkit")
+        ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
+        self.assertFalse(med_btn.enabled, "Medkit requires 250 Yellow + 1 Red")
+        self.assertTrue(ally_btn.enabled, "Buy Ally requires 100 Yellow")
+        self.app._handle_mouse_click(ally_btn.rect.center)
+        self.assertEqual(bought_ally, [True])
+
+        # Buy Ally disabled on cooldown or < 100Y; ALLY_BOUGHT plays SFX
+        self.app.game_players[0]["ally_buy_cd"] = 1.5
+        self.app.render_frame(20.4)
+        ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
+        self.assertFalse(ally_btn.enabled)
+        self.app.game_players[0]["ally_buy_cd"] = 0.0
+        self.app.game_players[0]["yellow_coins"] = 99
+        self.app.render_frame(20.5)
+        ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
+        self.assertFalse(ally_btn.enabled)
+
+        played.clear()
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 500,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [{"kind": "ALLY_BOUGHT", "player_id": "p1", "poi_id": 0, "x": 1, "y": 5}],
+                "gd": {"units": []},
+            },
+            now=20.6,
+        )
+        self.assertTrue(any(c in ("coin", "button") for c in played))
+        # Despawned unit 101 pruned from _gd_unit_spawn_at
+        self.assertNotIn(101, self.app._gd_unit_spawn_at)
 
 
 if __name__ == "__main__":

@@ -549,10 +549,10 @@ class MazeBattleApp:
         self.gd_pois: list[dict[str, Any]] = []
         self.gd_ally_tiles: set[tuple[int, int]] = set()
         self.gd_enemy_tiles: set[tuple[int, int]] = set()
-        self.gd_enemy_dist: dict[tuple[int, int], int] = {}
-        self._gd_dist_dirty: bool = False
+        self.gd_pulses: list[list[Any]] = []
+        self._gd_pulses_updated_at: float = 0.0
         self.gd_units: list[list[Any]] = []
-        self._gd_unit_interp: dict[int, tuple[int, int, int, int, float, float]] = {}
+        self._gd_unit_spawn_at: dict[int, float] = {}
         self.gd_red_coins: list[list[Any]] = []
         self.gd_heal_bubbles: list[list[Any]] = []
         self.gd_lasers: list[tuple[int, int, int, int, float, bool]] = []
@@ -565,6 +565,7 @@ class MazeBattleApp:
         self._gd_ally_dirty_rem: list[tuple[int, int]] = []
         self._last_gd_squad_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
         self._last_gd_medkit_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_ally_btn_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
 
         # Pre-match 3-second countdown + red YOU callout fade state
         self._countdown_end_at: float = 0.0
@@ -667,10 +668,10 @@ class MazeBattleApp:
         self.gd_pois = []
         self.gd_ally_tiles.clear()
         self.gd_enemy_tiles.clear()
-        self.gd_enemy_dist.clear()
-        self._gd_dist_dirty = False
+        self.gd_pulses = []
+        self._gd_pulses_updated_at = 0.0
         self.gd_units = []
-        self._gd_unit_interp.clear()
+        self._gd_unit_spawn_at.clear()
         self.gd_red_coins = []
         self.gd_heal_bubbles = []
         self.gd_lasers = []
@@ -1072,7 +1073,6 @@ class MazeBattleApp:
             for item in gd_init.get("enemy_tiles", []):
                 if isinstance(item, (list, tuple)) and len(item) >= 2:
                     self.gd_enemy_tiles.add((int(item[0]), int(item[1])))
-            self._gd_dist_dirty = True
 
         cd = float(pkt.get("countdown_sec", protocol.COUNTDOWN_SEC))
         if cd > 0.0:
@@ -1187,10 +1187,12 @@ class MazeBattleApp:
                     if not (is_mine and (now - self._gd_last_local_shot_t) < 0.25):
                         self.sfx.play("laser", volume_scale=1.0 if is_mine else 0.40)
             elif kind == "POI_CAPTURED":
-                self._gd_dist_dirty = True
                 if not initial:
                     self.sfx.play("poi_capture")
             elif kind == "RED_COIN_COLLECTED" and not initial:
+                is_mine = ev.get("player_id") == self.local_player_id
+                self.sfx.play("coin", volume_scale=1.0 if is_mine else 0.40)
+            elif kind == "ALLY_BOUGHT" and not initial:
                 is_mine = ev.get("player_id") == self.local_player_id
                 self.sfx.play("coin", volume_scale=1.0 if is_mine else 0.40)
             elif kind == "MEDKIT_USED" and not initial:
@@ -1220,12 +1222,7 @@ class MazeBattleApp:
     def _apply_gd_state(self, gd: dict[str, Any], now: float) -> None:
         new_pois = gd.get("pois")
         if isinstance(new_pois, list) and new_pois:
-            old_owners = {p.get("id"): p.get("owner") for p in self.gd_pois}
             self.gd_pois = new_pois
-            for p in new_pois:
-                if old_owners.get(p.get("id")) != p.get("owner"):
-                    self._gd_dist_dirty = True
-                    break
 
         for item in gd.get("ally_added", []) or ():
             if isinstance(item, (list, tuple)) and len(item) >= 2:
@@ -1240,39 +1237,30 @@ class MazeBattleApp:
                     self.gd_ally_tiles.discard(pos)
                     self._gd_ally_dirty_rem.append(pos)
 
-        enemy_changed = False
         for item in gd.get("enemy_added", []) or ():
             if isinstance(item, (list, tuple)) and len(item) >= 2:
-                pos = (int(item[0]), int(item[1]))
-                if pos not in self.gd_enemy_tiles:
-                    self.gd_enemy_tiles.add(pos)
-                    enemy_changed = True
+                self.gd_enemy_tiles.add((int(item[0]), int(item[1])))
         for item in gd.get("enemy_removed", []) or ():
             if isinstance(item, (list, tuple)) and len(item) >= 2:
-                pos = (int(item[0]), int(item[1]))
-                if pos in self.gd_enemy_tiles:
-                    self.gd_enemy_tiles.discard(pos)
-                    enemy_changed = True
-        if enemy_changed:
-            self._gd_dist_dirty = True
+                self.gd_enemy_tiles.discard((int(item[0]), int(item[1])))
+
+        if isinstance(gd.get("pulses"), list):
+            self.gd_pulses = gd["pulses"]
+            self._gd_pulses_updated_at = now
 
         units = gd.get("units")
         if isinstance(units, list):
             self.gd_units = units
             alive_uids: set[int] = set()
             for u in units:
-                if not isinstance(u, (list, tuple)) or len(u) < 8:
+                if not isinstance(u, (list, tuple)) or len(u) < 5:
                     continue
                 uid = int(u[0])
-                ux, uy, px, py = int(u[3]), int(u[4]), int(u[5]), int(u[6])
-                spd = max(0.2, float(u[7]))
-                dur = min(1.5, max(0.08, 1.0 / spd))
                 alive_uids.add(uid)
-                prev = self._gd_unit_interp.get(uid)
-                if prev is None or (prev[2], prev[3]) != (ux, uy):
-                    self._gd_unit_interp[uid] = (px, py, ux, uy, now, dur)
-            for stale in [k for k in self._gd_unit_interp if k not in alive_uids]:
-                self._gd_unit_interp.pop(stale, None)
+                if uid not in self._gd_unit_spawn_at:
+                    self._gd_unit_spawn_at[uid] = now
+            for stale in [k for k in self._gd_unit_spawn_at if k not in alive_uids]:
+                self._gd_unit_spawn_at.pop(stale, None)
 
         if isinstance(gd.get("red_coins"), list):
             self.gd_red_coins = gd["red_coins"]
@@ -1513,6 +1501,9 @@ class MazeBattleApp:
         me = self._local_game_player()
         if me and (me.get("knocked_out") or float(me.get("reload_cd", 0.0)) > 0.0):
             return
+        if me is not None and (int(me.get("x", -1)), int(me.get("y", -1))) in self.gd_enemy_tiles:
+            self.sfx.play("move_fail")
+            return
         aim_dir = self._gd_local_aim_dir or (str(me.get("aim_dir", "RIGHT")) if me else "RIGHT")
         self._gd_last_local_shot_t = ts
         self.sfx.play("laser")
@@ -1525,6 +1516,13 @@ class MazeBattleApp:
         if self.client is not None and self.screen == "GAME" and self.gamemode == protocol.MODE_GROUND:
             try:
                 self.client.send_use_medkit()
+            except Exception as exc:
+                self._show_toast(str(exc))
+
+    def _on_click_buy_ally(self) -> None:
+        if self.client is not None and self.screen == "GAME" and self.gamemode == protocol.MODE_GROUND:
+            try:
+                self.client.send_buy_ally_unit()
             except Exception as exc:
                 self._show_toast(str(exc))
 
@@ -2760,17 +2758,35 @@ class MazeBattleApp:
             self._gd_ally_dirty_rem.clear()
         self.surface.blit(self._gd_ally_cache_surf, (bx, by))
 
-        # 4. 2-Shade Minimalist Pulsating Zombie-Green Neoplasm (outward BFS wave from Enemy POIs)
-        if self._gd_dist_dirty:
-            self.gd_enemy_dist = gd_gfx.compute_enemy_bfs_distances(self.gd_pois, self.gd_enemy_tiles, self.walls, n)
-            self._gd_dist_dirty = False
-        wave_phase = int(now * 4)
-        for pos in self.gd_enemy_tiles:
-            tx, ty = pos
+        # 4. Enemy Infected Tiles (calm GREEN_BASE) + Purposeful Active Pulses (bright GREEN_PULSE along travel vein)
+        for tx, ty in self.gd_enemy_tiles:
             if 0 <= tx < n and 0 <= ty < n:
-                dist = self.gd_enemy_dist.get(pos, tx + ty)
-                col = gd_gfx.GD_ENEMY_GREEN_PULSE if ((dist - wave_phase) % 3 == 0) else gd_gfx.GD_ENEMY_GREEN_BASE
-                self.surface.fill(col, pygame.Rect(bx + edges[tx], by + edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]))
+                self.surface.fill(
+                    gd_gfx.GD_ENEMY_GREEN_BASE,
+                    pygame.Rect(bx + edges[tx], by + edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]),
+                )
+
+        pulse_dt = max(0.0, now - self._gd_pulses_updated_at)
+        for pulse in self.gd_pulses:
+            if not isinstance(pulse, (list, tuple)) or len(pulse) < 3:
+                continue
+            coords = pulse[2]
+            if not isinstance(coords, (list, tuple)) or len(coords) < 2:
+                continue
+            num_pts = len(coords) // 2
+            est_dur = max(0.5, min(1.0, 0.5 + 0.02 * num_pts))
+            live_prog = max(0.0, min(1.0, float(pulse[1]) + pulse_dt / est_dur))
+            head_idx = min(num_pts - 1, int(live_prog * num_pts))
+            for idx_pt in (head_idx, head_idx - 1):
+                if idx_pt < 0:
+                    continue
+                px_p = int(coords[idx_pt * 2])
+                py_p = int(coords[idx_pt * 2 + 1])
+                if 0 <= px_p < n and 0 <= py_p < n:
+                    self.surface.fill(
+                        gd_gfx.GD_ENEMY_GREEN_PULSE,
+                        pygame.Rect(bx + edges[px_p], by + edges[py_p], edges[px_p + 1] - edges[px_p], edges[py_p + 1] - edges[py_p]),
+                    )
 
         # 5. Connected White-Line Walls (cached)
         cache_key = (id(self.walls), n, board_px)
@@ -2809,30 +2825,40 @@ class MazeBattleApp:
                 rcy = by + (edges[ry] + edges[ry + 1]) // 2
                 gd_gfx.draw_pixel_coin(self.surface, rcx, rcy, coin_r, "red")
 
-        # 9. Smoothly Interpolated AI Units
+        # 9. Instant-Blip AI Units with 0.28s Spawn Drop + Fade-In Animation
         ally_r = max(3, int(round(cell_px * 0.28)))
         enemy_r = max(4, int(round(cell_px * 0.34)))
         for u in self.gd_units:
-            if not isinstance(u, (list, tuple)) or len(u) < 8:
+            if not isinstance(u, (list, tuple)) or len(u) < 5:
                 continue
             uid, team_int, lvl = int(u[0]), int(u[1]), int(u[2])
             ux, uy = int(u[3]), int(u[4])
-            interp = self._gd_unit_interp.get(uid)
-            if interp is not None:
-                fx, fy, tx, ty, t0, dur = interp
-                frac = max(0.0, min(1.0, (now - t0) / dur)) if dur > 0 else 1.0
-                gx_f = fx + (tx - fx) * frac
-                gy_f = fy + (ty - fy) * frac
-            else:
-                gx_f, gy_f = float(ux), float(uy)
-            if not (-0.5 <= gx_f < n + 0.5 and -0.5 <= gy_f < n + 0.5):
+            if not (0 <= ux < n and 0 <= uy < n):
                 continue
-            ucx = int(round(bx + (gx_f + 0.5) * cell_px))
-            ucy = int(round(by + (gy_f + 0.5) * cell_px))
-            if team_int == 0:
-                gd_gfx.draw_ally_unit_shape(self.surface, ucx, ucy, ally_r)
+            ucx = bx + (edges[ux] + edges[ux + 1]) // 2
+            ucy = by + (edges[uy] + edges[uy + 1]) // 2
+            spawn_t = self._gd_unit_spawn_at.get(uid)
+            dt_spawn = (now - spawn_t) if spawn_t is not None else gd_gfx.GD_UNIT_SPAWN_SEC
+            if 0.0 <= dt_spawn < gd_gfx.GD_UNIT_SPAWN_SEC:
+                t_norm = dt_spawn / gd_gfx.GD_UNIT_SPAWN_SEC
+                ease_out = 1.0 - (1.0 - t_norm) ** 3
+                alpha = max(0, min(255, int(round(255.0 * t_norm))))
+                y_off = int(round(-14.0 * (1.0 - ease_out)))
+                rad = ally_r if team_int == 0 else enemy_r
+                spr_sz = rad * 2 + 8
+                spr = pygame.Surface((spr_sz, spr_sz), pygame.SRCALPHA)
+                sc = spr_sz // 2
+                if team_int == 0:
+                    gd_gfx.draw_ally_unit_shape(spr, sc, sc, ally_r)
+                else:
+                    gd_gfx.draw_enemy_unit_shape(spr, lvl, sc, sc, enemy_r)
+                spr.set_alpha(alpha)
+                self.surface.blit(spr, (ucx - sc, ucy + y_off - sc))
             else:
-                gd_gfx.draw_enemy_unit_shape(self.surface, lvl, ucx, ucy, enemy_r)
+                if team_int == 0:
+                    gd_gfx.draw_ally_unit_shape(self.surface, ucx, ucy, ally_r)
+                else:
+                    gd_gfx.draw_enemy_unit_shape(self.surface, lvl, ucx, ucy, enemy_r)
 
         # 10. Players (Team Shape + White Outline + Directional '^' Aim Caret, or KO marker)
         wall_lw = max(1, min(4, round(cell_px * 0.11)))
@@ -2868,7 +2894,8 @@ class MazeBattleApp:
                 )
                 aim_dir = self._gd_local_aim_dir if is_you else str(p.get("aim_dir", "RIGHT"))
                 reload_ready = float(p.get("reload_cd", 0.0)) <= 0.0
-                gd_gfx.draw_aim_caret(self.surface, cx, cy, player_r, aim_dir, reload_ready=reload_ready)
+                jammed = (px, py) in self.gd_enemy_tiles
+                gd_gfx.draw_aim_caret(self.surface, cx, cy, player_r, aim_dir, reload_ready=reload_ready, jammed=jammed)
 
         # 11. Instant Laser Beams (cyan outer + white core + hit spark fading over 0.18s)
         alive_lasers: list[tuple[int, int, int, int, float, bool]] = []
@@ -2965,14 +2992,33 @@ class MazeBattleApp:
                 font_size=12,
             )
 
-    def _render_gd_right_sidebar(self, sb_x: int, sb_y: int, sb_w: int, me: dict[str, Any] | None) -> None:
-        # Bottom-right Medkit Shop Button
-        med_h = 98 if self.win_h >= 740 else 84
-        med_rect = pygame.Rect(sb_x, self.win_h - 14 - med_h, sb_w, med_h)
-        self._last_gd_medkit_rect = med_rect
+    def _draw_gd_shop_cd_overlay(self, rect: pygame.Rect, cd_sec: float, max_cd: float) -> None:
+        if cd_sec <= 0.0:
+            return
+        cd_frac = max(0.0, min(1.0, cd_sec / max(0.1, max_cd)))
+        shade_h = max(1, int(round((rect.height - 2) * cd_frac)))
+        shade = pygame.Surface((rect.width - 2, shade_h), pygame.SRCALPHA)
+        shade.fill((6, 7, 10, 192))
+        self.surface.blit(shade, (rect.x + 1, rect.y + 1))
+        line_y = min(rect.bottom - 2, rect.y + 1 + shade_h)
+        pygame.draw.line(self.surface, BORDER_BRIGHT, (rect.x + 1, line_y), (rect.right - 2, line_y), 1)
+        cd_txt = str(max(1, int(math.ceil(cd_sec))))
+        self._draw_text(cd_txt, rect.centerx + 2, rect.centery - 2, size=18, color=(10, 10, 12), display=True, align="midcenter")
+        self._draw_text(cd_txt, rect.centerx, rect.centery - 4, size=18, color=TEXT_PRIMARY, display=True, align="midcenter")
 
-        # Static SQUAD sidebar above Medkit (fixed slot order, scales cleanly for up to 9 players)
-        squad_bottom = med_rect.top - 10
+    def _render_gd_right_sidebar(self, sb_x: int, sb_y: int, sb_w: int, me: dict[str, Any] | None) -> None:
+        # Bottom-right Dual Shop (2 side-by-side 102px cards + 8px gap = 212px total width)
+        shop_h = 102 if self.win_h >= 740 else 86
+        shop_gap = 8
+        card_w = (sb_w - shop_gap) // 2
+        shop_y = self.win_h - 14 - shop_h
+        med_rect = pygame.Rect(sb_x, shop_y, card_w, shop_h)
+        ally_rect = pygame.Rect(sb_x + card_w + shop_gap, shop_y, sb_w - card_w - shop_gap, shop_h)
+        self._last_gd_medkit_rect = med_rect
+        self._last_gd_ally_btn_rect = ally_rect
+
+        # Static SQUAD sidebar above Dual Shop (fixed slot order, scales cleanly for up to 9 players)
+        squad_bottom = shop_y - 10
         self._last_gd_squad_rect = pygame.Rect(sb_x, sb_y, sb_w, max(40, squad_bottom - sb_y))
         self._draw_text("SQUAD", sb_x + 2, sb_y, size=12, color=TEXT_MUTED, bold=True)
 
@@ -3028,44 +3074,58 @@ class MazeBattleApp:
             status_col = TEXT_ERROR if (is_ko or hp <= 25) else (TEXT_WARN if hp <= 50 else TEXT_SUCCESS)
             self._draw_text(status_txt, card.right - 8, bar_y - 2, size=10 if compact_card else 11, color=status_col, bold=True, align="right")
 
-        # Medkit Button (clickable when alive, cd <= 0, yellow >= 100, red >= 1)
+        # Shared player economy & Ally POI check
         is_ko_me = bool(me and me.get("knocked_out"))
-        med_cd = max(0.0, float(me.get("medkit_cd", 0.0))) if me else 0.0
+        has_ally_poi = any(str(p.get("owner", "")).upper() == "ALLY" for p in self.gd_pois)
         y_coins = int(me.get("yellow_coins", 0)) if me else 0
         r_coins = int(me.get("red_coins", 0)) if me else 0
-        can_buy = bool(me and not is_ko_me and med_cd <= 0.0 and y_coins >= 100 and r_coins >= 1)
+        med_cd = max(0.0, float(me.get("medkit_cd", 0.0))) if me else 0.0
+        ally_cd = max(0.0, float(me.get("ally_buy_cd", 0.0))) if me else 0.0
 
-        self.controls.append(UIControl(cid="btn_gd_medkit", rect=med_rect, kind="button", enabled=can_buy, on_activate=self._on_click_use_medkit))
-        hovered = can_buy and med_rect.collidepoint(self.mouse_pos)
-        bg = (22, 34, 28) if hovered else ((16, 22, 20) if can_buy else (14, 15, 18))
-        bd = BORDER_BRIGHT if hovered else (TEXT_SUCCESS if can_buy else (90, 100, 114))
-        pygame.draw.rect(self.surface, bg, med_rect)
-        pygame.draw.rect(self.surface, bd, med_rect, 2 if can_buy else 1)
+        # Left Shop Card: Medkit (250 Yellow + 1 Red, 30s cd)
+        can_med = bool(
+            me
+            and not is_ko_me
+            and has_ally_poi
+            and med_cd <= 0.0
+            and y_coins >= gd_gfx.GD_MEDKIT_YELLOW_COST
+            and r_coins >= gd_gfx.GD_MEDKIT_RED_COST
+        )
+        self.controls.append(UIControl(cid="btn_medkit", rect=med_rect, kind="button", enabled=can_med, on_activate=self._on_click_use_medkit))
+        med_hov = can_med and med_rect.collidepoint(self.mouse_pos)
+        pygame.draw.rect(self.surface, (22, 34, 28) if med_hov else ((16, 22, 20) if can_med else (14, 15, 18)), med_rect)
+        pygame.draw.rect(self.surface, BORDER_BRIGHT if med_hov else (TEXT_SUCCESS if can_med else (90, 100, 114)), med_rect, 2 if can_med else 1)
 
-        sprite_scale = 3 if med_h >= 94 else 2
-        med_sprite = gd_gfx.get_medkit_sprite(scale=sprite_scale)
-        self.surface.blit(med_sprite, med_sprite.get_rect(center=(med_rect.centerx, med_rect.y + (38 if med_h >= 94 else 32))))
+        med_sprite = gd_gfx.get_medkit_sprite(scale=2)  # 48x40 fits cleanly inside 102px card
+        self.surface.blit(med_sprite, med_sprite.get_rect(center=(med_rect.centerx, med_rect.y + (34 if shop_h >= 96 else 28))))
 
         cy_cost = med_rect.bottom - 16
-        y_col = TEXT_WARN if y_coins >= 100 else BORDER_DIM
-        r_col = protocol.FRUIT_RGB if r_coins >= 1 else BORDER_DIM
-        gd_gfx.draw_pixel_coin(self.surface, med_rect.centerx - 44, cy_cost, 6, "yellow")
-        self._draw_text("100", med_rect.centerx - 32, cy_cost, size=12, color=y_col, bold=True, align="midleft")
-        gd_gfx.draw_pixel_coin(self.surface, med_rect.centerx + 22, cy_cost, 6, "red")
-        self._draw_text("1", med_rect.centerx + 34, cy_cost, size=12, color=r_col, bold=True, align="midleft")
+        y_med_col = TEXT_WARN if y_coins >= gd_gfx.GD_MEDKIT_YELLOW_COST else BORDER_DIM
+        r_med_col = protocol.FRUIT_RGB if r_coins >= gd_gfx.GD_MEDKIT_RED_COST else BORDER_DIM
+        gd_gfx.draw_pixel_coin(self.surface, med_rect.x + 12, cy_cost, 5, "yellow")
+        self._draw_text("250", med_rect.x + 21, cy_cost, size=11, color=y_med_col, bold=True, align="midleft")
+        gd_gfx.draw_pixel_coin(self.surface, med_rect.right - 26, cy_cost, 5, "red")
+        self._draw_text("1", med_rect.right - 17, cy_cost, size=11, color=r_med_col, bold=True, align="midleft")
+        self._draw_gd_shop_cd_overlay(med_rect, med_cd, gd_gfx.GD_MEDKIT_CD_MAX)
 
-        # PvZ Cooldown Curtain Overlay (sweeps upward from bottom as med_cd -> 0)
-        if med_cd > 0.0:
-            cd_frac = max(0.0, min(1.0, med_cd / gd_gfx.GD_MEDKIT_CD_MAX))
-            shade_h = max(1, int(round((med_rect.height - 2) * cd_frac)))
-            shade = pygame.Surface((med_rect.width - 2, shade_h), pygame.SRCALPHA)
-            shade.fill((6, 7, 10, 192))
-            self.surface.blit(shade, (med_rect.x + 1, med_rect.y + 1))
-            line_y = min(med_rect.bottom - 2, med_rect.y + 1 + shade_h)
-            pygame.draw.line(self.surface, BORDER_BRIGHT, (med_rect.x + 1, line_y), (med_rect.right - 2, line_y), 1)
-            cd_txt = str(max(1, int(math.ceil(med_cd))))
-            self._draw_text(cd_txt, med_rect.centerx + 2, med_rect.centery - 2, size=20, color=(10, 10, 12), display=True, align="midcenter")
-            self._draw_text(cd_txt, med_rect.centerx, med_rect.centery - 4, size=20, color=TEXT_PRIMARY, display=True, align="midcenter")
+        # Right Shop Card: Reinforcement / Spawn Ally Unit (100 Yellow, 2s cd)
+        can_ally = bool(
+            me
+            and not is_ko_me
+            and has_ally_poi
+            and ally_cd <= 0.0
+            and y_coins >= gd_gfx.GD_ALLY_YELLOW_COST
+        )
+        self.controls.append(UIControl(cid="btn_buy_ally", rect=ally_rect, kind="button", enabled=can_ally, on_activate=self._on_click_buy_ally))
+        ally_hov = can_ally and ally_rect.collidepoint(self.mouse_pos)
+        pygame.draw.rect(self.surface, (20, 32, 44) if ally_hov else ((14, 22, 30) if can_ally else (14, 15, 18)), ally_rect)
+        pygame.draw.rect(self.surface, BORDER_BRIGHT if ally_hov else (TEXT_ACCENT if can_ally else (90, 100, 114)), ally_rect, 2 if can_ally else 1)
+
+        gd_gfx.draw_ally_shop_icon(self.surface, ally_rect.centerx, ally_rect.y + (34 if shop_h >= 96 else 28), radius=14 if shop_h >= 96 else 12)
+        y_ally_col = TEXT_WARN if y_coins >= gd_gfx.GD_ALLY_YELLOW_COST else BORDER_DIM
+        gd_gfx.draw_pixel_coin(self.surface, ally_rect.centerx - 22, cy_cost, 5, "yellow")
+        self._draw_text("100", ally_rect.centerx - 12, cy_cost, size=11, color=y_ally_col, bold=True, align="midleft")
+        self._draw_gd_shop_cd_overlay(ally_rect, ally_cd, gd_gfx.GD_ALLY_BUY_CD_MAX)
 
     def _render_live_leaderboard(self, lb_rect: pygame.Rect, now: float) -> None:
         ranked = compute_live_rankings(self.game_players, self.gamemode)

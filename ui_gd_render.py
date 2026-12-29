@@ -1,7 +1,6 @@
 """Dedicated 8-bit pixel sprites and lightweight helpers for Ground Defense mode."""
 from __future__ import annotations
 
-from collections import deque
 import math
 from typing import Any
 
@@ -12,7 +11,7 @@ import protocol
 # Approved v2 palette (exact match to ground_defense_hud_mockup_v2.png)
 GD_ALLY_TILE_RGB = (27, 83, 108)       # Soft 0.42 blue ally supply line
 GD_ENEMY_GREEN_BASE = (36, 98, 44)     # Shade 1: calm zombie green neoplasm
-GD_ENEMY_GREEN_PULSE = (78, 188, 84)   # Shade 2: outward pulse wave green
+GD_ENEMY_GREEN_PULSE = (78, 188, 84)   # Shade 2: purposeful active spread pulse
 GD_ALLY_OUTLINE = (56, 189, 248)
 GD_ENEMY_OUTLINE = (134, 239, 128)
 GD_NEUTRAL_OUTLINE = (182, 190, 200)
@@ -23,8 +22,14 @@ GD_ZOMBIE_RIM = (185, 38, 48)
 GD_ALLY_AI_FILL = (56, 189, 248)
 GD_ALLY_AI_RIM = (186, 230, 253)
 GD_HEAL_GREEN = (74, 222, 128)
+GD_JAMMED_CARET_RGB = (248, 113, 113)
 GD_LASER_DURATION = 0.18
+GD_UNIT_SPAWN_SEC = 0.28
 GD_MEDKIT_CD_MAX = 30.0
+GD_ALLY_BUY_CD_MAX = 2.0
+GD_MEDKIT_YELLOW_COST = 250
+GD_MEDKIT_RED_COST = 1
+GD_ALLY_YELLOW_COST = 100
 
 GD_DIFFICULTY_MAX_LIVES = {
     protocol.GD_DIFF_EASY: 3,
@@ -171,8 +176,12 @@ def draw_aim_caret(
     radius: int,
     direction: str,
     reload_ready: bool = True,
+    jammed: bool = False,
 ) -> None:
-    col = (242, 245, 250) if reload_ready else (120, 132, 148)
+    if jammed:
+        col = GD_JAMMED_CARET_RGB
+    else:
+        col = (242, 245, 250) if reload_ready else (120, 132, 148)
     dist = max(4, radius + max(3, min(6, radius // 2 + 2)))
     arm = max(3, min(5, radius // 2 + 1))
     tip_ext = max(2, min(3, arm - 1))
@@ -198,6 +207,21 @@ def draw_ally_unit_shape(surf: pygame.Surface, cx: int, cy: int, radius: int) ->
     r = max(2, int(radius))
     pygame.draw.circle(surf, GD_ALLY_AI_FILL, (cx, cy), r)
     pygame.draw.circle(surf, GD_ALLY_AI_RIM, (cx, cy), r + 1, 1)
+
+
+def draw_ally_shop_icon(surf: pygame.Surface, cx: int, cy: int, radius: int = 14) -> None:
+    """Crisp Blue Circle Ally AI icon with a tiny '+' badge for the Reinforcement shop card."""
+    r = max(8, int(radius))
+    pygame.draw.circle(surf, GD_ALLY_AI_FILL, (cx, cy), r)
+    pygame.draw.circle(surf, GD_ALLY_AI_RIM, (cx, cy), r + 1, 2)
+    # Soft inner specular pixel
+    pygame.draw.rect(surf, (224, 242, 254), (cx - r // 2, cy - r // 2, 3, 3))
+    # Tiny '+' badge at top-right
+    bx, by = cx + r - 2, cy - r + 2
+    pygame.draw.circle(surf, (12, 24, 18), (bx, by), 7)
+    pygame.draw.circle(surf, GD_HEAL_GREEN, (bx, by), 7, 1)
+    pygame.draw.rect(surf, (242, 245, 250), (bx - 4, by - 1, 9, 2))
+    pygame.draw.rect(surf, (242, 245, 250), (bx - 1, by - 4, 2, 9))
 
 
 def draw_enemy_unit_shape(surf: pygame.Surface, level: int, cx: int, cy: int, radius: int) -> None:
@@ -293,61 +317,3 @@ def draw_poi_overlay(
     if fill_w > 0:
         pygame.draw.rect(surf, bar_col, (bar_r.x + 1, bar_r.y + 1, fill_w, bh - 2))
     pygame.draw.rect(surf, bar_col, bar_r, 1)
-
-
-def compute_enemy_bfs_distances(
-    pois: list[dict[str, Any]],
-    enemy_tiles: set[tuple[int, int]],
-    walls: list[list[int]],
-    grid_size: int,
-) -> dict[tuple[int, int], int]:
-    """Multi-source BFS distance from Enemy POIs across Enemy tiles for smooth outward pulse waves."""
-    if not enemy_tiles:
-        return {}
-    n = max(1, int(grid_size))
-    dist: dict[tuple[int, int], int] = {}
-    q: deque[tuple[int, int]] = deque()
-
-    # Seed from Enemy POI zone tiles (distance 0)
-    seeds: set[tuple[int, int]] = set()
-    for poi in pois:
-        if str(poi.get("owner", "")).upper() != "ENEMY":
-            continue
-        px, py = int(poi.get("x", 0)), int(poi.get("y", 0))
-        half = max(1, int(poi.get("span", 3))) // 2
-        for dy in range(-half, half + 1):
-            for dx in range(-half, half + 1):
-                tx, ty = px + dx, py + dy
-                if 0 <= tx < n and 0 <= ty < n:
-                    seeds.add((tx, ty))
-                    dist[(tx, ty)] = 0
-                    q.append((tx, ty))
-
-    if not seeds:
-        return {pos: (pos[0] + pos[1]) for pos in enemy_tiles}
-
-    h_rows = len(walls)
-    steps = (
-        (0, -1, protocol.WALL_UP),
-        (1, 0, protocol.WALL_RIGHT),
-        (0, 1, protocol.WALL_DOWN),
-        (-1, 0, protocol.WALL_LEFT),
-    )
-    while q:
-        cx, cy = q.popleft()
-        cur_d = dist[(cx, cy)]
-        mask = walls[cy][cx] if (0 <= cy < h_rows and 0 <= cx < len(walls[cy])) else 0
-        for dx, dy, bit in steps:
-            if mask & bit:
-                continue
-            nx, ny = cx + dx, cy + dy
-            nb = (nx, ny)
-            if nb in enemy_tiles and nb not in dist:
-                dist[nb] = cur_d + 1
-                q.append(nb)
-
-    # Fallback for any isolated tile not reached via open corridors
-    for pos in enemy_tiles:
-        if pos not in dist:
-            dist[pos] = pos[0] + pos[1]
-    return dist
