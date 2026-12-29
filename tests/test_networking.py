@@ -608,7 +608,7 @@ class NetworkingIntegrationTests(unittest.TestCase):
         c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
         c_guest.connect(info["room_code"], "Bob")
 
-        for mode in (protocol.MODE_BULLET, protocol.MODE_HIDE, protocol.MODE_GROUND):
+        for mode in (protocol.MODE_BULLET, protocol.MODE_HIDE):
             with self.subTest(gamemode=mode):
                 c_host.send_update_settings(
                     {"gamemode": mode, "grid_size": 25, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120}
@@ -629,6 +629,84 @@ class NetworkingIntegrationTests(unittest.TestCase):
         wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: e["settings"]["gamemode"] == protocol.MODE_TILES)
         c_host.send_start_game()
         wait_for_event(c_host, "GAME_START")
+
+    def test_ground_defense_solo_start_actions_and_abort_roundtrip(self) -> None:
+        host = self._make_host("Alice", use_tunnel=False, dev_mode=False, match_factory=None)
+        info = host.start()
+        c_host = self._make_client()
+        c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+
+        # Switch to Ground Defense (grid >= 35) and start SOLO with 1 player
+        c_host.send_update_settings(
+            {
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 35,
+                "density_mode": protocol.DENSITY_SPARSE,
+                "gd_difficulty": protocol.GD_DIFF_EASY,
+                "gd_neutral_pois": 4,
+            }
+        )
+        wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: e["settings"]["gamemode"] == protocol.MODE_GROUND)
+
+        with mock.patch.object(protocol, "COUNTDOWN_SEC", 0.1):
+            c_host.send_start_game()
+            gs = wait_for_event(c_host, "GAME_START", timeout=4.0)
+
+        self.assertEqual(gs["gamemode"], protocol.MODE_GROUND)
+        self.assertEqual(gs["grid_size"], 35)
+        self.assertIn("gd_init", gs)
+        self.assertEqual(len(gs["gd_init"]["pois"]), 11)
+
+        # Wait for short countdown to expire
+        time.sleep(0.15)
+        c_host.poll_events()
+
+        # AIM + SHOOT round-trip
+        c_host.send_aim("DOWN")
+        upd_aim = wait_for_event(
+            c_host,
+            "STATE_UPDATE",
+            predicate=lambda e: any(p["player_id"] == "p1" and p.get("aim_dir") == "DOWN" for p in e.get("players", [])),
+        )
+        self.assertEqual(upd_aim["players"][0]["aim_dir"], "DOWN")
+
+        c_host.send_shoot("RIGHT")
+        upd_shoot = wait_for_event(
+            c_host,
+            "STATE_UPDATE",
+            predicate=lambda e: any(ev.get("kind") == "LASER_FIRED" for ev in e.get("events", [])),
+        )
+        self.assertTrue(any(ev.get("kind") == "LASER_FIRED" for ev in upd_shoot["events"]))
+
+        # Grant coins on host match and verify USE_MEDKIT round-trip
+        p1_obj = host.match._players_by_id["p1"]
+        p1_obj.yellow_coins = 120.0
+        p1_obj.red_coins = 1
+        c_host.send_use_medkit()
+        upd_mk = wait_for_event(
+            c_host,
+            "STATE_UPDATE",
+            predicate=lambda e: any(ev.get("kind") == "MEDKIT_USED" for ev in e.get("events", [])),
+        )
+        self.assertGreaterEqual(len(upd_mk["gd"]["heal_bubbles"]), 1)
+
+        # Knock out p1 and verify REVIVE round-trip
+        p1_obj.hp = 0.0
+        p1_obj.knocked_out = True
+        c_host.send_revive()
+        upd_rev = wait_for_event(
+            c_host,
+            "STATE_UPDATE",
+            predicate=lambda e: any(ev.get("kind") == "PLAYER_REVIVED" for ev in e.get("events", [])),
+        )
+        self.assertFalse(upd_rev["players"][0]["knocked_out"])
+        self.assertEqual(upd_rev["players"][0]["hp"], 100.0)
+
+        # ABORT_GAME returns cleanly to lobby
+        c_host.send_abort_game()
+        lobby = wait_for_event(c_host, "LOBBY_STATE")
+        self.assertEqual(len(lobby["players"]), 1)
+        self.assertEqual(host.state, "LOBBY")
 
 
 if __name__ == "__main__":

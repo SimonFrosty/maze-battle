@@ -1,0 +1,1443 @@
+"""Authoritative Ground Defense co-op PvE engine: symmetric equal-distance maze, supply lines, neoplasm, and AI flow-fields."""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+import random
+import time
+from typing import Any, Iterable
+
+import protocol
+
+_INF = 1_000_000
+_CARDINAL_STEPS = ((0, -1), (0, 1), (-1, 0), (1, 0))
+_STEP_BITS = (
+    (0, -1, protocol.WALL_UP, protocol.WALL_DOWN),
+    (1, 0, protocol.WALL_RIGHT, protocol.WALL_LEFT),
+    (0, 1, protocol.WALL_DOWN, protocol.WALL_UP),
+    (-1, 0, protocol.WALL_LEFT, protocol.WALL_RIGHT),
+)
+
+_LIVES_BY_DIFF = {
+    protocol.GD_DIFF_EASY: 3,
+    protocol.GD_DIFF_MEDIUM: 2,
+    protocol.GD_DIFF_HARD: 1,
+}
+_MAX_ENEMY_LEVEL_BY_DIFF = {
+    protocol.GD_DIFF_EASY: 4,
+    protocol.GD_DIFF_MEDIUM: 5,
+    protocol.GD_DIFF_HARD: 6,
+}
+_CAPTURER_ALLY_POI_DMG_BY_DIFF = {
+    protocol.GD_DIFF_EASY: 40.0,
+    protocol.GD_DIFF_MEDIUM: 50.0,
+    protocol.GD_DIFF_HARD: 100.0,
+}
+
+
+@dataclass
+class POIState:
+    id: int
+    x: int
+    y: int
+    span: int
+    is_center: bool
+    owner: str  # "ALLY" | "ENEMY" | "NEUTRAL"
+    hp: float = 100.0
+    capture_progress: float = 0.0
+    capturing_team: str | None = None
+    spawn_timer: float = 0.0
+
+    def zone_tiles(self) -> set[tuple[int, int]]:
+        half = self.span // 2
+        return {
+            (tx, ty)
+            for ty in range(self.y - half, self.y + half + 1)
+            for tx in range(self.x - half, self.x + half + 1)
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "x": self.x,
+            "y": self.y,
+            "span": self.span,
+            "is_center": self.is_center,
+            "owner": self.owner,
+            "hp": round(self.hp, 1),
+            "capture_progress": round(self.capture_progress, 1),
+            "capturing_team": self.capturing_team,
+        }
+
+
+@dataclass
+class GDPlayerState:
+    player_id: str
+    username: str
+    slot: int
+    x: int
+    y: int
+    home_x: int
+    home_y: int
+    hp: float = 100.0
+    max_hp: float = 100.0
+    lives: int = 2
+    knocked_out: bool = False
+    aim_dir: str = "RIGHT"
+    reload_cd: float = 0.0
+    yellow_coins: float = 0.0
+    red_coins: int = 0
+    medkit_cd: float = 0.0
+    can_paint: bool = True
+    kills: int = 0
+    tiles_cleansed: int = 0
+    pois_captured: int = 0
+    revives: int = 0
+    move_tokens: float = 3.0
+    last_move_at: float | None = None
+
+
+@dataclass
+class AIUnit:
+    uid: int
+    team: str  # "ALLY" | "ENEMY"
+    level: int
+    role: str  # "ALLY" | "ATTACKER" | "CAPTURER"
+    source: str  # "poi" | "stray"
+    x: int
+    y: int
+    prev_x: int
+    prev_y: int
+    speed: float
+    move_accum: float = 0.0
+    cleansed: int = 0
+    home_x: int = 0
+    home_y: int = 0
+
+
+@dataclass
+class HealBubble:
+    x: int
+    y: int
+    radius: int = 2
+    remaining_sec: float = 10.0
+    heal_per_sec: float = 15.0
+    created_at: float = 0.0
+
+
+def _open_border(walls: list[list[int]], x1: int, y1: int, x2: int, y2: int) -> None:
+    if x2 == x1 + 1:
+        walls[y1][x1] &= ~protocol.WALL_RIGHT
+        walls[y2][x2] &= ~protocol.WALL_LEFT
+    elif x2 == x1 - 1:
+        walls[y1][x1] &= ~protocol.WALL_LEFT
+        walls[y2][x2] &= ~protocol.WALL_RIGHT
+    elif y2 == y1 + 1:
+        walls[y1][x1] &= ~protocol.WALL_DOWN
+        walls[y2][x2] &= ~protocol.WALL_UP
+    elif y2 == y1 - 1:
+        walls[y1][x1] &= ~protocol.WALL_UP
+        walls[y2][x2] &= ~protocol.WALL_DOWN
+
+
+def _bfs_flat(walls: list[list[int]], start: tuple[int, int]) -> list[int]:
+    n = len(walls)
+    dist = [_INF] * (n * n)
+    sx, sy = start
+    s_idx = sy * n + sx
+    dist[s_idx] = 0
+    q = deque([s_idx])
+    while q:
+        idx = q.popleft()
+        nd = dist[idx] + 1
+        y, x = divmod(idx, n)
+        mask = walls[y][x]
+        if not (mask & protocol.WALL_UP) and y > 0:
+            ni = idx - n
+            if dist[ni] == _INF:
+                dist[ni] = nd
+                q.append(ni)
+        if not (mask & protocol.WALL_RIGHT) and x + 1 < n:
+            ni = idx + 1
+            if dist[ni] == _INF:
+                dist[ni] = nd
+                q.append(ni)
+        if not (mask & protocol.WALL_DOWN) and y + 1 < n:
+            ni = idx + n
+            if dist[ni] == _INF:
+                dist[ni] = nd
+                q.append(ni)
+        if not (mask & protocol.WALL_LEFT) and x > 0:
+            ni = idx - 1
+            if dist[ni] == _INF:
+                dist[ni] = nd
+                q.append(ni)
+    return dist
+
+
+def _resolve_target_ratio(settings: dict[str, Any], rng: random.Random) -> float:
+    mode = settings.get("density_mode", protocol.DENSITY_SPARSE)
+    if mode == protocol.DENSITY_SPARSE:
+        return rng.uniform(0.30, 0.35)
+    if mode == protocol.DENSITY_DENSE:
+        return rng.uniform(0.50, 0.70)
+    if mode == protocol.DENSITY_CUSTOM:
+        return min(0.85, max(0.05, float(settings.get("custom_density", 35)) / 100.0))
+    return 0.32
+
+
+def _clear_room_interior(walls: list[list[int]], cx: int, cy: int, span: int) -> None:
+    half = span // 2
+    for ty in range(cy - half, cy + half + 1):
+        for tx in range(cx - half, cx + half + 1):
+            if tx + 1 <= cx + half:
+                _open_border(walls, tx, ty, tx + 1, ty)
+            if ty + 1 <= cy + half:
+                _open_border(walls, tx, ty, tx, ty + 1)
+
+
+def generate_ground_defense_maze(
+    grid_size: int,
+    settings: dict[str, Any],
+    rng: random.Random,
+) -> tuple[list[list[int]], list[POIState]]:
+    """Generate a 4-way symmetric 35x35+ maze guaranteeing exact equal BFS distance from Center to all 4 corners & both sides."""
+    n = int(grid_size)
+    if not (protocol.GD_MIN_GRID <= n <= 100):
+        raise ValueError(f"Ground Defense grid_size must be {protocol.GD_MIN_GRID}..100, got {n}")
+
+    difficulty = settings.get("gd_difficulty", protocol.GD_DIFF_MEDIUM)
+    n_stray = int(settings.get("gd_neutral_pois", 5))
+    mid = n // 2
+    # Exact geometric symmetry around (mid, mid) on [origin..n-1]^2: origin=0 for odd n, origin=1 for even n.
+    origin = 1 if (n % 2 == 0) else 0
+    arm = n - 3 - mid
+    lo = mid - arm
+    hi = mid + arm  # always n - 3
+
+    # Start with all interior borders closed
+    walls = [[0] * n for _ in range(n)]
+    for y in range(n):
+        row = walls[y]
+        for x in range(n):
+            m = 0
+            if y > 0:
+                m |= protocol.WALL_UP
+            if x + 1 < n:
+                m |= protocol.WALL_RIGHT
+            if y + 1 < n:
+                m |= protocol.WALL_DOWN
+            if x > 0:
+                m |= protocol.WALL_LEFT
+            row[x] = m
+
+    def open_sym(x1: int, y1: int, x2: int, y2: int) -> None:
+        mx1, mx2 = 2 * mid - x1, 2 * mid - x2
+        my1, my2 = 2 * mid - y1, 2 * mid - y2
+        _open_border(walls, x1, y1, x2, y2)
+        _open_border(walls, mx1, y1, mx2, y2)
+        _open_border(walls, x1, my1, x2, my2)
+        _open_border(walls, mx1, my1, mx2, my2)
+
+    # Phase 1: Carve a spanning tree across the top-left quadrant [origin..mid] x [origin..mid] and mirror 4-way
+    visited = [[False] * n for _ in range(n)]
+    sx0, sy0 = mid, mid
+    visited[sy0][sx0] = True
+    active = [(sx0, sy0)]
+    while active:
+        idx = len(active) - 1 if rng.random() < 0.80 else rng.randrange(len(active))
+        cx, cy = active[idx]
+        cands = [
+            (cx + dx, cy + dy)
+            for dx, dy in _CARDINAL_STEPS
+            if origin <= cx + dx <= mid and origin <= cy + dy <= mid and not visited[cy + dy][cx + dx]
+        ]
+        if cands:
+            nx, ny = cands[0] if len(cands) == 1 else rng.choice(cands)
+            visited[ny][nx] = True
+            open_sym(cx, cy, nx, ny)
+            active.append((nx, ny))
+        else:
+            active[idx] = active[-1]
+            active.pop()
+
+    # Phase 2: Open the 7 fixed core POI rooms symmetrically
+    _clear_room_interior(walls, mid, mid, 5)
+    for px, py in ((lo, lo), (lo, mid), (lo, hi), (hi, lo), (hi, mid), (hi, hi)):
+        _clear_room_interior(walls, px, py, 3)
+
+    # Phase 3: Symmetrically thin interior walls in Q to hit target Sparse / Dense / Custom ratio
+    target_ratio = _resolve_target_ratio(settings, rng)
+    q_walls: list[tuple[int, int, int, int]] = []
+    for y in range(origin, mid + 1):
+        for x in range(origin, mid + 1):
+            if x + 1 <= mid and (walls[y][x] & protocol.WALL_RIGHT):
+                q_walls.append((x, y, x + 1, y))
+            if y + 1 <= mid and (walls[y][x] & protocol.WALL_DOWN):
+                q_walls.append((x, y, x, y + 1))
+
+    q_size = mid - origin + 1
+    q_total_edges = 2 * q_size * (q_size - 1)
+    # Spanning tree leaves ~50% wall edges; cap high density cleanly at existing walls, thin down for Sparse/low Custom
+    target_q_walls = round(q_total_edges * min(0.49, target_ratio))
+    if len(q_walls) > target_q_walls:
+        rng.shuffle(q_walls)
+        to_open = len(q_walls) - target_q_walls
+        for x1, y1, x2, y2 in q_walls[:to_open]:
+            open_sym(x1, y1, x2, y2)
+
+    # Phase 4: For even n, attach row 0 & col 0 without creating any shortcut between interior cells
+    if origin == 1:
+        for x in range(1, n):
+            _open_border(walls, x, 0, x, 1)
+        for y in range(1, n):
+            _open_border(walls, 0, y, 1, y)
+        for x in range(1, n - 1):
+            if not (walls[1][x] & protocol.WALL_RIGHT):
+                _open_border(walls, x, 0, x + 1, 0)
+        for y in range(1, n - 1):
+            if not (walls[y][1] & protocol.WALL_DOWN):
+                _open_border(walls, 0, y, 0, y + 1)
+        _open_border(walls, 0, 0, 1, 0)
+        _open_border(walls, 0, 0, 0, 1)
+
+    # Build 7 core POIs
+    if difficulty == protocol.GD_DIFF_EASY:
+        right_owners = ("NEUTRAL", "ENEMY", "NEUTRAL")
+    elif difficulty == protocol.GD_DIFF_MEDIUM:
+        right_owners = ("ENEMY", "NEUTRAL", "ENEMY")
+    else:
+        right_owners = ("ENEMY", "ENEMY", "ENEMY")
+
+    pois: list[POIState] = [
+        POIState(id=0, x=mid, y=mid, span=5, is_center=True, owner="NEUTRAL", hp=0.0),
+        POIState(id=1, x=lo, y=lo, span=3, is_center=False, owner="ALLY", hp=100.0),
+        POIState(id=2, x=lo, y=mid, span=3, is_center=False, owner="ALLY", hp=100.0),
+        POIState(id=3, x=lo, y=hi, span=3, is_center=False, owner="ALLY", hp=100.0),
+        POIState(id=4, x=hi, y=lo, span=3, is_center=False, owner=right_owners[0], hp=100.0 if right_owners[0] == "ENEMY" else 0.0),
+        POIState(id=5, x=hi, y=mid, span=3, is_center=False, owner=right_owners[1], hp=100.0 if right_owners[1] == "ENEMY" else 0.0),
+        POIState(id=6, x=hi, y=hi, span=3, is_center=False, owner=right_owners[2], hp=100.0 if right_owners[2] == "ENEMY" else 0.0),
+    ]
+
+    # Baseline shortest-path distances that stray POIs must never break
+    base_d = _bfs_flat(walls, (mid, mid))
+    d_corner = base_d[lo * n + lo]
+    d_side = base_d[mid * n + lo]
+    corner_idxs = (lo * n + lo, lo * n + hi, hi * n + lo, hi * n + hi)
+    side_idxs = (mid * n + lo, mid * n + hi)
+
+    right_bias = 0.0
+    if difficulty == protocol.GD_DIFF_MEDIUM:
+        right_bias = 0.65
+    elif difficulty == protocol.GD_DIFF_HARD:
+        right_bias = 0.80
+
+    # Place n_stray Neutral POIs (3x3 open rooms) with Chebyshev >= 5 spacing, preserving equal core distances
+    margin = max(2, origin + 2)
+    all_cands = [
+        (cx, cy)
+        for cy in range(margin, n - 2)
+        for cx in range(margin, n - 2)
+    ]
+    rng.shuffle(all_cands)
+
+    def _try_carve_stray(cx: int, cy: int) -> bool:
+        if any(max(abs(cx - p.x), abs(cy - p.y)) < 5 for p in pois):
+            return False
+        saved: list[tuple[int, int, int]] = []
+        for ty in range(cy - 1, cy + 2):
+            for tx in range(cx - 1, cx + 2):
+                saved.append((tx, ty, walls[ty][tx]))
+        _clear_room_interior(walls, cx, cy, 3)
+        check_d = _bfs_flat(walls, (mid, mid))
+        ok = all(check_d[i] == d_corner for i in corner_idxs) and all(check_d[i] == d_side for i in side_idxs)
+        if not ok:
+            for tx, ty, old_mask in saved:
+                walls[ty][tx] = old_mask
+            return False
+        return True
+
+    next_id = 7
+    for _ in range(n_stray):
+        prefer_right = right_bias > 0.0 and rng.random() < right_bias
+        placed = False
+        if prefer_right:
+            for cx, cy in all_cands:
+                if cx > mid and _try_carve_stray(cx, cy):
+                    pois.append(POIState(id=next_id, x=cx, y=cy, span=3, is_center=False, owner="NEUTRAL", hp=0.0))
+                    next_id += 1
+                    placed = True
+                    break
+        if not placed:
+            for cx, cy in all_cands:
+                if _try_carve_stray(cx, cy):
+                    pois.append(POIState(id=next_id, x=cx, y=cy, span=3, is_center=False, owner="NEUTRAL", hp=0.0))
+                    next_id += 1
+                    placed = True
+                    break
+        if not placed:
+            break
+
+    return walls, pois
+
+
+class GroundDefenseMatch:
+    """Authoritative co-op PvE state machine for Ground Defense (1..9 players)."""
+
+    def __init__(
+        self,
+        settings: dict[str, Any],
+        players: list[dict[str, Any]],
+        seed: int | None = None,
+        countdown_sec: float | None = None,
+    ) -> None:
+        self.rng = random.Random(seed)
+        self.settings = dict(settings)
+        self.gamemode = protocol.MODE_GROUND
+        if not (1 <= len(players) <= protocol.MAX_PLAYERS):
+            raise ValueError(f"GroundDefenseMatch requires 1..{protocol.MAX_PLAYERS} players.")
+
+        self.difficulty: str = self.settings.get("gd_difficulty", protocol.GD_DIFF_MEDIUM)
+        if self.difficulty not in protocol.VALID_GD_DIFFICULTIES:
+            raise ValueError(f"Unsupported gd_difficulty: {self.difficulty!r}")
+
+        self.width = self.height = int(self.settings.get("grid_size", protocol.GD_MIN_GRID))
+        self.total_floor_tiles = self.width * self.height
+        self.walls, self.pois = generate_ground_defense_maze(self.width, self.settings, self.rng)
+        self._neighbors: list[tuple[int, ...]] = []
+        self._rebuild_neighbors()
+
+        self._poi_by_tile: dict[tuple[int, int], POIState] = {}
+        self._poi_by_core: dict[tuple[int, int], POIState] = {}
+        self._rebuild_poi_caches()
+
+        self.start_time = time.monotonic()
+        self.countdown_total = max(
+            0.0,
+            float(countdown_sec if countdown_sec is not None else self.settings.get("countdown_sec", 0.0)),
+        )
+        self.play_start_time = self.start_time + self.countdown_total
+        self._last_now = self.start_time
+        self._last_sim_now = self.start_time
+        self.finished = False
+        self.finish_reason: str | None = None
+        self.winner: str | None = None
+
+        self.ally_tiles: set[tuple[int, int]] = set()
+        self.enemy_tiles: set[tuple[int, int]] = set()
+        self._delta_ally_added: set[tuple[int, int]] = set()
+        self._delta_ally_removed: set[tuple[int, int]] = set()
+        self._delta_enemy_added: set[tuple[int, int]] = set()
+        self._delta_enemy_removed: set[tuple[int, int]] = set()
+
+        self.max_enemy_level: int = _MAX_ENEMY_LEVEL_BY_DIFF[self.difficulty]
+        self.enemy_unit_level: int = 1
+        self.enemy_visited_pois: set[int] = {p.id for p in self.pois if p.owner == "ENEMY"}
+        self.initial_enemy_pois: int = len(self.enemy_visited_pois)
+
+        ally_pois = [p for p in self.pois if p.owner == "ALLY"]
+        start_lives = _LIVES_BY_DIFF[self.difficulty]
+        self.players: list[GDPlayerState] = []
+        for idx, p_info in enumerate(players):
+            home = ally_pois[idx % len(ally_pois)]
+            self.players.append(
+                GDPlayerState(
+                    player_id=str(p_info["player_id"]),
+                    username=str(p_info["username"]),
+                    slot=int(p_info["slot"]),
+                    x=home.x,
+                    y=home.y,
+                    home_x=home.x,
+                    home_y=home.y,
+                    lives=start_lives,
+                )
+            )
+        self._players_by_id: dict[str, GDPlayerState] = {p.player_id: p for p in self.players}
+        self._initial_player_count = len(self.players)
+
+        self.units: list[AIUnit] = []
+        self._next_unit_id = 1
+        self.red_coins: dict[tuple[int, int], int] = {}
+        self._next_coin_id = 1
+        self._red_coin_timer = 0.0
+        self.heal_bubbles: list[HealBubble] = []
+
+        self._spread_accum = 0.0
+        self._stray_spawn_timer = self.rng.uniform(45.0, 60.0)
+        self._ff_age = 99.0
+        self._ff_dirty = True
+        self._ff_living_players: list[int] | None = None
+        self._ff_non_enemy_pois: list[int] | None = None
+        self._ff_enemy_tiles: list[int] | None = None
+        self._ff_enemy_units: list[int] | None = None
+
+        # Seed initial red coins on neutral non-POI floor tiles
+        for _ in range(max(2, len(self.players))):
+            self._spawn_red_coin()
+
+    def _rebuild_neighbors(self) -> None:
+        n = self.width
+        nb_list: list[tuple[int, ...]] = []
+        for y in range(n):
+            row = self.walls[y]
+            for x in range(n):
+                mask = row[x]
+                idx = y * n + x
+                nbs: list[int] = []
+                if not (mask & protocol.WALL_UP) and y > 0:
+                    nbs.append(idx - n)
+                if not (mask & protocol.WALL_RIGHT) and x + 1 < n:
+                    nbs.append(idx + 1)
+                if not (mask & protocol.WALL_DOWN) and y + 1 < n:
+                    nbs.append(idx + n)
+                if not (mask & protocol.WALL_LEFT) and x > 0:
+                    nbs.append(idx - 1)
+                nb_list.append(tuple(nbs))
+        self._neighbors = nb_list
+
+    def _rebuild_poi_caches(self) -> None:
+        self._poi_by_tile = {}
+        self._poi_by_core = {}
+        for poi in self.pois:
+            self._poi_by_core[(poi.x, poi.y)] = poi
+            for pos in poi.zone_tiles():
+                self._poi_by_tile[pos] = poi
+
+    def _sync_clock(self, now: float | None) -> float:
+        current = time.monotonic() if now is None else float(now)
+        if current > self._last_now:
+            self._last_now = current
+        return self._last_now
+
+    def _countdown_remaining(self) -> float:
+        return max(0.0, self.play_start_time - self._last_now)
+
+    def _elapsed_ms(self) -> int:
+        if self._countdown_remaining() > 0.0:
+            return 0
+        return max(0, int((self._last_now - self.play_start_time) * 1000 + 1e-6))
+
+    def _spread_rate(self) -> int:
+        base = max(1, min(8, max(1, len(self.players))))
+        if self.difficulty == protocol.GD_DIFF_EASY:
+            return max(1, round(base * 0.75))
+        if self.difficulty == protocol.GD_DIFF_HARD:
+            return min(10, round(base * 1.25))
+        return base
+
+    def attacker_probability(self) -> float:
+        enemy_count = sum(1 for p in self.pois if p.owner == "ENEMY")
+        extra_held = max(0, enemy_count - self.initial_enemy_pois)
+        return min(0.70, 0.20 + 0.10 * extra_held)
+
+    def _add_ally_tile(self, pos: tuple[int, int]) -> None:
+        if pos not in self.ally_tiles:
+            self.ally_tiles.add(pos)
+            self._delta_ally_removed.discard(pos)
+            self._delta_ally_added.add(pos)
+
+    def _remove_ally_tile(self, pos: tuple[int, int]) -> None:
+        if pos in self.ally_tiles:
+            self.ally_tiles.remove(pos)
+            self._delta_ally_added.discard(pos)
+            self._delta_ally_removed.add(pos)
+
+    def _add_enemy_tile(self, pos: tuple[int, int]) -> None:
+        if pos not in self.enemy_tiles:
+            self.enemy_tiles.add(pos)
+            self._delta_enemy_removed.discard(pos)
+            self._delta_enemy_added.add(pos)
+
+    def _remove_enemy_tile(self, pos: tuple[int, int]) -> None:
+        if pos in self.enemy_tiles:
+            self.enemy_tiles.remove(pos)
+            self._delta_enemy_added.discard(pos)
+            self._delta_enemy_removed.add(pos)
+
+    def _is_ally_territory(self, pos: tuple[int, int]) -> bool:
+        if pos in self.ally_tiles:
+            return True
+        poi = self._poi_by_tile.get(pos)
+        return poi is not None and poi.owner == "ALLY"
+
+    def _is_adjacent_open_to_ally(self, pos: tuple[int, int]) -> bool:
+        n = self.width
+        idx = pos[1] * n + pos[0]
+        for nb_idx in self._neighbors[idx]:
+            ny, nx = divmod(nb_idx, n)
+            if self._is_ally_territory((nx, ny)):
+                return True
+        return False
+
+    def _prune_disconnected_ally_tiles(self) -> None:
+        if not self.ally_tiles:
+            for p in self.players:
+                if not self._is_ally_territory((p.x, p.y)):
+                    p.can_paint = False
+            return
+
+        n = self.width
+        visited: set[int] = set()
+        q: deque[int] = deque()
+        for poi in self.pois:
+            if poi.owner == "ALLY":
+                for tx, ty in poi.zone_tiles():
+                    idx = ty * n + tx
+                    if idx not in visited:
+                        visited.add(idx)
+                        q.append(idx)
+
+        ally_idxs = {y * n + x for x, y in self.ally_tiles}
+        while q:
+            cur = q.popleft()
+            for nb in self._neighbors[cur]:
+                if nb not in visited and nb in ally_idxs:
+                    visited.add(nb)
+                    q.append(nb)
+
+        for pos in list(self.ally_tiles):
+            if (pos[1] * n + pos[0]) not in visited:
+                self._remove_ally_tile(pos)
+
+        for p in self.players:
+            if not self._is_ally_territory((p.x, p.y)):
+                p.can_paint = False
+
+    def _destroy_ally_tile(self, pos: tuple[int, int]) -> None:
+        if pos in self.ally_tiles:
+            self._remove_ally_tile(pos)
+            self._prune_disconnected_ally_tiles()
+
+    def _prune_disconnected_enemy_tiles(self) -> None:
+        if not self.enemy_tiles:
+            return
+        n = self.width
+        visited: set[int] = set()
+        q: deque[int] = deque()
+        for poi in self.pois:
+            if poi.owner == "ENEMY":
+                for tx, ty in poi.zone_tiles():
+                    idx = ty * n + tx
+                    if idx not in visited:
+                        visited.add(idx)
+                        q.append(idx)
+
+        enemy_idxs = {y * n + x for x, y in self.enemy_tiles}
+        while q:
+            cur = q.popleft()
+            for nb in self._neighbors[cur]:
+                if nb not in visited and nb in enemy_idxs:
+                    visited.add(nb)
+                    q.append(nb)
+
+        for pos in list(self.enemy_tiles):
+            if (pos[1] * n + pos[0]) not in visited:
+                self._remove_enemy_tile(pos)
+        self._ff_dirty = True
+
+    def _destroy_enemy_tile(self, pos: tuple[int, int]) -> None:
+        if pos in self.enemy_tiles:
+            self._remove_enemy_tile(pos)
+            self._prune_disconnected_enemy_tiles()
+
+    def _spread_neoplasm(self) -> None:
+        rate = self._spread_rate()
+        n = self.width
+        enemy_roots: set[tuple[int, int]] = set(self.enemy_tiles)
+        for poi in self.pois:
+            if poi.owner == "ENEMY":
+                enemy_roots.update(poi.zone_tiles())
+        if not enemy_roots:
+            return
+
+        # Compute frontier: open neighbors of enemy network skipping Ally tiles and all POI zones
+        frontier: dict[tuple[int, int], int] = {}
+        for ex, ey in enemy_roots:
+            idx = ey * n + ex
+            for nb_idx in self._neighbors[idx]:
+                ny, nx = divmod(nb_idx, n)
+                nb = (nx, ny)
+                if nb in self.enemy_tiles or nb in self.ally_tiles or nb in self._poi_by_tile:
+                    continue
+                frontier[nb] = frontier.get(nb, 0) + 1
+
+        for _ in range(rate):
+            if not frontier:
+                break
+            cands = list(frontier.keys())
+            # Favor branching tendrils (tiles with fewer infected neighbors)
+            weights = [4 if frontier[c] == 1 else (2 if frontier[c] == 2 else 1) for c in cands]
+            chosen = self.rng.choices(cands, weights=weights, k=1)[0]
+            del frontier[chosen]
+            self._add_enemy_tile(chosen)
+            cx, cy = chosen
+            for nb_idx in self._neighbors[cy * n + cx]:
+                ny, nx = divmod(nb_idx, n)
+                nb = (nx, ny)
+                if nb in self.enemy_tiles or nb in self.ally_tiles or nb in self._poi_by_tile:
+                    continue
+                frontier[nb] = frontier.get(nb, 0) + 1
+
+    def _spawn_unit(
+        self,
+        team: str,
+        x: int,
+        y: int,
+        level: int,
+        role: str,
+        source: str,
+        speed: float | None = None,
+    ) -> AIUnit:
+        uid = self._next_unit_id
+        self._next_unit_id += 1
+        unit_speed = 0.75 if team == "ALLY" else (speed if speed is not None else self.rng.uniform(0.25, 1.50))
+        unit = AIUnit(
+            uid=uid,
+            team=team,
+            level=max(1, int(level)),
+            role=role,
+            source=source,
+            x=x,
+            y=y,
+            prev_x=x,
+            prev_y=y,
+            speed=unit_speed,
+            home_x=x,
+            home_y=y,
+        )
+        self.units.append(unit)
+        return unit
+
+    def _spawn_red_coin(self) -> None:
+        n = self.width
+        occupied = {(p.x, p.y) for p in self.players} | set(self.red_coins.keys())
+        for _ in range(40):
+            rx = self.rng.randrange(n)
+            ry = self.rng.randrange(n)
+            pos = (rx, ry)
+            if pos in occupied or pos in self._poi_by_tile:
+                continue
+            cid = self._next_coin_id
+            self._next_coin_id += 1
+            self.red_coins[pos] = cid
+            return
+
+    def _flip_poi_to_enemy(self, poi: POIState, events: list[dict[str, Any]] | None = None) -> None:
+        was_ally = poi.owner == "ALLY"
+        poi.owner = "ENEMY"
+        poi.hp = 100.0
+        poi.capture_progress = 0.0
+        poi.capturing_team = None
+        poi.spawn_timer = 0.0
+        if poi.id not in self.enemy_visited_pois:
+            self.enemy_visited_pois.add(poi.id)
+            self.enemy_unit_level = min(self.max_enemy_level, self.enemy_unit_level + 1)
+        if was_ally:
+            self._prune_disconnected_ally_tiles()
+        self._ff_dirty = True
+        if events is not None:
+            events.append({"kind": "POI_CAPTURED", "poi_id": poi.id, "owner": "ENEMY"})
+        self._check_end_conditions()
+
+    def _flip_poi_to_ally(
+        self,
+        poi: POIState,
+        capturers: list[GDPlayerState],
+        events: list[dict[str, Any]] | None = None,
+    ) -> None:
+        was_enemy = poi.owner == "ENEMY"
+        poi.owner = "ALLY"
+        poi.hp = 100.0
+        poi.capture_progress = 0.0
+        poi.capturing_team = None
+        poi.spawn_timer = 0.0
+        for p in capturers:
+            p.pois_captured += 1
+            p.yellow_coins += 20.0
+            p.can_paint = True
+        if was_enemy:
+            self._prune_disconnected_enemy_tiles()
+        self._ff_dirty = True
+        if events is not None:
+            events.append({"kind": "POI_CAPTURED", "poi_id": poi.id, "owner": "ALLY"})
+        self._check_end_conditions()
+
+    def _damage_player(self, p: GDPlayerState, dmg: float, events: list[dict[str, Any]] | None = None) -> None:
+        if p.knocked_out:
+            return
+        p.hp = max(0.0, p.hp - dmg)
+        if p.hp <= 0.0:
+            p.knocked_out = True
+            p.can_paint = False
+            self._ff_dirty = True
+            if events is not None:
+                events.append({"kind": "PLAYER_KO", "player_id": p.player_id, "slot": p.slot})
+            self._check_end_conditions()
+
+    def _resolve_unit_interactions(self, unit: AIUnit, events: list[dict[str, Any]] | None = None) -> None:
+        if unit not in self.units:
+            return
+        pos = (unit.x, unit.y)
+
+        if unit.team == "ENEMY":
+            # 1. Living player on same tile -> instant hit & enemy dies
+            for p in self.players:
+                if not p.knocked_out and (p.x, p.y) == pos:
+                    dmg = 20.0 + 10.0 * (unit.level - 1)
+                    if unit in self.units:
+                        self.units.remove(unit)
+                    self._damage_player(p, dmg, events)
+                    return
+
+            # 2. Ally AI unit on same tile -> Ally dies, Enemy loses 1 level
+            for other in list(self.units):
+                if other.team == "ALLY" and (other.x, other.y) == pos:
+                    self.units.remove(other)
+                    unit.level -= 1
+                    if unit.level <= 0:
+                        if unit in self.units:
+                            self.units.remove(unit)
+                        return
+
+            # 3. Capturer entering Neutral or Ally POI zone
+            if unit.role == "CAPTURER":
+                poi = self._poi_by_tile.get(pos)
+                if poi is not None and poi.owner == "NEUTRAL":
+                    if unit in self.units:
+                        self.units.remove(unit)
+                    self._flip_poi_to_enemy(poi, events)
+                    return
+                if poi is not None and poi.owner == "ALLY":
+                    if unit in self.units:
+                        self.units.remove(unit)
+                    dmg = _CAPTURER_ALLY_POI_DMG_BY_DIFF[self.difficulty]
+                    poi.hp = max(0.0, poi.hp - dmg)
+                    if poi.hp <= 0.0:
+                        self._flip_poi_to_enemy(poi, events)
+                    elif events is not None:
+                        events.append({"kind": "POI_DAMAGED", "poi_id": poi.id, "hp": round(poi.hp, 1)})
+                    return
+
+            # 4. Enemy stepping on Ally blue tile -> destroys tile + supply cut-off + enemy loses 1 level
+            if pos in self.ally_tiles:
+                self._destroy_ally_tile(pos)
+                unit.level -= 1
+                if unit.level <= 0 and unit in self.units:
+                    self.units.remove(unit)
+                return
+        else:
+            # ALLY unit: 1. Collide with Enemy AI unit
+            for other in list(self.units):
+                if other.team == "ENEMY" and (other.x, other.y) == pos:
+                    if unit in self.units:
+                        self.units.remove(unit)
+                    other.level -= 1
+                    if other.level <= 0 and other in self.units:
+                        self.units.remove(other)
+                    return
+
+            # 2. Cleanse Enemy infected tile (disappears after 5 cleanses)
+            if pos in self.enemy_tiles:
+                self._destroy_enemy_tile(pos)
+                unit.cleansed += 1
+                if unit.cleansed >= 5 and unit in self.units:
+                    self.units.remove(unit)
+
+    def _multi_bfs(self, sources: Iterable[int]) -> list[int]:
+        nn = self.width * self.height
+        dist = [_INF] * nn
+        q: deque[int] = deque()
+        for s in sources:
+            if dist[s] == _INF:
+                dist[s] = 0
+                q.append(s)
+        neighbors = self._neighbors
+        while q:
+            cur = q.popleft()
+            nd = dist[cur] + 1
+            for nb in neighbors[cur]:
+                if dist[nb] == _INF:
+                    dist[nb] = nd
+                    q.append(nb)
+        return dist
+
+    def _refresh_flow_fields(self, dt: float) -> None:
+        self._ff_age += dt
+        if not self._ff_dirty and self._ff_age < 0.40:
+            return
+        self._ff_age = 0.0
+        self._ff_dirty = False
+        n = self.width
+
+        living_src = [p.y * n + p.x for p in self.players if not p.knocked_out]
+        self._ff_living_players = self._multi_bfs(living_src) if living_src else None
+
+        poi_src: list[int] = []
+        for poi in self.pois:
+            if poi.owner != "ENEMY":
+                poi_src.append(poi.y * n + poi.x)
+        self._ff_non_enemy_pois = self._multi_bfs(poi_src) if poi_src else None
+
+        if self.enemy_tiles:
+            self._ff_enemy_tiles = self._multi_bfs(y * n + x for x, y in self.enemy_tiles)
+        else:
+            self._ff_enemy_tiles = None
+
+        enemy_unit_src = [u.y * n + u.x for u in self.units if u.team == "ENEMY"]
+        self._ff_enemy_units = self._multi_bfs(enemy_unit_src) if enemy_unit_src else None
+
+    def _step_unit_on_field(self, unit: AIUnit, field: list[int] | None) -> None:
+        n = self.width
+        cur_idx = unit.y * n + unit.x
+        nbs = self._neighbors[cur_idx]
+        if not nbs:
+            return
+        if field is not None and field[cur_idx] < _INF:
+            best_d = field[cur_idx]
+            best_nbs: list[int] = []
+            for nb in nbs:
+                d = field[nb]
+                if d < best_d:
+                    best_d = d
+                    best_nbs = [nb]
+                elif d == best_d:
+                    best_nbs.append(nb)
+            chosen = best_nbs[0] if len(best_nbs) == 1 else (self.rng.choice(best_nbs) if best_nbs else self.rng.choice(nbs))
+        else:
+            chosen = self.rng.choice(nbs)
+        unit.prev_x, unit.prev_y = unit.x, unit.y
+        ny, nx = divmod(chosen, n)
+        unit.x, unit.y = nx, ny
+
+    def _check_end_conditions(self) -> None:
+        if self.finished:
+            return
+        if all(p.owner == "ALLY" for p in self.pois):
+            self.finished = True
+            self.finish_reason = "ALLY_VICTORY"
+            self.winner = "ALLY"
+            return
+        if all(p.owner == "ENEMY" for p in self.pois):
+            self.finished = True
+            self.finish_reason = "ENEMY_VICTORY"
+            self.winner = "ENEMY"
+            return
+        if self.players and all(p.knocked_out and p.lives <= 0 for p in self.players):
+            self.finished = True
+            self.finish_reason = "SQUAD_WIPED"
+            self.winner = "ENEMY"
+
+    def remove_player(self, player_id: str) -> bool:
+        removed = self._players_by_id.pop(player_id, None)
+        if removed is None:
+            return False
+        self.players = [p for p in self.players if p.player_id != player_id]
+        self._ff_dirty = True
+        if self.players:
+            self._check_end_conditions()
+        return True
+
+    def apply_move(
+        self,
+        player_id: str,
+        direction: str,
+        now: float | None = None,
+        enforce_cooldown: bool = False,
+    ) -> list[dict[str, Any]]:
+        if self.finished:
+            return []
+        self._sync_clock(now)
+        if self._countdown_remaining() > 0.0:
+            return []
+
+        player = self._players_by_id.get(player_id)
+        delta = protocol.DIRECTIONS.get(direction)
+        if player is None or delta is None or player.knocked_out:
+            return []
+
+        nx = player.x + delta[0]
+        ny = player.y + delta[1]
+        wall_bit = protocol.DIR_WALL_BITS.get(direction, 0)
+        if not (0 <= nx < self.width and 0 <= ny < self.height) or (self.walls[player.y][player.x] & wall_bit) != 0:
+            return []
+
+        if enforce_cooldown:
+            if player.last_move_at is not None:
+                dt = max(0.0, self._last_now - player.last_move_at)
+                player.move_tokens = min(3.0, player.move_tokens + dt * 15.0)
+            player.last_move_at = self._last_now
+            if player.move_tokens < 1.0:
+                return []
+            player.move_tokens -= 1.0
+
+        player.x, player.y = nx, ny
+        pos = (nx, ny)
+        events: list[dict[str, Any]] = []
+
+        # Supply-line tile painting
+        poi = self._poi_by_tile.get(pos)
+        if (poi is not None and poi.owner == "ALLY") or pos in self.ally_tiles:
+            player.can_paint = True
+        elif pos in self.enemy_tiles or poi is not None:
+            player.can_paint = False
+        elif player.can_paint and self._is_adjacent_open_to_ally(pos):
+            self._add_ally_tile(pos)
+        else:
+            player.can_paint = False
+
+        # Red coin pickup
+        cid = self.red_coins.pop(pos, None)
+        if cid is not None:
+            player.red_coins += 1
+            events.append({"kind": "RED_COIN_COLLECTED", "player_id": player.player_id, "coin_id": cid, "x": nx, "y": ny})
+
+        # Instant teammate rescue
+        for mate in self.players:
+            if mate.player_id != player.player_id and mate.knocked_out and (mate.x, mate.y) == pos:
+                mate.knocked_out = False
+                mate.hp = 50.0
+                mate.can_paint = self._is_ally_territory(pos)
+                player.revives += 1
+                self._ff_dirty = True
+                events.append(
+                    {
+                        "kind": "PLAYER_REVIVED",
+                        "player_id": mate.player_id,
+                        "rescuer_id": player.player_id,
+                        "mode": "rescue",
+                    }
+                )
+
+        # Walking directly into Enemy AI units resolves combat immediately
+        for unit in list(self.units):
+            if unit.team == "ENEMY" and (unit.x, unit.y) == pos:
+                self._resolve_unit_interactions(unit, events)
+                if player.knocked_out or self.finished:
+                    break
+
+        return events
+
+    def apply_aim(self, player_id: str, direction: str) -> bool:
+        if self.finished or direction not in protocol.DIRECTIONS:
+            return False
+        player = self._players_by_id.get(player_id)
+        if player is None or player.knocked_out or player.aim_dir == direction:
+            return False
+        player.aim_dir = direction
+        return True
+
+    def apply_shoot(
+        self,
+        player_id: str,
+        direction: str | None = None,
+        now: float | None = None,
+    ) -> list[dict[str, Any]]:
+        if self.finished:
+            return []
+        self._sync_clock(now)
+        if self._countdown_remaining() > 0.0:
+            return []
+        player = self._players_by_id.get(player_id)
+        if player is None or player.knocked_out or player.reload_cd > 0.0:
+            return []
+
+        if direction is not None:
+            if direction not in protocol.DIRECTIONS:
+                return []
+            player.aim_dir = direction
+
+        player.reload_cd = 1.0
+        dx, dy = protocol.DIRECTIONS[player.aim_dir]
+        wall_bit = protocol.DIR_WALL_BITS[player.aim_dir]
+        cx, cy = player.x, player.y
+        hit_kind: str | None = None
+
+        # Index enemy units by tile for fast lookup
+        enemy_by_pos: dict[tuple[int, int], list[AIUnit]] = {}
+        for u in self.units:
+            if u.team == "ENEMY":
+                enemy_by_pos.setdefault((u.x, u.y), []).append(u)
+
+        for _ in range(8):
+            if self.walls[cy][cx] & wall_bit:
+                break
+            nx, ny = cx + dx, cy + dy
+            if not (0 <= nx < self.width and 0 <= ny < self.height):
+                break
+            cx, cy = nx, ny
+            pos = (cx, cy)
+
+            # Priority 1: Enemy AI unit
+            e_list = enemy_by_pos.get(pos)
+            if e_list:
+                target = e_list[0]
+                target.level -= 1
+                if target.level <= 0 and target in self.units:
+                    self.units.remove(target)
+                    player.kills += 1
+                    player.yellow_coins += 5.0
+                hit_kind = "enemy_unit"
+                break
+
+            # Priority 2: Enemy POI core tile (HP floor = 40.0 -> 2.0s standing reclaim)
+            poi = self._poi_by_core.get(pos)
+            if poi is not None and poi.owner == "ENEMY":
+                if poi.hp > 40.0:
+                    poi.hp = max(40.0, poi.hp - 15.0)
+                hit_kind = "enemy_poi"
+                break
+
+            # Priority 3: Enemy infected tile (destroys + Enemy supply cut-off BFS)
+            if pos in self.enemy_tiles:
+                self._destroy_enemy_tile(pos)
+                player.tiles_cleansed += 1
+                player.yellow_coins += 1.0
+                hit_kind = "enemy_tile"
+                break
+
+        return [
+            {
+                "kind": "LASER_FIRED",
+                "player_id": player.player_id,
+                "x0": player.x,
+                "y0": player.y,
+                "x1": cx,
+                "y1": cy,
+                "hit": hit_kind,
+            }
+        ]
+
+    def apply_use_medkit(self, player_id: str, now: float | None = None) -> list[dict[str, Any]]:
+        if self.finished:
+            return []
+        self._sync_clock(now)
+        if self._countdown_remaining() > 0.0:
+            return []
+        player = self._players_by_id.get(player_id)
+        if (
+            player is None
+            or player.knocked_out
+            or player.medkit_cd > 0.0
+            or player.yellow_coins < 100.0
+            or player.red_coins < 1
+        ):
+            return []
+        ally_pois = [p for p in self.pois if p.owner == "ALLY"]
+        if not ally_pois:
+            return []
+
+        nearest = min(ally_pois, key=lambda p: (abs(p.x - player.x) + abs(p.y - player.y), p.id))
+        player.yellow_coins -= 100.0
+        player.red_coins -= 1
+        player.medkit_cd = 30.0
+        self.heal_bubbles.append(
+            HealBubble(x=nearest.x, y=nearest.y, radius=2, remaining_sec=10.0, heal_per_sec=15.0, created_at=self._last_now)
+        )
+        return [{"kind": "MEDKIT_USED", "player_id": player.player_id, "x": nearest.x, "y": nearest.y, "poi_id": nearest.id}]
+
+    def apply_revive(self, player_id: str, now: float | None = None) -> list[dict[str, Any]]:
+        if self.finished:
+            return []
+        self._sync_clock(now)
+        player = self._players_by_id.get(player_id)
+        if player is None or not player.knocked_out or player.lives <= 0:
+            return []
+
+        ally_pois = [p for p in self.pois if p.owner == "ALLY"]
+        if ally_pois:
+            dest = min(ally_pois, key=lambda p: (abs(p.x - player.x) + abs(p.y - player.y), p.id))
+            player.x, player.y = dest.x, dest.y
+        else:
+            player.x, player.y = player.home_x, player.home_y
+
+        player.lives -= 1
+        player.knocked_out = False
+        player.hp = player.max_hp
+        player.can_paint = True
+        self._ff_dirty = True
+        return [{"kind": "PLAYER_REVIVED", "player_id": player.player_id, "mode": "life"}]
+
+    def tick(self, now: float | None = None) -> list[dict[str, Any]]:
+        if self.finished:
+            return []
+        cur = self._sync_clock(now)
+        prev_sim = self._last_sim_now
+        dt = max(0.0, cur - prev_sim)
+        self._last_sim_now = cur
+
+        if self._countdown_remaining() > 0.0:
+            return []
+        if dt <= 0.0:
+            self._check_end_conditions()
+            return []
+
+        events: list[dict[str, Any]] = []
+        ally_poi_count = sum(1 for p in self.pois if p.owner == "ALLY")
+        enemy_poi_count = sum(1 for p in self.pois if p.owner == "ENEMY")
+
+        # 1. Player cooldowns, passive yellow coin income, enemy-tile DoT, and heal bubbles
+        for p in self.players:
+            if p.reload_cd > 0.0:
+                p.reload_cd = max(0.0, p.reload_cd - dt)
+            if p.medkit_cd > 0.0:
+                p.medkit_cd = max(0.0, p.medkit_cd - dt)
+            if not p.knocked_out:
+                p.yellow_coins += max(1, ally_poi_count) * 1.0 * dt
+                if (p.x, p.y) in self.enemy_tiles:
+                    self._damage_player(p, 10.0 * dt, events)
+
+        if self.finished:
+            return events
+
+        active_bubbles: list[HealBubble] = []
+        for b in self.heal_bubbles:
+            bubble_dt = max(0.0, cur - max(prev_sim, b.created_at))
+            eff_dt = min(bubble_dt, b.remaining_sec)
+            if eff_dt > 0.0:
+                for p in self.players:
+                    if not p.knocked_out and max(abs(p.x - b.x), abs(p.y - b.y)) <= b.radius:
+                        p.hp = min(p.max_hp, p.hp + b.heal_per_sec * eff_dt)
+            b.remaining_sec -= bubble_dt
+            if b.remaining_sec > 1e-6:
+                active_bubbles.append(b)
+        self.heal_bubbles = active_bubbles
+
+        # 2. Standing POI capture & per-POI AI spawn timers
+        living_by_poi: dict[int, list[GDPlayerState]] = {}
+        for p in self.players:
+            if not p.knocked_out:
+                poi = self._poi_by_tile.get((p.x, p.y))
+                if poi is not None:
+                    living_by_poi.setdefault(poi.id, []).append(p)
+
+        ally_unit_count = sum(1 for u in self.units if u.team == "ALLY")
+        poi_enemy_count = sum(1 for u in self.units if u.team == "ENEMY" and u.source == "poi")
+        stray_enemy_count = sum(1 for u in self.units if u.team == "ENEMY" and u.source == "stray")
+
+        for poi in self.pois:
+            capturers = living_by_poi.get(poi.id, [])
+            if poi.owner == "NEUTRAL":
+                if capturers:
+                    poi.capturing_team = "ALLY"
+                    poi.capture_progress = min(100.0, poi.capture_progress + 20.0 * dt)
+                    if poi.capture_progress >= 100.0:
+                        self._flip_poi_to_ally(poi, capturers, events)
+                        ally_poi_count += 1
+                else:
+                    poi.capturing_team = None
+            elif poi.owner == "ENEMY":
+                if capturers:
+                    poi.hp = max(0.0, poi.hp - 20.0 * dt)
+                    if poi.hp <= 0.0:
+                        self._flip_poi_to_ally(poi, capturers, events)
+                        ally_poi_count += 1
+                        enemy_poi_count -= 1
+                        continue
+                poi.spawn_timer += dt
+                if poi.spawn_timer >= 30.0:
+                    poi.spawn_timer -= 30.0
+                    if poi_enemy_count < 8 * max(1, enemy_poi_count):
+                        role = "ATTACKER" if self.rng.random() < self.attacker_probability() else "CAPTURER"
+                        self._spawn_unit(
+                            team="ENEMY",
+                            x=poi.x,
+                            y=poi.y,
+                            level=self.enemy_unit_level,
+                            role=role,
+                            source="poi",
+                        )
+                        poi_enemy_count += 1
+            elif poi.owner == "ALLY":
+                poi.spawn_timer += dt
+                if poi.spawn_timer >= 30.0:
+                    poi.spawn_timer -= 30.0
+                    if ally_unit_count < 5 * max(1, ally_poi_count):
+                        self._spawn_unit(team="ALLY", x=poi.x, y=poi.y, level=1, role="ALLY", source="poi")
+                        ally_unit_count += 1
+
+        if self.finished:
+            return events
+
+        # 3. Neoplasm pulsating spread (every 1.0s)
+        self._spread_accum += dt
+        while self._spread_accum >= 1.0:
+            self._spread_accum -= 1.0
+            self._spread_neoplasm()
+
+        # 4. Stray infected-tile batch spawn (Level 1 only, separate cap 40, every 45..60s)
+        self._stray_spawn_timer -= dt
+        if self._stray_spawn_timer <= 0.0:
+            self._stray_spawn_timer = self.rng.uniform(45.0, 60.0)
+            if self.enemy_tiles and stray_enemy_count < 40:
+                infected_ratio = len(self.enemy_tiles) / max(1, self.total_floor_tiles)
+                diff_mult = {protocol.GD_DIFF_EASY: 0.7, protocol.GD_DIFF_MEDIUM: 1.0, protocol.GD_DIFF_HARD: 1.35}[self.difficulty]
+                batch = max(3, min(20, round((3 + 17 * min(1.0, infected_ratio * 2.5)) * diff_mult)))
+                to_spawn = min(batch, 40 - stray_enemy_count)
+                infected_list = list(self.enemy_tiles)
+                atk_prob = self.attacker_probability()
+                for _ in range(to_spawn):
+                    sx, sy = self.rng.choice(infected_list)
+                    role = "ATTACKER" if self.rng.random() < atk_prob else "CAPTURER"
+                    self._spawn_unit(team="ENEMY", x=sx, y=sy, level=1, role=role, source="stray")
+                    stray_enemy_count += 1
+
+        # 5. Periodic red coin spawns (every 20s up to cap)
+        self._red_coin_timer += dt
+        if self._red_coin_timer >= 20.0:
+            self._red_coin_timer -= 20.0
+            if len(self.red_coins) < max(4, self._initial_player_count * 2):
+                self._spawn_red_coin()
+
+        # 6. Refresh multi-source BFS flow fields & step active AI units in O(1) each
+        if self.units:
+            self._refresh_flow_fields(dt)
+            for unit in list(self.units):
+                if unit not in self.units or self.finished:
+                    continue
+                unit.move_accum += dt * unit.speed
+                while unit.move_accum >= 1.0 and unit in self.units and not self.finished:
+                    unit.move_accum -= 1.0
+                    if unit.team == "ALLY":
+                        field = self._ff_enemy_tiles if self._ff_enemy_tiles is not None else self._ff_enemy_units
+                        self._step_unit_on_field(unit, field)
+                    else:
+                        if unit.role == "ATTACKER":
+                            field = self._ff_living_players if self._ff_living_players is not None else self._ff_non_enemy_pois
+                        else:
+                            field = self._ff_non_enemy_pois
+                        self._step_unit_on_field(unit, field)
+                    self._resolve_unit_interactions(unit, events)
+
+        self._check_end_conditions()
+        return events
+
+    def get_initial_payload(self) -> dict[str, Any]:
+        return {
+            "type": "GAME_START",
+            "gamemode": self.gamemode,
+            "grid_size": self.width,
+            "walls": self.walls,
+            "start_tile": None,
+            "exit_tile": None,
+            "duration_sec": 0,
+            "countdown_sec": round(self._countdown_remaining(), 2),
+            "initial_painted": [],
+            "gd_init": {
+                "difficulty": self.difficulty,
+                "pois": [poi.to_dict() for poi in self.pois],
+                "ally_tiles": [[x, y] for x, y in sorted(self.ally_tiles)],
+                "enemy_tiles": [[x, y] for x, y in sorted(self.enemy_tiles)],
+                "max_enemy_level": self.max_enemy_level,
+            },
+            "state": self.get_state_payload(clear_deltas=True),
+        }
+
+    def get_state_payload(
+        self,
+        events: list[dict[str, Any]] | None = None,
+        clear_deltas: bool = True,
+    ) -> dict[str, Any]:
+        ally_added = [[x, y] for x, y in sorted(self._delta_ally_added)]
+        ally_removed = [[x, y] for x, y in sorted(self._delta_ally_removed)]
+        enemy_added = [[x, y] for x, y in sorted(self._delta_enemy_added)]
+        enemy_removed = [[x, y] for x, y in sorted(self._delta_enemy_removed)]
+        if clear_deltas:
+            self._delta_ally_added.clear()
+            self._delta_ally_removed.clear()
+            self._delta_enemy_added.clear()
+            self._delta_enemy_removed.clear()
+
+        return {
+            "type": "STATE_UPDATE",
+            "remaining_sec": 0.0,
+            "countdown_sec": round(self._countdown_remaining(), 2),
+            "elapsed_ms": self._elapsed_ms(),
+            "players": [
+                {
+                    "player_id": p.player_id,
+                    "username": p.username,
+                    "slot": p.slot,
+                    "x": p.x,
+                    "y": p.y,
+                    "score": p.kills * 10 + p.pois_captured * 25 + p.tiles_cleansed + p.revives * 15,
+                    "escaped": False,
+                    "escape_ms": None,
+                    "hp": round(p.hp, 1),
+                    "lives": p.lives,
+                    "knocked_out": p.knocked_out,
+                    "aim_dir": p.aim_dir,
+                    "reload_cd": round(p.reload_cd, 2),
+                    "yellow_coins": int(p.yellow_coins),
+                    "red_coins": p.red_coins,
+                    "medkit_cd": round(p.medkit_cd, 1),
+                    "can_paint": p.can_paint,
+                    "kills": p.kills,
+                    "tiles_cleansed": p.tiles_cleansed,
+                    "pois_captured": p.pois_captured,
+                    "revives": p.revives,
+                }
+                for p in self.players
+            ],
+            "fruits": [],
+            "waves_left": 0,
+            "unpainted_left": 0,
+            "finished": self.finished,
+            "finish_reason": self.finish_reason,
+            "events": list(events or []),
+            "gd": {
+                "pois": [poi.to_dict() for poi in self.pois],
+                "ally_added": ally_added,
+                "ally_removed": ally_removed,
+                "enemy_added": enemy_added,
+                "enemy_removed": enemy_removed,
+                "units": [
+                    [u.uid, 0 if u.team == "ALLY" else 1, u.level, u.x, u.y, u.prev_x, u.prev_y, round(u.speed, 2)]
+                    for u in self.units
+                ],
+                "red_coins": [
+                    [cid, cx, cy]
+                    for (cx, cy), cid in sorted(self.red_coins.items(), key=lambda kv: kv[1])
+                ],
+                "heal_bubbles": [
+                    [b.x, b.y, b.radius, round(b.remaining_sec, 1)]
+                    for b in self.heal_bubbles
+                ],
+                "enemy_level": self.enemy_unit_level,
+                "attacker_pct": int(round(self.attacker_probability() * 100)),
+                "max_enemy_level": self.max_enemy_level,
+            },
+        }
+
+    def get_game_over_payload(self) -> dict[str, Any]:
+        ordered = sorted(
+            self.players,
+            key=lambda p: (
+                -(p.kills * 10 + p.pois_captured * 25 + p.tiles_cleansed + p.revives * 15),
+                p.username,
+                p.slot,
+            ),
+        )
+        leaderboard = [
+            {
+                "rank": idx,
+                "player_id": p.player_id,
+                "username": p.username,
+                "slot": p.slot,
+                "score": p.kills * 10 + p.pois_captured * 25 + p.tiles_cleansed + p.revives * 15,
+                "kills": p.kills,
+                "tiles_cleansed": p.tiles_cleansed,
+                "pois_captured": p.pois_captured,
+                "revives": p.revives,
+                "hp": round(p.hp, 1),
+                "knocked_out": p.knocked_out,
+            }
+            for idx, p in enumerate(ordered, start=1)
+        ]
+        return {
+            "type": "GAME_OVER",
+            "gamemode": self.gamemode,
+            "reason": self.finish_reason,
+            "winner": self.winner or "ENEMY",
+            "duration_sec": round(self._elapsed_ms() / 1000.0, 2),
+            "leaderboard": leaderboard,
+        }

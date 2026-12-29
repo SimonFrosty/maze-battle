@@ -123,6 +123,25 @@ class GameClient:
             raise protocol.ProtocolError("VALIDATION_ERROR", f"Invalid move direction: {direction!r}")
         self._enqueue({"type": "MOVE", "direction": direction})
 
+    def send_aim(self, direction: str) -> None:
+        if direction not in protocol.DIRECTIONS:
+            raise protocol.ProtocolError("VALIDATION_ERROR", f"Invalid aim direction: {direction!r}")
+        self._enqueue({"type": "AIM", "direction": direction})
+
+    def send_shoot(self, direction: str | None = None) -> None:
+        pkt: dict[str, Any] = {"type": "SHOOT"}
+        if direction is not None:
+            if direction not in protocol.DIRECTIONS:
+                raise protocol.ProtocolError("VALIDATION_ERROR", f"Invalid shoot direction: {direction!r}")
+            pkt["direction"] = direction
+        self._enqueue(pkt)
+
+    def send_use_medkit(self) -> None:
+        self._enqueue({"type": "USE_MEDKIT"})
+
+    def send_revive(self) -> None:
+        self._enqueue({"type": "REVIVE"})
+
     def send_update_settings(self, settings: dict[str, Any], dev_mode: bool = False) -> None:
         self._enqueue({"type": "UPDATE_SETTINGS", "settings": settings, "dev_mode": bool(dev_mode)})
 

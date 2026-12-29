@@ -140,12 +140,20 @@ class ProtocolContractTests(unittest.TestCase):
             ["TILES COLORING", "ESCAPE MASTER", "BULLET ATTACK", "HIDE AND SEEK", "GROUND DEFENSE"],
         )
         self.assertEqual(protocol.VALID_GAMEMODES, set(expected_ids))
-        self.assertEqual(protocol.PLAYABLE_GAMEMODES, {protocol.MODE_TILES, protocol.MODE_ESCAPE})
+        self.assertEqual(
+            protocol.PLAYABLE_GAMEMODES,
+            {protocol.MODE_TILES, protocol.MODE_ESCAPE, protocol.MODE_GROUND},
+        )
 
         self.assertTrue(protocol.is_playable_gamemode(protocol.MODE_TILES))
         self.assertTrue(protocol.is_playable_gamemode(protocol.MODE_ESCAPE))
-        for mode in (protocol.MODE_BULLET, protocol.MODE_HIDE, protocol.MODE_GROUND, "UNKNOWN_MODE"):
+        self.assertTrue(protocol.is_playable_gamemode(protocol.MODE_GROUND))
+        for mode in (protocol.MODE_BULLET, protocol.MODE_HIDE, "UNKNOWN_MODE"):
             self.assertFalse(protocol.is_playable_gamemode(mode))
+
+        self.assertEqual(protocol.min_players_for_gamemode(protocol.MODE_GROUND), 1)
+        for mode in (protocol.MODE_TILES, protocol.MODE_ESCAPE, protocol.MODE_BULLET, protocol.MODE_HIDE):
+            self.assertEqual(protocol.min_players_for_gamemode(mode), 2)
 
         self.assertEqual(protocol.max_players_for_gamemode(protocol.MODE_TILES), 6)
         for mode in (protocol.MODE_ESCAPE, protocol.MODE_BULLET, protocol.MODE_HIDE, protocol.MODE_GROUND):
@@ -175,6 +183,88 @@ class ProtocolContractTests(unittest.TestCase):
         self.assertIn("ABORT_GAME", protocol.ALLOWED_CLIENT_TYPES)
         pkt = protocol.parse_packet(json.dumps({"type": "ABORT_GAME"}), protocol.ALLOWED_CLIENT_TYPES)
         self.assertEqual(pkt["type"], "ABORT_GAME")
+
+    def test_ground_defense_lobby_settings_and_packet_validation(self):
+        self.assertEqual(protocol.GD_MIN_GRID, 35)
+        self.assertEqual(protocol.GD_MIN_NEUTRAL_POIS, 3)
+        self.assertEqual(protocol.GD_MAX_NEUTRAL_POIS, 9)
+        self.assertEqual(
+            protocol.VALID_GD_DIFFICULTIES,
+            {protocol.GD_DIFF_EASY, protocol.GD_DIFF_MEDIUM, protocol.GD_DIFF_HARD},
+        )
+        defaults = protocol.default_lobby_settings()
+        self.assertEqual(defaults["gd_difficulty"], protocol.GD_DIFF_MEDIUM)
+        self.assertEqual(defaults["gd_neutral_pois"], 5)
+
+        # Ground Defense enforces grid_size >= 35 (up to 50 normal, 100 dev)
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_lobby_settings({"gamemode": protocol.MODE_GROUND, "grid_size": 34}, dev_mode=False)
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_lobby_settings({"gamemode": protocol.MODE_GROUND, "grid_size": 34}, dev_mode=True)
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.validate_lobby_settings({"gamemode": protocol.MODE_GROUND, "grid_size": 51}, dev_mode=False)
+
+        cfg = protocol.validate_lobby_settings(
+            {
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 40,
+                "gd_difficulty": protocol.GD_DIFF_HARD,
+                "gd_neutral_pois": 7,
+            },
+            dev_mode=False,
+        )
+        self.assertEqual(cfg["grid_size"], 40)
+        self.assertEqual(cfg["gd_difficulty"], protocol.GD_DIFF_HARD)
+        self.assertEqual(cfg["gd_neutral_pois"], 7)
+
+        cfg_dev = protocol.validate_lobby_settings(
+            {"gamemode": protocol.MODE_GROUND, "grid_size": 80, "gd_difficulty": protocol.GD_DIFF_EASY, "gd_neutral_pois": 3},
+            dev_mode=True,
+        )
+        self.assertEqual(cfg_dev["grid_size"], 80)
+
+        for bad_raw in (
+            {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_difficulty": "NIGHTMARE"},
+            {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_neutral_pois": 2},
+            {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_neutral_pois": 10},
+            {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_neutral_pois": True},
+        ):
+            with self.subTest(bad_raw=bad_raw):
+                with self.assertRaises(protocol.ProtocolError):
+                    protocol.validate_lobby_settings(bad_raw)
+
+        # Ground Defense client packets: AIM, SHOOT, USE_MEDKIT, REVIVE
+        for pkt_type in ("AIM", "SHOOT", "USE_MEDKIT", "REVIVE"):
+            self.assertIn(pkt_type, protocol.ALLOWED_CLIENT_TYPES)
+
+        self.assertEqual(
+            protocol.parse_packet(json.dumps({"type": "AIM", "direction": "LEFT"}), protocol.ALLOWED_CLIENT_TYPES)["direction"],
+            "LEFT",
+        )
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.parse_packet(json.dumps({"type": "AIM", "direction": "DIAGONAL"}), protocol.ALLOWED_CLIENT_TYPES)
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.parse_packet(json.dumps({"type": "AIM"}), protocol.ALLOWED_CLIENT_TYPES)
+
+        self.assertEqual(
+            protocol.parse_packet(json.dumps({"type": "SHOOT"}), protocol.ALLOWED_CLIENT_TYPES)["type"],
+            "SHOOT",
+        )
+        self.assertEqual(
+            protocol.parse_packet(json.dumps({"type": "SHOOT", "direction": "UP"}), protocol.ALLOWED_CLIENT_TYPES)["direction"],
+            "UP",
+        )
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.parse_packet(json.dumps({"type": "SHOOT", "direction": "INVALID"}), protocol.ALLOWED_CLIENT_TYPES)
+
+        self.assertEqual(
+            protocol.parse_packet(json.dumps({"type": "USE_MEDKIT"}), protocol.ALLOWED_CLIENT_TYPES)["type"],
+            "USE_MEDKIT",
+        )
+        self.assertEqual(
+            protocol.parse_packet(json.dumps({"type": "REVIVE"}), protocol.ALLOWED_CLIENT_TYPES)["type"],
+            "REVIVE",
+        )
 
 
 if __name__ == "__main__":

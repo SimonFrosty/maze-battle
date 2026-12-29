@@ -40,6 +40,7 @@ GAMEMODE_CATALOG = (
         "id": MODE_TILES,
         "name": "TILES COLORING",
         "playable": True,
+        "min_players": MIN_PLAYERS,
         "max_players": TILES_MAX_PLAYERS,
         "summary": "Paint floor tiles & collect fruit waves.",
     },
@@ -47,6 +48,7 @@ GAMEMODE_CATALOG = (
         "id": MODE_ESCAPE,
         "name": "ESCAPE MASTER",
         "playable": True,
+        "min_players": MIN_PLAYERS,
         "max_players": MAX_PLAYERS,
         "summary": "Race from BLUE start to GREEN exit.",
     },
@@ -54,6 +56,7 @@ GAMEMODE_CATALOG = (
         "id": MODE_BULLET,
         "name": "BULLET ATTACK",
         "playable": False,
+        "min_players": MIN_PLAYERS,
         "max_players": MAX_PLAYERS,
         "summary": "Coming soon — unplayable in this version.",
     },
@@ -61,26 +64,42 @@ GAMEMODE_CATALOG = (
         "id": MODE_HIDE,
         "name": "HIDE AND SEEK",
         "playable": False,
+        "min_players": MIN_PLAYERS,
         "max_players": MAX_PLAYERS,
         "summary": "Coming soon — unplayable in this version.",
     },
     {
         "id": MODE_GROUND,
         "name": "GROUND DEFENSE",
-        "playable": False,
+        "playable": True,
+        "min_players": 1,
         "max_players": MAX_PLAYERS,
-        "summary": "Coming soon — unplayable in this version.",
+        "summary": "Co-op PvE base defense against spreading neoplasm & AI waves.",
     },
 )
 
 VALID_GAMEMODES = {m["id"] for m in GAMEMODE_CATALOG}
 PLAYABLE_GAMEMODES = {m["id"] for m in GAMEMODE_CATALOG if m["playable"]}
+GAMEMODE_MIN_PLAYERS = {m["id"]: m["min_players"] for m in GAMEMODE_CATALOG}
 GAMEMODE_MAX_PLAYERS = {m["id"]: m["max_players"] for m in GAMEMODE_CATALOG}
+
+GD_DIFF_EASY = "EASY"
+GD_DIFF_MEDIUM = "MEDIUM"
+GD_DIFF_HARD = "HARD"
+VALID_GD_DIFFICULTIES = {GD_DIFF_EASY, GD_DIFF_MEDIUM, GD_DIFF_HARD}
+GD_MIN_GRID = 35
+GD_MIN_NEUTRAL_POIS = 3
+GD_MAX_NEUTRAL_POIS = 9
 
 
 def is_playable_gamemode(gamemode: str) -> bool:
     """Return True only for gamemodes playable in this version."""
     return gamemode in PLAYABLE_GAMEMODES
+
+
+def min_players_for_gamemode(gamemode: str) -> int:
+    """Return per-gamemode minimum player count (1 for Ground Defense, 2 for others)."""
+    return GAMEMODE_MIN_PLAYERS.get(gamemode, MIN_PLAYERS)
 
 
 def max_players_for_gamemode(gamemode: str) -> int:
@@ -130,7 +149,19 @@ DIR_WALL_BITS = {
     "LEFT": WALL_LEFT,
 }
 
-ALLOWED_CLIENT_TYPES = {"JOIN", "MOVE", "UPDATE_SETTINGS", "START_GAME", "RETURN_LOBBY", "ABORT_GAME", "PING"}
+ALLOWED_CLIENT_TYPES = {
+    "JOIN",
+    "MOVE",
+    "AIM",
+    "SHOOT",
+    "USE_MEDKIT",
+    "REVIVE",
+    "UPDATE_SETTINGS",
+    "START_GAME",
+    "RETURN_LOBBY",
+    "ABORT_GAME",
+    "PING",
+}
 ALLOWED_SERVER_TYPES = {"WELCOME", "LOBBY_STATE", "GAME_START", "STATE_UPDATE", "GAME_OVER", "ERROR", "PONG"}
 
 _SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -244,6 +275,8 @@ def default_lobby_settings() -> dict[str, Any]:
         "respawn_interval_sec": 20,
         "fruits_per_wave": 1,
         "max_waves": 0,
+        "gd_difficulty": GD_DIFF_MEDIUM,
+        "gd_neutral_pois": 5,
     }
 
 
@@ -256,10 +289,14 @@ def validate_lobby_settings(raw: dict[str, Any], dev_mode: bool = False) -> dict
     if gamemode not in VALID_GAMEMODES:
         raise ProtocolError("VALIDATION_ERROR", f"Unsupported gamemode: {gamemode}")
 
-    grid_size = raw.get("grid_size", base["grid_size"])
+    default_grid = max(GD_MIN_GRID, base["grid_size"]) if gamemode == MODE_GROUND else base["grid_size"]
+    grid_size = raw.get("grid_size", default_grid)
     if not isinstance(grid_size, int) or isinstance(grid_size, bool):
         raise ProtocolError("VALIDATION_ERROR", "grid_size must be an integer.")
-    min_grid, max_grid = (10, 100) if dev_mode else (20, 50)
+    if gamemode == MODE_GROUND:
+        min_grid, max_grid = (GD_MIN_GRID, 100) if dev_mode else (GD_MIN_GRID, 50)
+    else:
+        min_grid, max_grid = (10, 100) if dev_mode else (20, 50)
     if not (min_grid <= grid_size <= max_grid):
         raise ProtocolError("VALIDATION_ERROR", f"grid_size must be between {min_grid} and {max_grid}.")
 
@@ -295,6 +332,21 @@ def validate_lobby_settings(raw: dict[str, Any], dev_mode: bool = False) -> dict
     else:
         per_wave = 1
 
+    gd_difficulty = raw.get("gd_difficulty", base["gd_difficulty"])
+    if gd_difficulty not in VALID_GD_DIFFICULTIES:
+        raise ProtocolError("VALIDATION_ERROR", f"Invalid gd_difficulty: {gd_difficulty}")
+
+    gd_neutral_pois = raw.get("gd_neutral_pois", base["gd_neutral_pois"])
+    if (
+        not isinstance(gd_neutral_pois, int)
+        or isinstance(gd_neutral_pois, bool)
+        or not (GD_MIN_NEUTRAL_POIS <= gd_neutral_pois <= GD_MAX_NEUTRAL_POIS)
+    ):
+        raise ProtocolError(
+            "VALIDATION_ERROR",
+            f"gd_neutral_pois must be an integer between {GD_MIN_NEUTRAL_POIS} and {GD_MAX_NEUTRAL_POIS}.",
+        )
+
     return {
         "gamemode": gamemode,
         "grid_size": grid_size,
@@ -305,6 +357,8 @@ def validate_lobby_settings(raw: dict[str, Any], dev_mode: bool = False) -> dict
         "respawn_interval_sec": interval,
         "fruits_per_wave": per_wave,
         "max_waves": min(5, max(0, (duration_sec - 1) // interval)) if respawn_fruits else 0,
+        "gd_difficulty": gd_difficulty,
+        "gd_neutral_pois": gd_neutral_pois,
     }
 
 
@@ -349,6 +403,12 @@ def parse_packet(raw: str | bytes, allowed_types: set[str]) -> dict[str, Any]:
     elif pkt_type == "MOVE":
         if data.get("direction") not in DIRECTIONS:
             raise ProtocolError("VALIDATION_ERROR", "Invalid move direction.")
+    elif pkt_type == "AIM":
+        if data.get("direction") not in DIRECTIONS:
+            raise ProtocolError("VALIDATION_ERROR", "Invalid aim direction.")
+    elif pkt_type == "SHOOT":
+        if "direction" in data and data["direction"] is not None and data["direction"] not in DIRECTIONS:
+            raise ProtocolError("VALIDATION_ERROR", "Invalid shoot direction.")
     elif pkt_type == "UPDATE_SETTINGS":
         if not isinstance(data.get("settings"), dict):
             raise ProtocolError("VALIDATION_ERROR", "UPDATE_SETTINGS requires a settings object.")

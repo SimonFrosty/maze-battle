@@ -549,13 +549,14 @@ class GameHostServer:
                     protocol.make_error_packet("MODE_UNAVAILABLE", "Selected gamemode is coming soon and not playable yet."),
                 )
                 return
+            min_p = protocol.min_players_for_gamemode(self.settings["gamemode"])
             cap = protocol.max_players_for_gamemode(self.settings["gamemode"])
-            if not (protocol.MIN_PLAYERS <= len(self._clients) <= cap):
+            if not (min_p <= len(self._clients) <= cap):
                 await self._send_json(
                     session.ws,
                     protocol.make_error_packet(
                         "NEED_MORE_PLAYERS",
-                        f"{protocol.MIN_PLAYERS} to {cap} connected players are required to start.",
+                        f"{min_p} to {cap} connected players are required to start.",
                     ),
                 )
                 return
@@ -600,12 +601,58 @@ class GameHostServer:
                 self._broadcast_state(events)
             if self.match is not None and self.match.finished:
                 self._finish_active_match(broadcast_game_over=True)
+            return
+
+        if pkt_type == "AIM":
+            if self.state != "IN_GAME" or self.match is None or self.match.finished:
+                return
+            if hasattr(self.match, "apply_aim") and self.match.apply_aim(session.player_id, pkt["direction"]):
+                self._broadcast_state([])
+            return
+
+        if pkt_type == "SHOOT":
+            if self.state != "IN_GAME" or self.match is None or self.match.finished:
+                return
+            if hasattr(self.match, "apply_shoot"):
+                events = self.match.apply_shoot(session.player_id, pkt.get("direction"))
+                if events or self.match.finished:
+                    self._broadcast_state(events)
+                if self.match is not None and self.match.finished:
+                    self._finish_active_match(broadcast_game_over=True)
+            return
+
+        if pkt_type == "USE_MEDKIT":
+            if self.state != "IN_GAME" or self.match is None or self.match.finished:
+                return
+            if hasattr(self.match, "apply_use_medkit"):
+                events = self.match.apply_use_medkit(session.player_id)
+                if events:
+                    self._broadcast_state(events)
+            return
+
+        if pkt_type == "REVIVE":
+            if self.state != "IN_GAME" or self.match is None or self.match.finished:
+                return
+            if hasattr(self.match, "apply_revive"):
+                events = self.match.apply_revive(session.player_id)
+                if events or self.match.finished:
+                    self._broadcast_state(events)
+                if self.match is not None and self.match.finished:
+                    self._finish_active_match(broadcast_game_over=True)
 
     def _start_match(self) -> None:
         self._cancel_tick_task()
         players = self._players_list()
         if self._match_factory is not None:
             match = self._match_factory(dict(self.settings), players)
+        elif self.settings["gamemode"] == protocol.MODE_GROUND:
+            import ground_defense_engine
+
+            match = ground_defense_engine.GroundDefenseMatch(
+                dict(self.settings),
+                players,
+                countdown_sec=protocol.COUNTDOWN_SEC,
+            )
         else:
             import maze_engine
 

@@ -274,8 +274,8 @@ class MazeMatch:
         self.rng = random.Random(seed)
         self.settings = dict(settings)
         self.gamemode: str = self.settings.get("gamemode", protocol.MODE_TILES)
-        if self.gamemode not in protocol.PLAYABLE_GAMEMODES:
-            raise ValueError(f"Unsupported or unplayable gamemode: {self.gamemode!r}")
+        if self.gamemode not in (protocol.MODE_TILES, protocol.MODE_ESCAPE):
+            raise ValueError(f"Unsupported or unplayable gamemode for MazeMatch: {self.gamemode!r}")
 
         max_players = protocol.max_players_for_gamemode(self.gamemode)
         if not (1 <= len(players) <= max_players):
