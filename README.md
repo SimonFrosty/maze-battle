@@ -1,6 +1,6 @@
-# Maze Battle (v1.2.0)
+# Maze Battle (v1.3.8)
 
-A stateless top-down 2D multiplayer maze game (**2–6 players** in **Tiles Coloring**, **2–9 players** in **Escape Master**, plus upcoming **Bullet Attack**, **Hide and Seek**, and **Ground Defense** lobby previews) built with Python 3.12, `pygame-ce`, and `websockets`, plus an instant browser edition. Styled with an **8-bit pixel font** and minimalist retro CLI aesthetics (connected white-line walls, distinct colored geometric player shapes, softer painted trails with standing-tile highlights, an osu!-style animated right-hand live leaderboard, host mid-match `[ ABORT GAME ]`, 3-second animated countdown, red `YOU` spawn callout, and snappy fruit spawn/pickup bump animations). Supports zero-account overseas play over TLS-encrypted Cloudflare Quick Tunnels (`wss://`) as well as instant Local/LAN rooms.
+A stateless top-down 2D multiplayer maze game (**2–6 players** in **Tiles Coloring**, **2–9 players** in **Escape Master**, **1–9 players** co-op in **Ground Defense**, plus upcoming **Bullet Attack** and **Hide and Seek** lobby previews) built with Python 3.12, `pygame-ce`, and `websockets`, plus a zero-install browser edition. Styled with bundled **8-bit pixel fonts** and minimalist retro CLI aesthetics (connected white-line walls, 9 distinct colored player shapes, softer painted trails with standing-tile highlights, an osu!-style animated right-hand live leaderboard, host mid-match `[ ABORT GAME ]`, 3-second animated countdown, red `YOU` spawn callout, DaVinci-style AI/pulse animations, and cascading tile-rip destruction). Supports zero-account overseas play over TLS-encrypted Cloudflare Quick Tunnels (`wss://`) as well as instant Local/LAN rooms.
 
 ---
 
@@ -28,7 +28,7 @@ Every launch starts fresh (stateless):
 1. Enter a **Username** (`1–16` characters).
 2. **Host a Room:** Click **`[ HOST NEW ROOM ]`**.
    - Automatically spins up a localhost-only WebSocket server (`127.0.0.1`) and an outbound TLS 1.3 Cloudflare Quick Tunnel (`MB1-<slug>-<token>`). Zero router port-forwarding and zero cloud account required.
-   - Click **`[ COPY CODE ]`** and send the Room Code to friends (`2–6` players for Tiles Coloring, `2–9` players for Escape Master).
+   - Click **`[ COPY CODE ]`** and send the Room Code to friends (`2–6` players for Tiles Coloring, `2–9` for Escape Master, `1–9` for Ground Defense).
    - *(Testing 2+ windows on the same PC? Toggle/copy the `MBL-127.0.0.1:<port>-<token>` Local Code shown in the lobby.)*
 3. **Join a Room:** Paste the host's Room Code into **`ROOM CODE`** (`Ctrl+V` or **`[ PASTE ]`**) and click **`[ JOIN ROOM ]`**.
 
@@ -36,7 +36,7 @@ Every launch starts fresh (stateless):
 
 ## Gamemodes & Controls
 
-- **Movement:** **`W A S D`** or **Arrow Keys** (**tap-only**: 1 key tap moves 1 tile; holding a key does not auto-repeat). Press **`ESC` twice** quickly to leave an active match (or, as Host, click the bottom-left **`[ ABORT GAME ]`** button to cancel the match and send everyone straight back to the Room Lobby). Players can pass through each other so narrow 1-tile corridors never deadlock.
+- **Movement:** **`W A S D`** (and **Arrow Keys** in Tiles Coloring & Escape Master) — tap for crisp 1-tile steps or hold (`0.18s` delay → **`7 tiles/s`**) across all gamemodes. Press **`ESC` twice** quickly to leave an active match (or, as Host, click the bottom-left **`[ ABORT GAME ]`** button to cancel the match and send everyone straight back to the Room Lobby). Players can pass through each other so narrow 1-tile corridors never deadlock.
 - **Countdown, Spawn Callout & Live Leaderboard:** Every match opens with a **3-second animated countdown** and a bold **red `YOU` spawn callout** highlighting your starting tile before movement unlocks, while a minimalist **osu!-style right-hand live leaderboard** smoothly animates rank swaps and scores (`1st` Gold, `2nd` Silver, `3rd` Bronze, `4th+` White).
 - **Player Identities & Edge-Wall Grid:** Every cell in the `N x N` table is walkable and evenly sized, with fully connected white walls along tile borders. All 9 player shapes render with team-color fill and a crisp white outline over softer (`0.42`) painted color trails.
 
@@ -52,13 +52,21 @@ Every launch starts fresh (stateless):
 - An upward timer runs hidden in the background. When you reach the GREEN exit, bold green **`ESCAPED`** and smaller yellow **`Waiting for other players`** appear at the top while you spectate remaining players live.
 - Match ends when all active players escape or time expires, revealing exact escape times fastest-first on the Leaderboard (with shared competition ranks on ties).
 
-### 3. Upcoming Gamemodes (`[ COMING SOON ]`)
-- **Bullet Attack**, **Hide and Seek**, and **Ground Defense** appear in the Lobby gamemode selector as unplayable previews while their rules are being designed.
+### 3. Ground Defense (1–9 Players Co-Op)
+- **Co-Op Territory & Base Defense (`35×35+`):** Team up across **Easy (`3v1`)**, **Medium (`3v2`)**, and **Hard (`2v3`)** non-mirrored mazes with a central `5×5` HQ and `3×3` bases. Capturing any Enemy or Ally base passes through a mandatory **`NEUTRAL`** state first, pruning severed supply lines immediately.
+- **Combat Controls:** Move with **`W A S D`** (`0.18s → 7 tiles/s` hold), aim with **Mouse Aim** (or **Arrow Keys**), and fire your laser with **Left Mouse Button** or **`Space`** (rapid tap/click up to `10 shots/s`, held auto-fire `3 shots/s`; jammed while standing on green infected tiles).
+- **Enemy AI, Pulses & Visuals:** Multi-source O(1) flow-field AI units feature independent **per-POI timed leveling (`L1 → L5`)**, a dynamic **`10% → 70%`** Attacker/Capturer pressure ratio, and Ally-scaled frontier stray waves (cap `50`). Enemy bases emit rolling **`1.12×` swell** neoplasm pulses with graceful afterglow tail-outs; DaVinci-style spawn/zip/death animations and **cascading BFS tile-rip destruction** animate combat and severed supply lines on both Desktop and Web.
+- **Shared Economy, Shop & Squad HUD:** Passive yellow coins (`+1/s` per Ally POI, `+2/s` for center HQ, split evenly across squad) plus red coin waves fund the **Medkit** (`50Y + 1R`, `30s` cooldown, `22.5 HP/s` through-wall heal, hotkey **`1`**) and uncapped **Reinforcement** (`120Y`, `10s` cooldown, drops **`×6` Level-1 Ally units** on the nearest owned blue tiles around you, hotkey **`2`**), backed by KO/rescue, life-based `[ REVIVE ]`, enlarged 8-bit HP bars, and a responsive `SQUAD` sidebar.
+
+### 4. Upcoming Gamemodes (`[ COMING SOON ]`)
+- **Bullet Attack** and **Hide and Seek** appear in the Lobby gamemode selector as unplayable previews while their rules are being designed.
 
 ### Secret `DEVELOPER` Mode
 Type **`DEVELOPER`** while on the Title or Lobby screen (outside active text typing, e.g., click the background or lobby and type `D-E-V-E-L-O-P-E-R`) to unlock Developer Mode for the rest of that session:
 - Maze sizes from **`10x10` up to `100x100`**
 - Custom wall density up to **`85%`** hard cap (still 100% path-guaranteed)
+- Lobby **`MAZE GEN: [ V1 ] [ V2 (EXP) ]`** toggle across all 3 playable modes (`V1` default vs. strictly 1-tile-wide low-crossroad pure-DFS experimental generator)
+- Collapsible in-game **`[ DEV ]`** (`F3` / `` ` ``) live 10-metric telemetry console in Ground Defense
 - Custom fruit respawn interval (**`10s` to `5m`**) and fruits per wave (**`1` to `10`**)
 
 ---
@@ -69,12 +77,14 @@ Type **`DEVELOPER`** while on the Title or Lobby screen (outside active text typ
 |---|---|
 | Run game | `cmd /c "D:\antigravity\maze battle\run.bat"` |
 | Check for updates manually | `cmd /c "D:\antigravity\maze battle\update.bat"` |
-| Run full test suite (75 tests) | `D:\antigravity\shared_env\Scripts\python.exe -m unittest discover -s "D:\antigravity\maze battle\tests" -t "D:\antigravity\maze battle" -p "test_*.py" -v` |
+| Run full test suite (140 tests) | `D:\antigravity\shared_env\Scripts\python.exe -m unittest discover -s "D:\antigravity\maze battle\tests" -t "D:\antigravity\maze battle" -p "test_*.py" -v` |
 
 ## Architecture
-- `protocol.py` — Room Code (`MB1-` / `MBL-`) codec, 64-bit HMAC token auth, strict `4 KB` finite-JSON packet validator, and `VERSION` reader.
-- `maze_engine.py` — Steiner-backbone + Growing-Tree maze generator with 100% BFS reachability and dual-gamemode state machine.
-- `net_host.py` / `net_client.py` — Authoritative 20 Hz `websockets.asyncio` localhost host, `host_secret` privilege separation, connection/rate caps, and `cloudflared` Quick Tunnel manager.
-- `auto_updater.py` / `update.ps1` / `update.bat` — Hardened GitHub release checker & ZipSlip-safe updater with `2.5s` offline fallback and dirty-repo guard.
-- `ui_app.py` / `main.py` — 60 FPS CLI/8-bit-styled `pygame` renderer with cached wall & painted-tile surfaces and pre-launch update check.
-- Architecture rationale: see [ADR-001](docs/decisions/ADR-001-quick-tunnel-room-code-networking.md) and [SPEC.md](SPEC.md).
+- `protocol.py` — Room Code (`MB1-` / `MBL-`) codec, 64-bit HMAC token auth, strict `4 KB` finite-JSON packet validator, gamemode catalog, and `VERSION` reader.
+- `maze_engine.py` — Edge-wall maze generators (`V1` planar dual-tree + `V2 (EXP)` low-crossroad pure-DFS recursive backtracker, 100% BFS reachability) and Tiles Coloring / Escape Master engines.
+- `ground_defense_engine.py` — Co-op Ground Defense engine (non-mirrored `35×35+` balanced mazes, O(1) flow fields, per-POI timed leveling, neoplasm pulses, supply-line pruning, combat, and shop economy).
+- `net_host.py` / `net_client.py` — Authoritative 20 Hz `websockets.asyncio` localhost host, `host_secret` privilege separation, Origin allowlist, rate caps, and `cloudflared` Quick Tunnel manager.
+- `auto_updater.py` / `update.ps1` / `update.bat` — Hardened GitHub release checker & ZipSlip-safe updater with `2.5s` offline fallback, transactional rollback, and dirty-repo guard.
+- `ui_app.py` / `ui_gd_render.py` / `main.py` — 60 FPS CLI/8-bit-styled `pygame` desktop client with cached wall & painted-tile surfaces, Ground Defense renderer, and pre-launch update check.
+- `docs/index.html` — Zero-build HTML5 Canvas + WebSocket browser client served via GitHub Pages with full desktop gameplay, animation, and audio parity.
+- Architecture rationale: see [ADR-001](docs/decisions/ADR-001-quick-tunnel-room-code-networking.md).
