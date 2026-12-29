@@ -88,7 +88,9 @@ def _format_gd_dev_stat(key: str, stats: dict[str, Any] | None) -> str:
     if key == "enemy_units":
         return f"POI {int(stats.get('enemy_poi_units', 0))}/{int(stats.get('enemy_poi_cap', 0))} | STR {int(stats.get('stray_units', 0))}/{int(stats.get('stray_cap', 0))}"
     if key == "ally_units":
-        return f"{int(stats.get('ally_units', 0))}/{int(stats.get('ally_poi_cap', 0))} (BUY {int(stats.get('ally_buy_cap', 0))})"
+        buy_cap = int(stats.get("ally_buy_cap", 0))
+        cap_tag = "UNL" if buy_cap <= 0 else f"BUY {buy_cap}"
+        return f"{int(stats.get('ally_units', 0))}/{int(stats.get('ally_poi_cap', 0))} ({cap_tag})"
     if key == "pulses":
         return f"{float(stats.get('pulse_rate', 0.0)):g}/s @ {float(stats.get('pulse_speed', 0.0)):g} | ACT {int(stats.get('active_pulses', 0))}"
     if key == "poi_timers":
@@ -104,8 +106,8 @@ def _format_gd_dev_stat(key: str, stats: dict[str, Any] | None) -> str:
 SPAWN_ANIM_SEC = 0.28
 COLLECT_ANIM_SEC = 0.25
 ESC_CONFIRM_WINDOW_SEC = 1.5
-HOLD_MOVE_INITIAL_DELAY_SEC = 0.35
-HOLD_MOVE_INTERVAL_SEC = 1.0 / 6.0
+HOLD_MOVE_INITIAL_DELAY_SEC = 0.18
+HOLD_MOVE_INTERVAL_SEC = 1.0 / 7.0
 HOLD_SHOOT_INTERVAL_SEC = 1.0 / 3.0
 LOCAL_SHOOT_COOLDOWN_SEC = 0.10
 LOCAL_HURT_SFX_MIN_INTERVAL_SEC = 0.18
@@ -568,7 +570,6 @@ class MazeBattleApp:
         self.lobby_dev_mode = False
         self.lobby_players: list[dict[str, Any]] = []
         self.lobby_settings: dict[str, Any] = protocol.default_lobby_settings()
-        self._non_gd_maze_gen: str = protocol.MAZE_GEN_V1
 
         # Active match state
         self.gamemode = protocol.MODE_TILES
@@ -632,6 +633,8 @@ class MazeBattleApp:
         self._last_gd_squad_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
         self._last_gd_medkit_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
         self._last_gd_ally_btn_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_hp_bar_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_hearts_top: int = 0
         self._gd_display_hp: dict[str, float] = {}
         self._gd_hp_anim_last_ts: float | None = None
         self._gd_last_local_hp: float | None = None
@@ -736,7 +739,6 @@ class MazeBattleApp:
         self.lobby_players = []
         self.room_code = ""
         self.local_room_code = ""
-        self._non_gd_maze_gen = protocol.MAZE_GEN_V1
         self._lb_anim_state.clear()
         self._lb_last_render_t = None
         self._clear_held_inputs()
@@ -1033,13 +1035,9 @@ class MazeBattleApp:
         if not self.is_host or self.client is None:
             return
         eff_dev = self.dev_mode or self.lobby_dev_mode
-        prev_gm = self.lobby_settings.get("gamemode", protocol.MODE_TILES)
         draft = dict(self.lobby_settings)
         draft.update(changes)
-        next_gm = draft.get("gamemode", prev_gm)
-        if prev_gm == protocol.MODE_GROUND and next_gm != protocol.MODE_GROUND and "maze_gen" not in changes:
-            draft["maze_gen"] = self._non_gd_maze_gen
-        if next_gm == protocol.MODE_GROUND and "grid_size" not in changes:
+        if draft.get("gamemode") == protocol.MODE_GROUND and "grid_size" not in changes:
             draft["grid_size"] = max(protocol.GD_MIN_GRID, int(draft.get("grid_size", protocol.GD_MIN_GRID)))
         try:
             validated = protocol.validate_lobby_settings(draft, dev_mode=eff_dev)
@@ -1050,8 +1048,6 @@ class MazeBattleApp:
         if len(self.lobby_players) > new_cap:
             self._show_toast(f"Tiles Coloring supports at most {new_cap} players (currently {len(self.lobby_players)} in lobby).")
             return
-        if validated["gamemode"] != protocol.MODE_GROUND:
-            self._non_gd_maze_gen = str(validated.get("maze_gen", protocol.MAZE_GEN_V1))
         self.lobby_settings = validated
         try:
             self.client.send_update_settings(validated, dev_mode=eff_dev)
@@ -2011,13 +2007,10 @@ class MazeBattleApp:
         target = me if me is not None else self._local_game_player()
         if not target or target.get("knocked_out"):
             return False
-        ally_poi_cnt = sum(1 for p in self.gd_pois if str(p.get("owner", "")).upper() == "ALLY")
-        if ally_poi_cnt <= 0:
-            return False
-        ally_unit_cnt = sum(
-            1 for u in self.gd_units if isinstance(u, (list, tuple)) and len(u) >= 2 and int(u[1]) == 0
+        has_blue = bool(self.gd_ally_tiles) or any(
+            str(p.get("owner", "")).upper() == "ALLY" for p in self.gd_pois
         )
-        if ally_unit_cnt >= 10 * ally_poi_cnt:
+        if not has_blue:
             return False
         return (
             float(target.get("ally_buy_cd", 0.0)) <= 0.0
@@ -2752,8 +2745,8 @@ class MazeBattleApp:
             )
             y += dev_step
 
-        # Dev-only Maze Generator toggle (Tiles Coloring & Escape Master only; Ground Defense always uses V2)
-        if eff_dev and gm in (protocol.MODE_TILES, protocol.MODE_ESCAPE):
+        # Dev-only Maze Generator toggle across all 3 playable gamemodes (V1 default, V2 experimental)
+        if eff_dev and gm in (protocol.MODE_TILES, protocol.MODE_ESCAPE, protocol.MODE_GROUND):
             cur_mg = str(s.get("maze_gen", protocol.MAZE_GEN_V1)).upper()
             self._draw_text("MAZE GEN:", x0, y + 4, size=11 if compact_v else 12, color=TEXT_WARN, bold=True)
             mg_w = (avail_w - 8) // 2
@@ -2770,7 +2763,7 @@ class MazeBattleApp:
             self._add_button(
                 "btn_maze_gen_v2",
                 pygame.Rect(ctrl_x + mg_w + 8, y, avail_w - mg_w - 8, dev_h),
-                "[ V2 ]",
+                "[ V2 (EXP) ]",
                 lambda: self._update_setting(maze_gen=protocol.MAZE_GEN_V2),
                 enabled=editable,
                 selected=(cur_mg == protocol.MAZE_GEN_V2),
@@ -3286,10 +3279,10 @@ class MazeBattleApp:
 
         hud_bottom = hud_rect.bottom
 
-        # 2. Layout Geometry (Left HUD gutter + Center Maze Board + Compact 212px Right SQUAD & Medkit)
-        sb_w = 212
+        # 2. Layout Geometry (Responsive Left HUD gutter + Center Maze Board + Scaled Right SQUAD & Dual Shop)
+        sb_w = 268 if self.win_w >= 1080 else (236 if self.win_w >= 960 else 212)
         sb_x = self.win_w - 16 - sb_w
-        left_gutter = 176
+        left_gutter = 212 if self.win_w >= 1080 else (190 if self.win_w >= 960 else 176)
         arena_w = max(120, sb_x - 14 - left_gutter)
         top_headroom = 24
         avail_h = max(120, self.win_h - hud_bottom - top_headroom - 14)
@@ -3731,20 +3724,49 @@ class MazeBattleApp:
     def _render_gd_left_hud(self, me: dict[str, Any] | None) -> None:
         hud_x = 20
         abort_top = self.win_h - 46
-        bar_h = min(178, max(120, self.win_h - 320))
-        bar_bottom = abort_top - 34
-        bar_top = bar_bottom - bar_h
-        hp_label_y = bar_top - 22
+        large_hud = self.win_w >= 1040 and self.win_h >= 700
+        if large_hud:
+            bar_w = 54
+            bar_h = min(236, max(210, int(self.win_h * 0.30)))
+            bar_bottom = abort_top - 40
+            bar_top = bar_bottom - bar_h
+            hp_label_y = bar_top - 28
+            hearts_y = hp_label_y - 28
+            heart_scale = 3
+            heart_step = 26
+            hp_font_sz = 18
+            pct_font_sz = 16
+            coin_r = 12
+            coin_font_sz = 18
+            coin_dx1, coin_dx2 = 34, 94
+            hp_heart_dx = 44
+        else:
+            bar_w = 42
+            bar_h = min(172, max(120, self.win_h - 320))
+            bar_bottom = abort_top - 34
+            bar_top = bar_bottom - bar_h
+            hp_label_y = bar_top - 22
+            hearts_y = hp_label_y - 24
+            heart_scale = 2
+            heart_step = 19
+            hp_font_sz = 14
+            pct_font_sz = 13
+            coin_r = 9
+            coin_font_sz = 14
+            coin_dx1, coin_dx2 = 28, 76
+            hp_heart_dx = 32
 
+        self._last_gd_hearts_top = hearts_y
         max_lives = gd_gfx.GD_DIFFICULTY_MAX_LIVES.get(self.gd_difficulty, 2)
         lives = int(me.get("lives", max_lives)) if me else max_lives
         for i in range(max_lives):
-            gd_gfx.draw_pixel_heart(self.surface, hud_x + i * 19, hp_label_y - 24, scale=2, filled=(i < lives))
+            gd_gfx.draw_pixel_heart(self.surface, hud_x + i * heart_step, hearts_y, scale=heart_scale, filled=(i < lives))
 
-        self._draw_text("HP", hud_x, hp_label_y, size=14, color=TEXT_PRIMARY, bold=True)
-        gd_gfx.draw_pixel_heart(self.surface, hud_x + 32, hp_label_y + 2, scale=2, filled=True)
+        self._draw_text("HP", hud_x, hp_label_y, size=hp_font_sz, color=TEXT_PRIMARY, bold=True)
+        gd_gfx.draw_pixel_heart(self.surface, hud_x + hp_heart_dx, hp_label_y + 2, scale=heart_scale, filled=True)
 
-        bar_outer = pygame.Rect(hud_x, bar_top, 42, bar_h)
+        bar_outer = pygame.Rect(hud_x, bar_top, bar_w, bar_h)
+        self._last_gd_hp_bar_rect = bar_outer
         pygame.draw.rect(self.surface, (14, 16, 20), bar_outer)
         pygame.draw.rect(self.surface, BORDER_BRIGHT, bar_outer, 2)
 
@@ -3761,7 +3783,7 @@ class MazeBattleApp:
         hi_col = (180, 255, 205) if hp_pct > 50 else ((254, 240, 138) if hp_pct > 25 else (254, 202, 202))
 
         segs = 10
-        seg_gap = 3
+        seg_gap = 4 if large_hud else 3
         inner_h = bar_outer.height - 10
         seg_h = max(4, (inner_h - seg_gap * (segs - 1)) // segs)
         for s_idx in range(segs):
@@ -3779,25 +3801,25 @@ class MazeBattleApp:
             else:
                 pygame.draw.rect(self.surface, (26, 30, 36), s_rect)
 
-        self._draw_text("KO" if show_ko else f"{hp_pct}%", bar_outer.centerx, bar_outer.bottom + 6, size=13, color=TEXT_ERROR if show_ko else hp_col, bold=True, align="center")
+        self._draw_text("KO" if show_ko else f"{hp_pct}%", bar_outer.centerx, bar_outer.bottom + (8 if large_hud else 6), size=pct_font_sz, color=TEXT_ERROR if show_ko else hp_col, bold=True, align="center")
 
         y_coins = int(me.get("yellow_coins", 0)) if me else 0
         r_coins = int(me.get("red_coins", 0)) if me else 0
-        coin_y = bar_outer.bottom - 40
-        self._draw_text(str(y_coins), bar_outer.right + 28, coin_y - 20, size=14, color=TEXT_WARN, bold=True, align="center")
-        gd_gfx.draw_pixel_coin(self.surface, bar_outer.right + 28, coin_y + 4, 9, "yellow")
+        coin_y = bar_outer.bottom - (46 if large_hud else 40)
+        self._draw_text(str(y_coins), bar_outer.right + coin_dx1, coin_y - (26 if large_hud else 20), size=coin_font_sz, color=TEXT_WARN, bold=True, align="center")
+        gd_gfx.draw_pixel_coin(self.surface, bar_outer.right + coin_dx1, coin_y + 4, coin_r, "yellow")
 
-        self._draw_text(str(r_coins), bar_outer.right + 76, coin_y - 20, size=14, color=protocol.FRUIT_RGB, bold=True, align="center")
-        gd_gfx.draw_pixel_coin(self.surface, bar_outer.right + 76, coin_y + 4, 9, "red")
+        self._draw_text(str(r_coins), bar_outer.right + coin_dx2, coin_y - (26 if large_hud else 20), size=coin_font_sz, color=protocol.FRUIT_RGB, bold=True, align="center")
+        gd_gfx.draw_pixel_coin(self.surface, bar_outer.right + coin_dx2, coin_y + 4, coin_r, "red")
 
         if self.is_host:
             self._add_button(
                 "btn_abort_game",
-                pygame.Rect(16, abort_top, 152, 34),
+                pygame.Rect(16, abort_top, 174 if large_hud else 152, 34),
                 "[ ABORT GAME ]",
                 self._on_click_abort_game,
                 accent=TEXT_ERROR,
-                font_size=12,
+                font_size=13 if large_hud else 12,
             )
 
     def _draw_gd_shop_cd_overlay(self, rect: pygame.Rect, cd_sec: float, max_cd: float) -> None:
@@ -3815,8 +3837,9 @@ class MazeBattleApp:
         self._draw_text(cd_txt, rect.centerx, rect.centery - 4, size=18, color=TEXT_PRIMARY, display=True, align="midcenter")
 
     def _render_gd_right_sidebar(self, sb_x: int, sb_y: int, sb_w: int, me: dict[str, Any] | None) -> None:
-        # Bottom-right Dual Shop (2 side-by-side 102px cards + 8px gap = 212px total width)
-        shop_h = 102 if self.win_h >= 740 else 86
+        # Bottom-right Dual Shop (2 side-by-side cards spanning sb_w)
+        wide_sb = sb_w >= 250
+        shop_h = 110 if (wide_sb and self.win_h >= 700) else (102 if self.win_h >= 740 else 86)
         shop_gap = 8
         card_w = (sb_w - shop_gap) // 2
         shop_y = self.win_h - 14 - shop_h
@@ -3828,14 +3851,16 @@ class MazeBattleApp:
         # Static SQUAD sidebar above Dual Shop (fixed slot order, scales cleanly for up to 9 players)
         squad_bottom = shop_y - 10
         self._last_gd_squad_rect = pygame.Rect(sb_x, sb_y, sb_w, max(40, squad_bottom - sb_y))
-        self._draw_text("SQUAD", sb_x + 2, sb_y, size=12, color=TEXT_MUTED, bold=True)
+        self._draw_text("SQUAD", sb_x + 2, sb_y, size=15 if wide_sb else 12, color=TEXT_MUTED, bold=True)
 
         squad_players = sorted(self.game_players, key=lambda p: int(p.get("slot", 0)))
-        rows_top = sb_y + 18
+        rows_top = sb_y + (22 if wide_sb else 18)
         avail_squad_h = max(36, squad_bottom - rows_top)
         count = max(1, len(squad_players))
-        gap = 4 if avail_squad_h >= count * 42 else 2
-        card_h = min(42, max(30, (avail_squad_h - gap * max(0, count - 1)) // count))
+        max_card_h = 58 if wide_sb else 42
+        gap = 6 if (wide_sb and avail_squad_h >= count * 56) else (4 if avail_squad_h >= count * 42 else 2)
+        card_h = min(max_card_h, max(30, (avail_squad_h - gap * max(0, count - 1)) // count))
+        roomy = wide_sb and card_h >= 46
         compact_card = card_h < 38
 
         for idx_p, p in enumerate(squad_players):
@@ -3856,27 +3881,38 @@ class MazeBattleApp:
             pygame.draw.rect(self.surface, (18, 24, 34) if is_you else (14, 16, 20), card)
             pygame.draw.rect(self.surface, s_meta["rgb"] if is_you else (46, 54, 66), card, 1)
             if is_you:
-                pygame.draw.rect(self.surface, s_meta["rgb"], (card.x, card.y, 3, card.height))
+                pygame.draw.rect(self.surface, s_meta["rgb"], (card.x, card.y, 4 if roomy else 3, card.height))
 
-            icx = card.x + 15
-            icy = card.y + (11 if compact_card else 14)
-            draw_player_shape(self.surface, s_meta["shape"], s_meta["rgb"], icx, icy, 5, outline_rgb=BORDER_BRIGHT, outline_width=1)
+            icx = card.x + (19 if roomy else 15)
+            icy = card.y + (18 if roomy else (11 if compact_card else 14))
+            draw_player_shape(self.surface, s_meta["shape"], s_meta["rgb"], icx, icy, 7 if roomy else 5, outline_rgb=BORDER_BRIGHT, outline_width=1)
 
-            uname = str(p.get("username", f"P{idx_p + 1}"))[:10]
+            name_x = card.x + (36 if roomy else 28)
+            uname = str(p.get("username", f"P{idx_p + 1}"))[:(12 if roomy else 10)]
             self._draw_text(
                 uname,
-                card.x + 28,
-                card.y + (3 if compact_card else 6),
-                size=10 if compact_card else 11,
+                name_x,
+                card.y + (8 if roomy else (3 if compact_card else 6)),
+                size=14 if roomy else (10 if compact_card else 11),
                 color=TEXT_ERROR if show_ko else TEXT_PRIMARY,
                 bold=is_you,
-                max_width=card.width - 74,
+                max_width=card.width - (92 if roomy else 74),
             )
-            gd_gfx.draw_pixel_coin(self.surface, card.right - 26, icy, 5, "red")
-            self._draw_text(str(rcoins), card.right - 8, card.y + (3 if compact_card else 6), size=10 if compact_card else 11, color=(253, 164, 175), bold=True, align="right")
+            gd_gfx.draw_pixel_coin(self.surface, card.right - (32 if roomy else 26), icy, 6 if roomy else 5, "red")
+            self._draw_text(
+                str(rcoins),
+                card.right - 8,
+                card.y + (8 if roomy else (3 if compact_card else 6)),
+                size=13 if roomy else (10 if compact_card else 11),
+                color=(253, 164, 175),
+                bold=True,
+                align="right",
+            )
 
-            bar_y = card.bottom - (12 if compact_card else 16)
-            hbar = pygame.Rect(card.x + 28, bar_y, 98, 7 if compact_card else 9)
+            bar_h_sq = 12 if roomy else (7 if compact_card else 9)
+            bar_y = card.bottom - (bar_h_sq + (9 if roomy else (5 if compact_card else 7)))
+            hbar_w = max(84, card.right - (58 if roomy else 48) - name_x)
+            hbar = pygame.Rect(name_x, bar_y, hbar_w, bar_h_sq)
             pygame.draw.rect(self.surface, (26, 30, 38), hbar)
             if disp_hp > 0.5:
                 hcol = TEXT_SUCCESS if hp > 50 else (TEXT_WARN if hp > 25 else TEXT_ERROR)
@@ -3884,7 +3920,7 @@ class MazeBattleApp:
             pygame.draw.rect(self.surface, BORDER_DIM, hbar, 1)
             status_txt = "KO" if show_ko else f"{hp}%"
             status_col = TEXT_ERROR if (show_ko or hp <= 25) else (TEXT_WARN if hp <= 50 else TEXT_SUCCESS)
-            self._draw_text(status_txt, card.right - 8, bar_y - 2, size=10 if compact_card else 11, color=status_col, bold=True, align="right")
+            self._draw_text(status_txt, card.right - 8, hbar.centery, size=13 if roomy else (10 if compact_card else 11), color=status_col, bold=True, align="midright")
 
         # Shared player economy & shop eligibility
         y_coins = int(me.get("yellow_coins", 0)) if me else 0
@@ -3892,36 +3928,38 @@ class MazeBattleApp:
         med_cd = max(0.0, float(me.get("medkit_cd", 0.0))) if me else 0.0
         ally_cd = max(0.0, float(me.get("ally_buy_cd", 0.0))) if me else 0.0
 
-        # Left Shop Card: Medkit (250 Yellow + 1 Red, 30s cd)
+        # Left Shop Card: Medkit (50 Yellow + 1 Red, 30s cd)
         can_med = self._can_buy_gd_medkit(me)
         self.controls.append(UIControl(cid="btn_medkit", rect=med_rect, kind="button", enabled=can_med, on_activate=self._on_click_use_medkit))
         med_hov = can_med and med_rect.collidepoint(self.mouse_pos)
         pygame.draw.rect(self.surface, (22, 34, 28) if med_hov else ((16, 22, 20) if can_med else (14, 15, 18)), med_rect)
         pygame.draw.rect(self.surface, BORDER_BRIGHT if med_hov else (TEXT_SUCCESS if can_med else (90, 100, 114)), med_rect, 2 if can_med else 1)
 
-        med_sprite = gd_gfx.get_medkit_sprite(scale=2)  # 48x40 fits cleanly inside 102px card
-        self.surface.blit(med_sprite, med_sprite.get_rect(center=(med_rect.centerx, med_rect.y + (34 if shop_h >= 96 else 28))))
+        med_sprite = gd_gfx.get_medkit_sprite(scale=2)
+        self.surface.blit(med_sprite, med_sprite.get_rect(center=(med_rect.centerx, med_rect.y + (38 if shop_h >= 106 else (34 if shop_h >= 96 else 28)))))
 
         cy_cost = med_rect.bottom - 16
+        cost_sz = 12 if wide_sb else 11
         y_med_col = TEXT_WARN if y_coins >= gd_gfx.GD_MEDKIT_YELLOW_COST else BORDER_DIM
         r_med_col = protocol.FRUIT_RGB if r_coins >= gd_gfx.GD_MEDKIT_RED_COST else BORDER_DIM
-        gd_gfx.draw_pixel_coin(self.surface, med_rect.x + 12, cy_cost, 5, "yellow")
-        self._draw_text(str(gd_gfx.GD_MEDKIT_YELLOW_COST), med_rect.x + 21, cy_cost, size=11, color=y_med_col, bold=True, align="midleft")
-        gd_gfx.draw_pixel_coin(self.surface, med_rect.right - 26, cy_cost, 5, "red")
-        self._draw_text(str(gd_gfx.GD_MEDKIT_RED_COST), med_rect.right - 17, cy_cost, size=11, color=r_med_col, bold=True, align="midleft")
+        gd_gfx.draw_pixel_coin(self.surface, med_rect.x + (18 if wide_sb else 12), cy_cost, 5, "yellow")
+        self._draw_text(str(gd_gfx.GD_MEDKIT_YELLOW_COST), med_rect.x + (27 if wide_sb else 21), cy_cost, size=cost_sz, color=y_med_col, bold=True, align="midleft")
+        gd_gfx.draw_pixel_coin(self.surface, med_rect.right - (32 if wide_sb else 26), cy_cost, 5, "red")
+        self._draw_text(str(gd_gfx.GD_MEDKIT_RED_COST), med_rect.right - (23 if wide_sb else 17), cy_cost, size=cost_sz, color=r_med_col, bold=True, align="midleft")
         self._draw_gd_shop_cd_overlay(med_rect, med_cd, gd_gfx.GD_MEDKIT_CD_MAX)
 
-        # Right Shop Card: Reinforcement / Spawn Ally Unit (20 Yellow, 2s cd)
+        # Right Shop Card: Reinforcement / Spawn 6 Allies (120 Yellow, 10s cd, unlimited)
         can_ally = self._can_buy_gd_ally(me)
         self.controls.append(UIControl(cid="btn_buy_ally", rect=ally_rect, kind="button", enabled=can_ally, on_activate=self._on_click_buy_ally))
         ally_hov = can_ally and ally_rect.collidepoint(self.mouse_pos)
         pygame.draw.rect(self.surface, (20, 32, 44) if ally_hov else ((14, 22, 30) if can_ally else (14, 15, 18)), ally_rect)
         pygame.draw.rect(self.surface, BORDER_BRIGHT if ally_hov else (TEXT_ACCENT if can_ally else (90, 100, 114)), ally_rect, 2 if can_ally else 1)
 
-        gd_gfx.draw_ally_shop_icon(self.surface, ally_rect.centerx, ally_rect.y + (34 if shop_h >= 96 else 28), radius=14 if shop_h >= 96 else 12)
+        gd_gfx.draw_ally_shop_icon(self.surface, ally_rect.centerx, ally_rect.y + (38 if shop_h >= 106 else (34 if shop_h >= 96 else 28)), radius=15 if shop_h >= 106 else (14 if shop_h >= 96 else 12))
+        self._draw_text("x6", ally_rect.right - 8, ally_rect.y + 8, size=11, color=TEXT_ACCENT if can_ally else TEXT_MUTED, bold=True, align="right")
         y_ally_col = TEXT_WARN if y_coins >= gd_gfx.GD_ALLY_YELLOW_COST else BORDER_DIM
-        gd_gfx.draw_pixel_coin(self.surface, ally_rect.centerx - 18, cy_cost, 5, "yellow")
-        self._draw_text(str(gd_gfx.GD_ALLY_YELLOW_COST), ally_rect.centerx - 8, cy_cost, size=11, color=y_ally_col, bold=True, align="midleft")
+        gd_gfx.draw_pixel_coin(self.surface, ally_rect.centerx - 22, cy_cost, 5, "yellow")
+        self._draw_text(str(gd_gfx.GD_ALLY_YELLOW_COST), ally_rect.centerx - 12, cy_cost, size=cost_sz, color=y_ally_col, bold=True, align="midleft")
         self._draw_gd_shop_cd_overlay(ally_rect, ally_cd, gd_gfx.GD_ALLY_BUY_CD_MAX)
 
     def _render_live_leaderboard(self, lb_rect: pygame.Rect, now: float) -> None:

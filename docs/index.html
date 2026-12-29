@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.3.7</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.3.8</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -642,53 +642,53 @@
     }
 
     .gd-left-hud {
-      width: 156px;
-      flex: 0 0 156px;
+      width: 192px;
+      flex: 0 0 192px;
       display: flex;
       flex-direction: column;
       justify-content: flex-end;
-      gap: 8px;
+      gap: 10px;
       padding-bottom: 4px;
     }
 
     .gd-hearts-row {
       display: flex;
       align-items: center;
-      gap: 6px;
-      min-height: 18px;
+      gap: 8px;
+      min-height: 24px;
     }
 
     .gd-vitals-body {
       display: flex;
       align-items: flex-end;
-      gap: 14px;
+      gap: 16px;
     }
 
     .gd-hp-col {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 6px;
+      gap: 7px;
     }
 
     .gd-hp-head {
       display: flex;
       align-items: center;
-      gap: 6px;
-      font-size: 13px;
+      gap: 7px;
+      font-size: 16px;
       font-weight: 700;
       color: var(--text-primary);
     }
 
     .gd-hp-bar {
-      width: 42px;
-      height: 168px;
-      padding: 4px;
+      width: 52px;
+      height: 216px;
+      padding: 5px;
       background: #0e1014;
       border: 2px solid var(--border-bright);
       display: flex;
       flex-direction: column-reverse;
-      gap: 3px;
+      gap: 4px;
     }
 
     .gd-hp-seg {
@@ -707,7 +707,7 @@
     }
 
     .gd-hp-pct {
-      font-size: 13px;
+      font-size: 16px;
       font-weight: 700;
       color: var(--text-success);
     }
@@ -715,16 +715,16 @@
     .gd-coins-row {
       display: flex;
       align-items: flex-end;
-      gap: 14px;
-      padding-bottom: 24px;
+      gap: 16px;
+      padding-bottom: 28px;
     }
 
     .gd-coin-col {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 4px;
-      font-size: 13px;
+      gap: 5px;
+      font-size: 16px;
       font-weight: 700;
     }
 
@@ -738,8 +738,8 @@
     }
 
     .game-right-col.is-gd {
-      width: 212px;
-      flex: 0 0 212px;
+      width: 268px;
+      flex: 0 0 268px;
     }
 
     .board-stage {
@@ -766,11 +766,11 @@
       position: relative;
       display: flex;
       flex-direction: column;
-      gap: 4px;
-      padding: 5px 8px;
+      gap: 6px;
+      padding: 8px 10px;
       background: #0e1014;
       border: 1px solid #2e3642;
-      margin-bottom: 4px;
+      margin-bottom: 6px;
     }
 
     .gd-squad-card.is-you {
@@ -781,8 +781,8 @@
     .gd-squad-top {
       display: flex;
       align-items: center;
-      gap: 6px;
-      font-size: 11px;
+      gap: 8px;
+      font-size: 13px;
       min-width: 0;
     }
 
@@ -797,7 +797,7 @@
     .gd-squad-rcoin {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 5px;
       color: #fda4af;
       font-weight: 700;
       flex-shrink: 0;
@@ -807,12 +807,12 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      padding-left: 20px;
+      padding-left: 26px;
     }
 
     .gd-squad-bar {
       flex: 1;
-      height: 8px;
+      height: 12px;
       background: #1a1e26;
       border: 1px solid var(--border-dim);
       overflow: hidden;
@@ -824,9 +824,9 @@
     }
 
     .gd-squad-pct {
-      font-size: 11px;
+      font-size: 13px;
       font-weight: 700;
-      min-width: 32px;
+      min-width: 38px;
       text-align: right;
     }
 
@@ -874,6 +874,20 @@
       border-color: #5a6472;
       border-width: 1px;
       cursor: not-allowed;
+    }
+
+    .gd-ally-qty {
+      position: absolute;
+      top: 5px;
+      right: 7px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-accent);
+      pointer-events: none;
+    }
+
+    .gd-medkit-btn:disabled .gd-ally-qty {
+      color: var(--border-dim);
     }
 
     .gd-medkit-cost {
@@ -1212,6 +1226,21 @@
       text-align: center;
     }
 
+    @media (max-width: 1020px) {
+      .gd-left-hud {
+        width: 156px;
+        flex: 0 0 156px;
+      }
+      .gd-hp-bar {
+        width: 42px;
+        height: 168px;
+      }
+      .game-right-col.is-gd {
+        width: 212px;
+        flex: 0 0 212px;
+      }
+    }
+
     @media (pointer: coarse), (max-width: 900px) {
       .dpad-wrap {
         display: flex;
@@ -1270,7 +1299,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.7</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.8</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-sfx-toggle" aria-pressed="true">[ SFX: ON ]</button>
@@ -1282,7 +1311,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.3.7 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
+        <p class="hero-sub">WEB CLIENT v1.3.8 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
       </div>
 
       <div class="panel">
@@ -1434,7 +1463,8 @@
               <span class="gd-medkit-cd-text hidden" id="gd-medkit-cd-text"></span>
             </button>
 
-            <button type="button" class="gd-medkit-btn gd-ally-btn hidden" id="btn-buy-ally" aria-label="Spawn Ally Reinforcement">
+            <button type="button" class="gd-medkit-btn gd-ally-btn hidden" id="btn-buy-ally" aria-label="Spawn 6 Ally Reinforcements">
+              <span class="gd-ally-qty" aria-hidden="true">x6</span>
               <span id="gd-ally-icon-slot"></span>
               <span class="gd-medkit-cost">
                 <span class="gd-medkit-cost-item" id="gd-ally-cost-y" style="color: var(--text-warn);"></span>
@@ -1485,9 +1515,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.3.7)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.3.8)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.3.7";
+    const APP_VERSION = "v1.3.8";
     const PROTOCOL_VERSION = 1;
     const MAX_PACKET_BYTES = 4096;
     const MIN_PLAYERS = 2;
@@ -1551,8 +1581,8 @@
     const GD_DIFF_HARD = "HARD";
     const GD_DIFF_MAX_LIVES = { EASY: 3, MEDIUM: 2, HARD: 1 };
     const GD_PULSE_SPEED_BY_DIFF = { EASY: 2.0, MEDIUM: 3.0, HARD: 5.0 };
-    const HOLD_MOVE_DELAY_SEC = 0.35;
-    const HOLD_MOVE_INTERVAL_SEC = 1 / 6;
+    const HOLD_MOVE_DELAY_SEC = 0.18;
+    const HOLD_MOVE_INTERVAL_SEC = 1 / 7;
     const HOLD_SHOOT_INTERVAL_SEC = 1 / 3;
     const GD_SHOOT_COOLDOWN_SEC = 0.10;
     const GD_ALLY_TILE_COLOR = "rgb(27, 83, 108)";
@@ -1574,8 +1604,8 @@
     const GD_MEDKIT_CD_MAX = 30.0;
     const GD_MEDKIT_YELLOW_COST = 50;
     const GD_MEDKIT_RED_COST = 1;
-    const GD_ALLY_YELLOW_COST = 20;
-    const GD_ALLY_BUY_CD_MAX = 2.0;
+    const GD_ALLY_YELLOW_COST = 120;
+    const GD_ALLY_BUY_CD_MAX = 10.0;
     const GD_UNIT_SPAWN_P1_SEC = 0.233;
     const GD_UNIT_SPAWN_P2_SEC = 0.350;
     const GD_UNIT_SPAWN_TOTAL_SEC = 0.583;
@@ -1607,7 +1637,17 @@
       },
       { key: "stray_wave", label: "BATCH", def: true, fmt: (s) => `LAST ${Number(s.last_stray_batch ?? 0)} | NEXT ${Number(s.next_stray_sec ?? 0).toFixed(1)}s` },
       { key: "enemy_units", label: "E-AI", def: true, fmt: (s) => `POI ${Number(s.enemy_poi_units ?? 0)}/${Number(s.enemy_poi_cap ?? 0)} | STR ${Number(s.stray_units ?? 0)}/${Number(s.stray_cap ?? 0)}` },
-      { key: "ally_units", label: "A-AI", def: false, fmt: (s) => `${Number(s.ally_units ?? 0)}/${Number(s.ally_poi_cap ?? 0)} (BUY ${Number(s.ally_buy_cap ?? 0)})` },
+      {
+        key: "ally_units",
+        label: "A-AI",
+        def: false,
+        fmt: (d) => {
+          const buyCap = Number(d.ally_buy_cap || 0);
+          return buyCap > 0
+            ? `${Number(d.ally_units || 0)}/${Number(d.ally_poi_cap || 0)} (BUY ${buyCap})`
+            : `${Number(d.ally_units || 0)}/${Number(d.ally_poi_cap || 0)} (UNL)`;
+        },
+      },
       { key: "pulses", label: "PULSE", def: false, fmt: (s) => `${Number(s.pulse_rate ?? 0)}/s @ ${Number(s.pulse_speed ?? 0)} | ACT ${Number(s.active_pulses ?? 0)}` },
       { key: "poi_timers", label: "SPAWN", def: false, fmt: (s) => `E ${Number(s.next_enemy_poi_spawn ?? 0).toFixed(1)}s | A ${Number(s.next_ally_poi_spawn ?? 0).toFixed(1)}s` },
       { key: "coverage", label: "TILES", def: false, fmt: (s) => `E ${Number(s.enemy_tile_pct ?? 0).toFixed(1)}% | A ${Number(s.ally_tile_pct ?? 0).toFixed(1)}%` },
@@ -3212,9 +3252,9 @@
         } else {
           rows.push(["OBJECTIVE", "BLUE START -> GREEN EXIT (FASTEST TIME WINS)"]);
         }
-        if (state.devMode || state.lobbyDevMode) {
-          rows.push(["MAZE GEN", String(s.maze_gen || MAZE_GEN_V1)]);
-        }
+      }
+      if (state.devMode || state.lobbyDevMode) {
+        rows.push(["MAZE GEN", s.maze_gen === MAZE_GEN_V2 ? "V2 (EXP)" : "V1"]);
       }
 
       for (const [k, v] of rows) {
@@ -3895,7 +3935,7 @@
         const lives = me ? Number(me.lives ?? maxLives) : maxLives;
         el.gdHeartsRow.textContent = "";
         for (let i = 0; i < maxLives; i++) {
-          el.gdHeartsRow.appendChild(createPixelHeartCanvas(2, i < lives));
+          el.gdHeartsRow.appendChild(createPixelHeartCanvas(3, i < lives));
         }
 
         const isKo = Boolean(me && me.knocked_out);
@@ -3935,9 +3975,8 @@
         }
 
         const allyCd = me ? Math.max(0, Number(me.ally_buy_cd || 0)) : 0;
-        const allyUnits = state.gdUnits.reduce((acc, u) => acc + (Array.isArray(u) && Number(u[1]) === 0 ? 1 : 0), 0);
         const canBuyAlly = Boolean(
-          me && !isKo && hasAllyPoi && allyUnits < 10 * allyCnt && allyCd <= 0 && yCoins >= GD_ALLY_YELLOW_COST
+          me && !isKo && (hasAllyPoi || state.gdAllyTiles.size > 0) && allyCd <= 0 && yCoins >= GD_ALLY_YELLOW_COST
         );
         el.btnBuyAlly.disabled = !canBuyAlly;
         if (allyCd > 0) {
@@ -4140,12 +4179,12 @@
 
           const top = document.createElement("div");
           top.className = "gd-squad-top";
-          const badge = createMiniShapeCanvas(slot, 14, true);
+          const badge = createMiniShapeCanvas(slot, 18, true);
           const nameEl = document.createElement("span");
           nameEl.className = "gd-squad-name";
           const rcoinWrap = document.createElement("span");
           rcoinWrap.className = "gd-squad-rcoin";
-          rcoinWrap.appendChild(createPixelCoinCanvas(5, "red"));
+          rcoinWrap.appendChild(createPixelCoinCanvas(6, "red"));
           const rcoinNum = document.createElement("span");
           rcoinWrap.appendChild(rcoinNum);
           top.appendChild(badge);
@@ -5373,7 +5412,7 @@
     }
 
     function initGdStaticHud() {
-      el.gdHpHead.appendChild(createPixelHeartCanvas(2, true));
+      el.gdHpHead.appendChild(createPixelHeartCanvas(3, true));
       el.gdHpBar.textContent = "";
       for (let i = 0; i < 10; i++) {
         const seg = document.createElement("div");
@@ -5383,8 +5422,8 @@
         seg.appendChild(fill);
         el.gdHpBar.appendChild(seg);
       }
-      el.gdYellowCoinIcon.appendChild(createPixelCoinCanvas(9, "yellow"));
-      el.gdRedCoinIcon.appendChild(createPixelCoinCanvas(9, "red"));
+      el.gdYellowCoinIcon.appendChild(createPixelCoinCanvas(12, "yellow"));
+      el.gdRedCoinIcon.appendChild(createPixelCoinCanvas(12, "red"));
       el.gdMedkitIconSlot.appendChild(createMedkitCanvas(2));
       el.gdMedkitCostY.appendChild(createPixelCoinCanvas(6, "yellow"));
       const yLbl = document.createElement("span");

@@ -679,9 +679,9 @@ class NetworkingIntegrationTests(unittest.TestCase):
         )
         self.assertTrue(any(ev.get("kind") == "LASER_FIRED" for ev in upd_shoot["events"]))
 
-        # Grant coins on host match and verify USE_MEDKIT (250Y + 1R) & BUY_ALLY_UNIT (100Y) round-trips
+        # Grant coins on host match and verify USE_MEDKIT (50Y + 1R) & BUY_ALLY_UNIT (120Y -> 6 Allies) round-trips
         p1_obj = host.match._players_by_id["p1"]
-        p1_obj.yellow_coins = 360.0
+        p1_obj.yellow_coins = 200.0
         p1_obj.red_coins = 1
         c_host.send_use_medkit()
         upd_mk = wait_for_event(
@@ -697,7 +697,7 @@ class NetworkingIntegrationTests(unittest.TestCase):
             "STATE_UPDATE",
             predicate=lambda e: any(ev.get("kind") == "ALLY_BOUGHT" for ev in e.get("events", [])),
         )
-        self.assertTrue(any(ev.get("kind") == "ALLY_BOUGHT" for ev in upd_buy["events"]))
+        self.assertTrue(any(ev.get("kind") == "ALLY_BOUGHT" and ev.get("count") == 6 for ev in upd_buy["events"]))
         self.assertGreater(upd_buy["players"][0]["ally_buy_cd"], 0.0)
 
         # Knock out p1 and verify REVIVE round-trip
@@ -731,6 +731,7 @@ class NetworkingIntegrationTests(unittest.TestCase):
                 "density_mode": protocol.DENSITY_SPARSE,
                 "gd_difficulty": protocol.GD_DIFF_HARD,
                 "gd_neutral_pois": 4,
+                "maze_gen": protocol.MAZE_GEN_V2,
             },
             dev_mode=True,
         )
@@ -741,12 +742,13 @@ class NetworkingIntegrationTests(unittest.TestCase):
             gs = wait_for_event(c_host, "GAME_START", timeout=4.0)
 
         self.assertIn("dev_stats", gs["state"])
-        self.assertIn(gs["state"]["dev_stats"]["maze_kind"], ("V2", "V2-ASYM"))
+        self.assertEqual(gs["state"]["dev_stats"]["maze_kind"], "V2-EXP")
         upd = wait_for_event(c_host, "STATE_UPDATE", timeout=2.0)
         self.assertIn("dev_stats", upd)
         self.assertIn("tick_ms", upd["dev_stats"])
         self.assertEqual(upd["dev_stats"]["enemy_poi_cap"], 24)
         self.assertEqual(upd["dev_stats"]["stray_cap"], 50)
+        self.assertEqual(upd["dev_stats"]["ally_buy_cap"], 0)
         self.assertIn("enemy_poi_levels", upd["dev_stats"])
 
 

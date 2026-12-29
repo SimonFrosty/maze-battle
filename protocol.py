@@ -358,9 +358,7 @@ def validate_lobby_settings(raw: dict[str, Any], dev_mode: bool = False) -> dict
             f"gd_neutral_pois must be an integer between {GD_MIN_NEUTRAL_POIS} and {GD_MAX_NEUTRAL_POIS}.",
         )
 
-    if gamemode == MODE_GROUND:
-        maze_gen = MAZE_GEN_V2
-    elif dev_mode:
+    if dev_mode:
         maze_gen = raw.get("maze_gen", MAZE_GEN_V1)
         if maze_gen not in VALID_MAZE_GENS:
             raise ProtocolError("VALIDATION_ERROR", f"Invalid maze_gen: {maze_gen}")

@@ -200,7 +200,7 @@ class MazeGenerationAndReachabilityTests(unittest.TestCase):
                     f"Found {len(detached)} detached floating wall segments on {size}x{size} ({mode})",
                 )
 
-    def test_generate_maze_v2_corridor_straightness_outer_connectivity_and_no_wide_plazas_when_disabled(self):
+    def test_generate_maze_v2_low_intersections_long_unbranched_runs_and_outer_connectivity(self):
         import random
 
         def _count_3x3_open_plazas(walls: list[list[int]]) -> int:
@@ -208,7 +208,6 @@ class MazeGenerationAndReachabilityTests(unittest.TestCase):
             plazas = 0
             for y in range(n - 2):
                 for x in range(n - 2):
-                    # Check if all 12 interior borders inside [x..x+2] x [y..y+2] are open
                     all_open = True
                     for ty in range(y, y + 3):
                         for tx in range(x, x + 3):
@@ -224,34 +223,77 @@ class MazeGenerationAndReachabilityTests(unittest.TestCase):
                         plazas += 1
             return plazas
 
-        def _straight_corridor_ratio(walls: list[list[int]]) -> float:
-            # Fraction of degree-2 corridor cells that are straight (N-S or E-W) rather than 90-deg zigzag turns
+        def _corridor_metrics(walls: list[list[int]]) -> tuple[int, float]:
+            """Return (num_intersections_deg_ge_3, mean_unbranched_run_length)."""
             n = len(walls)
-            straight = 0
-            deg2 = 0
+            deg = [[0] * n for _ in range(n)]
+            nbs: dict[tuple[int, int], list[tuple[int, int]]] = {}
+            intersections = 0
             for y in range(n):
                 for x in range(n):
                     m = walls[y][x]
-                    open_u = y > 0 and not (m & protocol.WALL_UP)
-                    open_d = y + 1 < n and not (m & protocol.WALL_DOWN)
-                    open_l = x > 0 and not (m & protocol.WALL_LEFT)
-                    open_r = x + 1 < n and not (m & protocol.WALL_RIGHT)
-                    cnt = int(open_u) + int(open_d) + int(open_l) + int(open_r)
-                    if cnt == 2:
-                        deg2 += 1
-                        if (open_u and open_d) or (open_l and open_r):
-                            straight += 1
-            return straight / max(1, deg2)
+                    adj = []
+                    if y > 0 and not (m & protocol.WALL_UP):
+                        adj.append((x, y - 1))
+                    if x + 1 < n and not (m & protocol.WALL_RIGHT):
+                        adj.append((x + 1, y))
+                    if y + 1 < n and not (m & protocol.WALL_DOWN):
+                        adj.append((x, y + 1))
+                    if x > 0 and not (m & protocol.WALL_LEFT):
+                        adj.append((x - 1, y))
+                    deg[y][x] = len(adj)
+                    nbs[(x, y)] = adj
+                    if len(adj) >= 3:
+                        intersections += 1
 
-        # Compare straightness on Dense 30x30: V2 must be significantly straighter than V1!
-        v1_ratios = [_straight_corridor_ratio(maze_engine.generate_maze(30, 0.65, random.Random(10 + s))) for s in range(6)]
-        v2_ratios = [
-            _straight_corridor_ratio(maze_engine.generate_maze_v2(30, 0.65, random.Random(10 + s), wide_avenues=False))
-            for s in range(6)
-        ]
-        self.assertGreater(sum(v2_ratios) / len(v2_ratios), sum(v1_ratios) / len(v1_ratios) + 0.12)
+            # Measure lengths of maximal unbranched paths (edges between non-deg-2 nodes)
+            visited_edges: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+            runs: list[int] = []
+            for y in range(n):
+                for x in range(n):
+                    if deg[y][x] == 2:
+                        continue
+                    for nxt in nbs[(x, y)]:
+                        e = ((x, y), nxt) if (x, y) < nxt else (nxt, (x, y))
+                        if e in visited_edges:
+                            continue
+                        length = 0
+                        prev = (x, y)
+                        cur = nxt
+                        visited_edges.add(e)
+                        length += 1
+                        while deg[cur[1]][cur[0]] == 2:
+                            nn = [u for u in nbs[cur] if u != prev]
+                            if not nn:
+                                break
+                            nxt2 = nn[0]
+                            e2 = (cur, nxt2) if cur < nxt2 else (nxt2, cur)
+                            if e2 in visited_edges:
+                                break
+                            visited_edges.add(e2)
+                            prev, cur = cur, nxt2
+                            length += 1
+                        runs.append(length)
+            return intersections, (sum(runs) / max(1, len(runs)))
 
-        # wide_avenues=False (Tiles/Escape): 100% reachable, 100% outer-frame wall connected, ZERO 3x3 open plazas!
+        # V2 must have significantly fewer intersections (deg>=3) and longer unbranched runs (>=3.0) than V1!
+        for ratio in (0.33, 0.60):
+            v1_ints, v1_runs = zip(*(_corridor_metrics(maze_engine.generate_maze(30, ratio, random.Random(20 + s))) for s in range(6)))
+            v2_ints, v2_runs = zip(*(_corridor_metrics(maze_engine.generate_maze_v2(30, ratio, random.Random(20 + s))) for s in range(6)))
+            mean_v1_i = sum(v1_ints) / len(v1_ints)
+            mean_v2_i = sum(v2_ints) / len(v2_ints)
+            mean_v1_r = sum(v1_runs) / len(v1_runs)
+            mean_v2_r = sum(v2_runs) / len(v2_runs)
+            self.assertLess(mean_v2_i, mean_v1_i * 0.78, f"V2 intersections {mean_v2_i:.1f} not much lower than V1 {mean_v1_i:.1f}")
+            self.assertGreaterEqual(mean_v2_r, 3.0, f"V2 mean unbranched run {mean_v2_r:.2f} < 3.0")
+            self.assertGreater(mean_v2_r, mean_v1_r, f"V2 run {mean_v2_r:.2f} should exceed V1 {mean_v1_r:.2f}")
+
+        # V2 SPARSE must be genuinely sparser than V2 DENSE (fewer interior wall edges)
+        sparse_edges = sum(_count_interior_wall_edges(maze_engine.generate_maze_v2(35, 0.33, random.Random(40 + s))) for s in range(6)) / 6
+        dense_edges = sum(_count_interior_wall_edges(maze_engine.generate_maze_v2(35, 0.60, random.Random(40 + s))) for s in range(6)) / 6
+        self.assertLess(sparse_edges, dense_edges - 5, f"V2 SPARSE ({sparse_edges:.1f}) should be sparser than V2 DENSE ({dense_edges:.1f})")
+
+        # V2 across sizes/densities: 100% reachable, 100% outer-frame wall connected, ZERO 3x3 wide plazas!
         for idx, (size, density_mode) in enumerate(
             [(20, protocol.DENSITY_SPARSE), (25, protocol.DENSITY_DENSE), (35, protocol.DENSITY_SPARSE)]
         ):
@@ -268,7 +310,6 @@ class MazeGenerationAndReachabilityTests(unittest.TestCase):
                 self.assertEqual(len(_bfs_from(match.walls, (0, 0))), size * size)
                 self.assertEqual(_count_3x3_open_plazas(match.walls), 0)
 
-                # Outer-frame wall connectivity
                 adj: dict[tuple[int, int], list[tuple[int, int]]] = {}
                 segments: list[tuple[tuple[int, int], tuple[int, int]]] = []
                 for y in range(size):
@@ -293,11 +334,6 @@ class MazeGenerationAndReachabilityTests(unittest.TestCase):
                             bq.append(nxt)
                 detached = [seg for seg in segments if seg[0] not in conn or seg[1] not in conn]
                 self.assertEqual(len(detached), 0)
-
-        # wide_avenues=True (Ground Defense): 100% reachable AND carves wide 2-3 tile avenues/pockets!
-        gd_walls = maze_engine.generate_maze_v2(35, 0.35, random.Random(901), wide_avenues=True)
-        self.assertEqual(len(_bfs_from(gd_walls, (0, 0))), 35 * 35)
-        self.assertGreater(_count_3x3_open_plazas(gd_walls), 0)
 
 
 class TilesColoringModeTests(unittest.TestCase):

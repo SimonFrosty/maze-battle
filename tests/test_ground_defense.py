@@ -36,6 +36,7 @@ def _gd_settings(
     difficulty: str = protocol.GD_DIFF_MEDIUM,
     density_mode: str = protocol.DENSITY_SPARSE,
     neutral_pois: int = 5,
+    maze_gen: str = protocol.MAZE_GEN_V1,
 ) -> dict:
     return protocol.validate_lobby_settings(
         {
@@ -44,25 +45,26 @@ def _gd_settings(
             "density_mode": density_mode,
             "gd_difficulty": difficulty,
             "gd_neutral_pois": neutral_pois,
+            "maze_gen": maze_gen,
         },
-        dev_mode=(grid_size > 50 or density_mode == protocol.DENSITY_CUSTOM),
+        dev_mode=(grid_size > 50 or density_mode == protocol.DENSITY_CUSTOM or maze_gen == protocol.MAZE_GEN_V2),
     )
 
 
 class GroundDefenseMazeGeneratorTests(unittest.TestCase):
-    def test_non_mirrored_v2_maze_fair_corner_spread_and_starter_layouts_easy_medium(self) -> None:
-        # Easy (3 Ally, 1 Enemy) & Medium (3 Ally, 2 Enemy) use non-mirrored V2 wide-avenue mazes with <=50% corner spread
+    def test_non_mirrored_v1_default_and_v2_experimental_mazes_fair_corner_spread(self) -> None:
+        # Easy (3 Ally, 1 Enemy) & Medium (3 Ally, 2 Enemy) use non-mirrored V1 default (V2-EXP in dev mode) with <=50% corner spread
         cases = [
-            (35, protocol.DENSITY_SPARSE, protocol.GD_DIFF_EASY, 5),
-            (40, protocol.DENSITY_SPARSE, protocol.GD_DIFF_MEDIUM, 5),
-            (40, protocol.DENSITY_DENSE, protocol.GD_DIFF_MEDIUM, 6),
-            (50, protocol.DENSITY_DENSE, protocol.GD_DIFF_EASY, 3),
+            (35, protocol.DENSITY_SPARSE, protocol.GD_DIFF_EASY, 5, protocol.MAZE_GEN_V1),
+            (40, protocol.DENSITY_SPARSE, protocol.GD_DIFF_MEDIUM, 5, protocol.MAZE_GEN_V1),
+            (40, protocol.DENSITY_DENSE, protocol.GD_DIFF_MEDIUM, 6, protocol.MAZE_GEN_V2),
+            (50, protocol.DENSITY_DENSE, protocol.GD_DIFF_EASY, 3, protocol.MAZE_GEN_V2),
         ]
         saw_non_mirrored = False
-        for idx, (size, density, diff, n_stray) in enumerate(cases):
-            with self.subTest(size=size, density=density, diff=diff, n_stray=n_stray):
+        for idx, (size, density, diff, n_stray, mgen) in enumerate(cases):
+            with self.subTest(size=size, density=density, diff=diff, n_stray=n_stray, maze_gen=mgen):
                 match = gd.GroundDefenseMatch(
-                    _gd_settings(size, diff, density, n_stray),
+                    _gd_settings(size, diff, density, n_stray, maze_gen=mgen),
                     _make_players(2),
                     seed=100 + idx,
                 )
@@ -70,7 +72,7 @@ class GroundDefenseMazeGeneratorTests(unittest.TestCase):
                 mid = n // 2
                 lo, hi = 2, n - 3
                 self.assertEqual(n, size)
-                self.assertIn(match.maze_kind, ("V2", "V2-ASYM"))
+                self.assertEqual(match.maze_kind, "V2-EXP" if mgen == protocol.MAZE_GEN_V2 else "V1-ASYM")
 
                 expected_enemy = 1 if diff == protocol.GD_DIFF_EASY else 2
                 self.assertEqual(len(match.pois), 1 + 3 + expected_enemy + n_stray)
@@ -145,7 +147,21 @@ class GroundDefenseMazeGeneratorTests(unittest.TestCase):
                     e0, e1 = enemy_pois[0], enemy_pois[1]
                     self.assertGreaterEqual(max(abs(e0.x - e1.x), abs(e0.y - e1.y)), hi - lo - 2)
 
-        self.assertTrue(saw_non_mirrored, "Easy/Medium Ground Defense mazes must be non-mirrored V2")
+        self.assertTrue(saw_non_mirrored, "Easy/Medium Ground Defense mazes must be non-mirrored")
+
+        # Multi-seed V2 corner-spread outlier check (SPARSE & DENSE)
+        for density in (protocol.DENSITY_SPARSE, protocol.DENSITY_DENSE):
+            for seed in range(200, 212):
+                m = gd.GroundDefenseMatch(
+                    _gd_settings(40, protocol.GD_DIFF_MEDIUM, density, 5, maze_gen=protocol.MAZE_GEN_V2),
+                    _make_players(1),
+                    seed=seed,
+                )
+                mid = m.width // 2
+                lo, hi = 2, m.width - 3
+                d = _bfs(m.walls, (mid, mid))
+                cd = [d[(lo, lo)], d[(hi, lo)], d[(lo, hi)], d[(hi, hi)]]
+                self.assertLessEqual(max(cd), min(cd) * 1.5, f"V2 {density} seed={seed} spread >50%: {cd}")
 
         # Across multiple seeds, Ally team randomly spawns on different map sides (not locked to LEFT)
         sides_seen: set[str] = set()
@@ -181,7 +197,7 @@ class GroundDefenseMazeGeneratorTests(unittest.TestCase):
             )
             n = match.width
             mid = n // 2
-            self.assertIn(match.maze_kind, ("V2", "V2-ASYM"))
+            self.assertEqual(match.maze_kind, "V1-ASYM")
             self.assertEqual(len(match.pois), 1 + 2 + 3 + 6)
 
             center_poi = next(p for p in match.pois if p.is_center)
@@ -697,32 +713,77 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         p1.red_coins = 2
         self.assertEqual(match.apply_use_medkit("p1", now=t0 + 5.0), [])
 
-        # Buy Ally Reinforcement: 20Y, 2.0s cooldown, spawns Lvl-1 Ally AI at nearest Ally POI, cap 10/POI
-        p1.yellow_coins = 19.0
+        # Buy Ally Reinforcement: 120Y, 10.0s cooldown, spawns 6 Lvl-1 Ally AI on nearest blue tiles, NO unit cap!
+        p1.yellow_coins = 119.0
         self.assertEqual(match.apply_buy_ally_unit("p1", now=t0 + 5.0), [])
-        p1.yellow_coins = 20.0
+        p1.yellow_coins = 120.0
+        match.units.clear()
         buy_evts = match.apply_buy_ally_unit("p1", now=t0 + 5.0)
         self.assertEqual(len(buy_evts), 1)
         self.assertEqual(buy_evts[0]["kind"], "ALLY_BOUGHT")
-        self.assertEqual(buy_evts[0]["poi_id"], ally_poi.id)
+        self.assertEqual(buy_evts[0]["count"], 6)
         self.assertEqual(p1.yellow_coins, 0.0)
-        self.assertAlmostEqual(p1.ally_buy_cd, 2.0, places=2)
-        self.assertEqual(match.get_state_payload()["players"][0]["ally_buy_cd"], 2.0)
+        self.assertAlmostEqual(p1.ally_buy_cd, 10.0, places=2)
+        self.assertEqual(match.get_state_payload()["players"][0]["ally_buy_cd"], 10.0)
+        self.assertEqual(sum(1 for u in match.units if u.team == "ALLY"), 6)
 
-        # Blocked by 2s cooldown even with enough yellow coins
-        p1.yellow_coins = 50.0
-        self.assertEqual(match.apply_buy_ally_unit("p1", now=t0 + 5.5), [])
+        # Blocked by 10s cooldown even with enough yellow coins
+        p1.yellow_coins = 300.0
+        self.assertEqual(match.apply_buy_ally_unit("p1", now=t0 + 10.0), [])
 
-        # After 2.0s cooldown expires, can buy again (up to 10 * num_ally_pois cap, bypassing 5/POI auto cap)
-        match.tick(now=t0 + 7.2)
+        # After 10.0s cooldown expires, can buy again EVEN WHEN Ally units exceed 10 * num_ally_pois (no cap!)
+        match.tick(now=t0 + 15.2)
         ally_pois_count = sum(1 for p in match.pois if p.owner == "ALLY")
-        while sum(1 for u in match.units if u.team == "ALLY") < 10 * ally_pois_count - 1:
+        while sum(1 for u in match.units if u.team == "ALLY") < 10 * ally_pois_count + 5:
             match._spawn_unit("ALLY", ally_poi.x, ally_poi.y, 1, "ALLY", "poi", speed=0.0)
-        p1.yellow_coins = 100.0
-        self.assertTrue(bool(match.apply_buy_ally_unit("p1", now=t0 + 7.2)))
-        # Now at 10 * num_ally_pois -> next buy is blocked
+        before_buy = sum(1 for u in match.units if u.team == "ALLY")
+        p1.yellow_coins = 200.0
+        buy_evts2 = match.apply_buy_ally_unit("p1", now=t0 + 15.2)
+        self.assertTrue(any(e["kind"] == "ALLY_BOUGHT" and e["count"] == 6 for e in buy_evts2))
+        self.assertEqual(sum(1 for u in match.units if u.team == "ALLY"), before_buy + 6)
+
+    def test_reinforcement_spawns_six_allies_on_nearest_blue_tiles_near_and_far(self) -> None:
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY)
+        p1 = match.players[0]
+        match.units.clear()
+
+        # Case 1: Player standing ON a blue Ally painted trail far from POI -> 6 Allies spawn on nearest blue tiles
+        ally_poi = next(p for p in match.pois if p.owner == "ALLY")
+        in_dx = 1 if ally_poi.x < match.width // 2 else -1
+        trail = [(ally_poi.x + in_dx * k, ally_poi.y) for k in range(2, 10)]
+        for pos in trail:
+            match._add_ally_tile(pos)
+        p1.x, p1.y = trail[-1]
+        p1.yellow_coins = 240.0
+        evts1 = match.apply_buy_ally_unit("p1", now=match.start_time + 1.0)
+        self.assertEqual(evts1[0]["count"], 6)
+        self.assertEqual((evts1[0]["x"], evts1[0]["y"]), trail[-1])
+        all_blue = set(match.ally_tiles) | {pos for p in match.pois if p.owner == "ALLY" for pos in p.zone_tiles()}
+        spawned_pos1 = [(u.x, u.y) for u in match.units if u.team == "ALLY"]
+        self.assertEqual(len(spawned_pos1), 6)
+        for pos in spawned_pos1:
+            self.assertIn(pos, all_blue)
+            self.assertLessEqual(abs(pos[0] - p1.x) + abs(pos[1] - p1.y), 5)
+
+        # Case 2: Player standing far from ANY blue tile -> spawns on the 6 nearest blue tiles to the player
+        match.units.clear()
         p1.ally_buy_cd = 0.0
-        self.assertEqual(match.apply_buy_ally_unit("p1", now=t0 + 7.3), [])
+        p1.x, p1.y = match.width // 2, match.height // 2
+        evts2 = match.apply_buy_ally_unit("p1", now=match.start_time + 2.0)
+        self.assertEqual(evts2[0]["count"], 6)
+        expected_nearest_6 = sorted(all_blue, key=lambda pos: (abs(pos[0] - p1.x) + abs(pos[1] - p1.y), pos[0], pos[1]))[:6]
+        spawned_pos2 = [(u.x, u.y) for u in match.units if u.team == "ALLY"]
+        self.assertEqual(spawned_pos2, expected_nearest_6)
+
+        # Case 3: 0 blue tiles owned -> returns [] and does NOT spend yellow coins
+        for poi in match.pois:
+            if poi.owner == "ALLY":
+                poi.owner = "NEUTRAL"
+        match.ally_tiles.clear()
+        p1.ally_buy_cd = 0.0
+        p1.yellow_coins = 200.0
+        self.assertEqual(match.apply_buy_ally_unit("p1", now=match.start_time + 3.0), [])
+        self.assertEqual(p1.yellow_coins, 200.0)
 
     def test_victory_and_enemy_victory_end_conditions(self) -> None:
         m_win = self._open_match(num_players=1)
@@ -1239,14 +1300,14 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         }
         self.assertEqual(set(stats.keys()), expected_keys)
         self.assertEqual(stats["atk_pct"] + stats["cap_pct"], 100)
-        self.assertIn(stats["maze_kind"], ("V2", "V2-ASYM"))
+        self.assertEqual(stats["maze_kind"], "V1-ASYM")
         self.assertEqual(stats["max_enemy_level"], 5)
         self.assertEqual(stats["enemy_level_min"], 1)
         self.assertEqual(stats["enemy_poi_levels"], [1, 1, 1])
         self.assertEqual(stats["stray_cap"], 50)
         self.assertEqual(stats["enemy_poi_cap"], 24)  # 3 Enemy POIs * 8
         self.assertEqual(stats["ally_poi_cap"], 10)   # 2 Ally POIs * 5
-        self.assertEqual(stats["ally_buy_cap"], 20)   # 2 Ally POIs * 10
+        self.assertEqual(stats["ally_buy_cap"], 0)    # Unlimited Reinforcement buy
         self.assertGreaterEqual(stats["last_stray_batch"], 10)
         self.assertAlmostEqual(stats["pulse_rate"], 3.0, places=2)
         self.assertAlmostEqual(stats["pulse_speed"], 5.0, places=2)
@@ -1254,8 +1315,13 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         # Verify JSON serializable
         protocol.encode_packet(stats)
 
-        m_easy = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY)
-        self.assertIn(m_easy.get_dev_stats_payload()["maze_kind"], ("V2", "V2-ASYM"))
+        m_v2 = gd.GroundDefenseMatch(
+            _gd_settings(35, protocol.GD_DIFF_EASY, protocol.DENSITY_SPARSE, 3, maze_gen=protocol.MAZE_GEN_V2),
+            _make_players(1),
+            seed=9,
+            countdown_sec=0.0,
+        )
+        self.assertEqual(m_v2.get_dev_stats_payload()["maze_kind"], "V2-EXP")
 
     def test_flag_center_only_ai_hits_and_attacker_flag_capture(self) -> None:
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)

@@ -584,24 +584,26 @@ class WebClientTests(unittest.TestCase):
             // Move in an open direction from p1's spawn tile (POI interior is open in all directions)
             dispatchWindowKey("KeyD", "d");
 
-            // Dual shop gating: 30Y + 2R -> Medkit (50Y+1R) DISABLED, Buy Ally (20Y) ENABLED
+            // Dual shop gating: 60Y + 2R -> Medkit (50Y+1R) ENABLED, Buy Ally (120Y) DISABLED
             const reviveHiddenAlive = el.btnRevive.classList.contains("hidden");
-            state.gamePlayers[0].yellow_coins = 30;
+            state.gamePlayers[0].yellow_coins = 60;
             state.gamePlayers[0].red_coins = 2;
             state.gamePlayers[0].medkit_cd = 0;
             state.gamePlayers[0].ally_buy_cd = 0;
             renderHud();
-            const medkitDisabledAt30 = el.btnMedkit.disabled;
-            const buyAllyDisabledAt30 = el.btnBuyAlly.disabled;
-            el.btnBuyAlly.click();
-
-            // 55Y + 2R -> Medkit ENABLED; ally_buy_cd > 0 disables Buy Ally
-            state.gamePlayers[0].yellow_coins = 55;
-            state.gamePlayers[0].ally_buy_cd = 1.5;
-            renderHud();
-            const medkitDisabledReady = el.btnMedkit.disabled;
-            const buyAllyDisabledCd = el.btnBuyAlly.disabled;
+            const medkitDisabledAt60 = el.btnMedkit.disabled;
+            const buyAllyDisabledAt60 = el.btnBuyAlly.disabled;
             el.btnMedkit.click();
+
+            // 130Y + 2R -> Buy Ally ENABLED; then ally_buy_cd > 0 disables Buy Ally
+            state.gamePlayers[0].yellow_coins = 130;
+            state.gamePlayers[0].ally_buy_cd = 0;
+            renderHud();
+            const buyAllyDisabledAt130 = el.btnBuyAlly.disabled;
+            el.btnBuyAlly.click();
+            state.gamePlayers[0].ally_buy_cd = 5.0;
+            renderHud();
+            const buyAllyDisabledCd = el.btnBuyAlly.disabled;
 
             state.gamePlayers[0].medkit_cd = 15;
             state.gamePlayers[0].knocked_out = true;
@@ -711,9 +713,9 @@ class WebClientTests(unittest.TestCase):
               bfsRemoved,
               sentPackets,
               reviveHiddenAlive,
-              medkitDisabledAt30,
-              buyAllyDisabledAt30,
-              medkitDisabledReady,
+              medkitDisabledAt60,
+              buyAllyDisabledAt60,
+              buyAllyDisabledAt130,
               buyAllyDisabledCd,
               medkitDisabledCd,
               reviveHiddenKo,
@@ -752,9 +754,9 @@ class WebClientTests(unittest.TestCase):
         self.assertIn({"type": "USE_MEDKIT"}, res["sentPackets"])
         self.assertIn({"type": "REVIVE"}, res["sentPackets"])
         self.assertTrue(res["reviveHiddenAlive"])
-        self.assertTrue(res["medkitDisabledAt30"])
-        self.assertFalse(res["buyAllyDisabledAt30"])
-        self.assertFalse(res["medkitDisabledReady"])
+        self.assertFalse(res["medkitDisabledAt60"])
+        self.assertTrue(res["buyAllyDisabledAt60"])
+        self.assertFalse(res["buyAllyDisabledAt130"])
         self.assertTrue(res["buyAllyDisabledCd"])
         self.assertTrue(res["medkitDisabledCd"])
         self.assertFalse(res["reviveHiddenKo"])
@@ -780,7 +782,7 @@ class WebClientTests(unittest.TestCase):
         for cue in ("laser", "medkit", "coin", "poi_capture", "ko", "revive", "defeat"):
             self.assertIn(cue, res["sfxVolKeys"])
 
-    def test_ground_defense_aim_repeat_dedup_shop_cap_and_lb_minheight_reset(self) -> None:
+    def test_ground_defense_aim_repeat_dedup_unlimited_ally_buy_and_lb_minheight_reset(self) -> None:
         res = _run_node_eval(
             self.html,
             """
@@ -805,7 +807,7 @@ class WebClientTests(unittest.TestCase):
                 ],
                 ally_tiles: [],
                 enemy_tiles: [],
-                max_enemy_level: 4,
+                max_enemy_level: 5,
               },
               state: {
                 remaining_sec: 0,
@@ -826,7 +828,7 @@ class WebClientTests(unittest.TestCase):
                   pois: [
                     { id: 0, x: 1, y: 5, radius: 1, is_center: false, owner: "ALLY", hp: 100, capture_progress: 0, capturing_team: null },
                   ],
-                  units: Array.from({ length: 10 }, (_, i) => [300 + i, 0, 1, 1, 5, 1, 5, 0]),
+                  units: Array.from({ length: 12 }, (_, i) => [300 + i, 0, 1, 1, 5, 1, 5, 1.5]),
                   pulses: [],
                   ally_tiles_added: [],
                   ally_tiles_removed: [],
@@ -841,7 +843,23 @@ class WebClientTests(unittest.TestCase):
             });
 
             const minHeightCleared = el.liveLbRows.style.minHeight === "";
-            const buyAllyDisabledAtCap = el.btnBuyAlly.disabled;
+            // Unlimited cap: 12 Ally units on 1 Ally POI still allows Buy Ally!
+            const buyAllyEnabledAboveOldCap = !el.btnBuyAlly.disabled;
+
+            // Below 120Y -> disabled
+            state.gamePlayers[0].yellow_coins = 119;
+            renderHud();
+            const buyAllyDisabledAt119 = el.btnBuyAlly.disabled;
+
+            // 0 Ally POIs and 0 blue tiles -> disabled; 1 blue tile -> enabled at 120Y
+            state.gamePlayers[0].yellow_coins = 120;
+            state.gdPois = [{ id: 0, x: 1, y: 5, radius: 1, owner: "ENEMY", hp: 100 }];
+            state.gdAllyTiles.clear();
+            renderHud();
+            const buyAllyDisabledNoBlue = el.btnBuyAlly.disabled;
+            state.gdAllyTiles.add("1,5");
+            renderHud();
+            const buyAllyEnabledWithBlueTile = !el.btnBuyAlly.disabled;
 
             // Arrow key repeat & duplicate direction must NOT spam AIM packets
             sentPackets.length = 0;
@@ -855,21 +873,35 @@ class WebClientTests(unittest.TestCase):
             dispatchWindowKey("ArrowDown", "ArrowDown", false);
             const downAimCount = sentPackets.filter((p) => p.type === "AIM" && p.direction === "DOWN").length;
 
-            return { minHeightCleared, buyAllyDisabledAtCap, upAimCount, downAimCount };
+            return {
+              minHeightCleared,
+              buyAllyEnabledAboveOldCap,
+              buyAllyDisabledAt119,
+              buyAllyDisabledNoBlue,
+              buyAllyEnabledWithBlueTile,
+              allyBuyCdMax: GD_ALLY_BUY_CD_MAX,
+              upAimCount,
+              downAimCount,
+            };
             """,
         )
         self.assertTrue(res["minHeightCleared"], "resetLiveLeaderboard must clear stale minHeight")
-        self.assertTrue(res["buyAllyDisabledAtCap"], "Buy Ally must disable at 10/POI ally unit cap")
+        self.assertTrue(res["buyAllyEnabledAboveOldCap"], "Buy Ally must remain enabled with unlimited cap")
+        self.assertTrue(res["buyAllyDisabledAt119"], "Buy Ally must disable below 120Y")
+        self.assertTrue(res["buyAllyDisabledNoBlue"], "Buy Ally must disable with 0 Ally POIs and 0 blue tiles")
+        self.assertTrue(res["buyAllyEnabledWithBlueTile"], "Buy Ally must enable at 120Y when at least 1 blue tile exists")
+        self.assertAlmostEqual(res["allyBuyCdMax"], 10.0, places=2)
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_3_7_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_3_8_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.3.7", self.html, "Stale v1.3.7 string still present in docs/index.html")
         self.assertNotIn("v1.3.6", self.html, "Stale v1.3.6 string still present in docs/index.html")
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.7</title>", self.html)
-        self.assertIn("WEB CLIENT v1.3.7", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.8</title>", self.html)
+        self.assertIn("WEB CLIENT v1.3.8", self.html)
 
         res = _run_node_eval(
             self.html,
@@ -967,7 +999,7 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.3.7")
+        self.assertEqual(res["appVersion"], "v1.3.8")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 2.0, "MEDIUM": 3.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
@@ -1435,7 +1467,7 @@ class WebClientTests(unittest.TestCase):
                 stray_cap: 50,
                 ally_units: 6,
                 ally_poi_cap: 20,
-                ally_buy_cap: 10,
+                ally_buy_cap: 0,
                 pulse_rate: 2,
                 pulse_speed: 3,
                 active_pulses: 4,
@@ -1446,7 +1478,7 @@ class WebClientTests(unittest.TestCase):
                 yellow_pool_rate: 4.5,
                 next_red_coin_sec: 9.8,
                 tick_ms: 1.234,
-                maze_kind: "V2-ASYM",
+                maze_kind: "V1-ASYM",
               },
             }, false);
 
@@ -1543,12 +1575,12 @@ class WebClientTests(unittest.TestCase):
                 "E-LVL: L1-L3/5 (3P)",
                 "BATCH: LAST 7 | NEXT 12.3s",
                 "E-AI: POI 8/12 | STR 5/50",
-                "A-AI: 6/20 (BUY 10)",
+                "A-AI: 6/20 (UNL)",
                 "PULSE: 2/s @ 3 | ACT 4",
                 "SPAWN: E 3.5s | A 1.3s",
                 "TILES: E 24.6% | A 31.2%",
                 "ECON: 4.5Y/s | RED 9.8s",
-                "ENG: 1.23ms | V2-ASYM",
+                "ENG: 1.23ms | V1-ASYM",
             ],
         )
         self.assertTrue(res["pinnedHiddenAfterNone"])
@@ -1580,11 +1612,13 @@ class WebClientTests(unittest.TestCase):
             state.localPlayerId = "p1";
             state.devMode = false;
 
-            // 1. Non-dev Tiles Coloring -> MAZE GEN hidden
+            // 1. Non-dev Tiles Coloring & Ground Defense -> MAZE GEN hidden
             applyLobbyState(baseLobby(MODE_TILES, "V2", false));
             const nonDevTiles = collectTexts(el.lobbySettings).join(" | ");
+            applyLobbyState(baseLobby(MODE_GROUND, "V2", false));
+            const nonDevGround = collectTexts(el.lobbySettings).join(" | ");
 
-            // 2. Dev Tiles Coloring -> MAZE GEN: V2 shown
+            // 2. Dev Tiles Coloring -> MAZE GEN: V2 (EXP) shown
             applyLobbyState(baseLobby(MODE_TILES, "V2", true));
             const devTilesV2 = collectTexts(el.lobbySettings).join(" | ");
 
@@ -1592,18 +1626,19 @@ class WebClientTests(unittest.TestCase):
             applyLobbyState(baseLobby(MODE_ESCAPE, "V1", true));
             const devEscapeV1 = collectTexts(el.lobbySettings).join(" | ");
 
-            // 4. Dev Ground Defense -> MAZE GEN omitted
+            // 4. Dev Ground Defense -> MAZE GEN: V2 (EXP) shown
             applyLobbyState(baseLobby(MODE_GROUND, "V2", true));
-            const devGround = collectTexts(el.lobbySettings).join(" | ");
+            const devGroundV2 = collectTexts(el.lobbySettings).join(" | ");
 
             return {
               constV1: typeof MAZE_GEN_V1 !== "undefined" ? MAZE_GEN_V1 : null,
               constV2: typeof MAZE_GEN_V2 !== "undefined" ? MAZE_GEN_V2 : null,
               defaultMazeGen: defaultSettings().maze_gen ?? null,
               nonDevTiles,
+              nonDevGround,
               devTilesV2,
               devEscapeV1,
-              devGround,
+              devGroundV2,
             };
             """,
         )
@@ -1611,9 +1646,10 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["constV2"], "V2")
         self.assertEqual(res["defaultMazeGen"], "V1")
         self.assertNotIn("MAZE GEN:", res["nonDevTiles"])
-        self.assertIn("MAZE GEN: | V2", res["devTilesV2"])
+        self.assertNotIn("MAZE GEN:", res["nonDevGround"])
+        self.assertIn("MAZE GEN: | V2 (EXP)", res["devTilesV2"])
         self.assertIn("MAZE GEN: | V1", res["devEscapeV1"])
-        self.assertNotIn("MAZE GEN:", res["devGround"])
+        self.assertIn("MAZE GEN: | V2 (EXP)", res["devGroundV2"])
 
     def test_uniform_poi_flag_icon_size_and_updated_shop_cost_labels(self) -> None:
         res = _run_node_eval(
@@ -1693,9 +1729,16 @@ class WebClientTests(unittest.TestCase):
         )
         self.assertEqual(len(res["uniqueFlagPxWidths"]), 1, f"Expected uniform flag pixel size, got {res['uniqueFlagPxWidths']}")
         self.assertEqual(res["medkitCost"], 50)
-        self.assertEqual(res["allyCost"], 20)
+        self.assertEqual(res["allyCost"], 120)
         self.assertEqual(res["medkitCostLabel"], "50")
-        self.assertEqual(res["allyCostLabel"], "20")
+        self.assertEqual(res["allyCostLabel"], "120")
+        # Enlarged bottom-left HP bar & right-hand SQUAD sidebar CSS rules + compact 1020px breakpoint + x6 badge
+        self.assertIn("width: 268px;", self.html)
+        self.assertRegex(self.html, r"\.gd-hp-bar\s*\{[^}]*height:\s*216px;")
+        self.assertRegex(self.html, r"\.gd-squad-bar\s*\{[^}]*height:\s*12px;")
+        self.assertIn('<span class="gd-ally-qty" aria-hidden="true">x6</span>', self.html)
+        self.assertIn('aria-label="Spawn 6 Ally Reinforcements"', self.html)
+        self.assertIn("@media (max-width: 1020px)", self.html)
 
     def test_hold_to_move_all_gamemodes_and_keyup_blur_stop(self) -> None:
         res = _run_node_eval(
@@ -1704,7 +1747,7 @@ class WebClientTests(unittest.TestCase):
             const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
             handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
 
-            // 1. Ground Defense: WASD hold-to-move (0.35s delay -> 1/6s = 6 tiles/s interval)
+            // 1. Ground Defense: WASD hold-to-move (0.18s delay -> 1/7s = 7 tiles/s interval)
             setNowSec(10.0);
             handleGameStart({
               type: "GAME_START",
@@ -1734,28 +1777,28 @@ class WebClientTests(unittest.TestCase):
             dispatchWindowKey("KeyD", "d", true); // OS repeat ignored
             const gdAfterInitial = sentPackets.filter((p) => p.type === "MOVE").map((p) => p.direction);
 
-            setNowSec(10.34);
-            processHeldInputs(10.34);
+            setNowSec(10.17);
+            processHeldInputs(10.17);
             const gdBeforeDelay = sentPackets.filter((p) => p.type === "MOVE").length;
 
-            setNowSec(10.35);
-            processHeldInputs(10.35);
+            setNowSec(10.18);
+            processHeldInputs(10.18);
             const gdAtDelay = sentPackets.filter((p) => p.type === "MOVE").length;
 
-            setNowSec(10.35 + 1 / 6 - 0.01);
-            processHeldInputs(10.35 + 1 / 6 - 0.01);
+            setNowSec(10.18 + 1 / 7 - 0.01);
+            processHeldInputs(10.18 + 1 / 7 - 0.01);
             const gdBeforeInterval = sentPackets.filter((p) => p.type === "MOVE").length;
 
-            setNowSec(10.35 + 1 / 6);
-            processHeldInputs(10.35 + 1 / 6);
+            setNowSec(10.18 + 1 / 7);
+            processHeldInputs(10.18 + 1 / 7);
             const gdAtInterval = sentPackets.filter((p) => p.type === "MOVE").length;
 
             // Latest held key wins (KeyS over KeyD), releasing KeyS falls back to KeyD
             setNowSec(10.60);
             dispatchWindowKey("KeyS", "s", false);
             dispatchWindowKeyUp("KeyS", "s");
-            setNowSec(10.95);
-            processHeldInputs(10.95);
+            setNowSec(10.78);
+            processHeldInputs(10.78);
             const gdStackDirs = sentPackets.filter((p) => p.type === "MOVE").slice(-2).map((p) => p.direction);
 
             // Releasing KeyD stops all movement
@@ -1765,7 +1808,7 @@ class WebClientTests(unittest.TestCase):
             processHeldInputs(12.0);
             const gdAfterStop = sentPackets.filter((p) => p.type === "MOVE").length;
 
-            // 2. Tiles Coloring: Arrows hold-to-move (6 tiles/s) + blur clears held keys
+            // 2. Tiles Coloring: Arrows hold-to-move (0.18s delay -> 7 tiles/s) + blur clears held keys
             setNowSec(20.0);
             handleGameStart({
               type: "GAME_START",
@@ -1790,10 +1833,10 @@ class WebClientTests(unittest.TestCase):
             sentPackets.length = 0;
 
             dispatchWindowKey("ArrowRight", "ArrowRight", false);
-            setNowSec(20.35);
-            processHeldInputs(20.35);
-            setNowSec(20.35 + 1 / 6);
-            processHeldInputs(20.35 + 1 / 6);
+            setNowSec(20.18);
+            processHeldInputs(20.18);
+            setNowSec(20.18 + 1 / 7);
+            processHeldInputs(20.18 + 1 / 7);
             const tilesCountBeforeBlur = sentPackets.filter((p) => p.type === "MOVE" && p.direction === "RIGHT").length;
 
             dispatchWindowBlur();

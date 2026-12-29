@@ -1156,8 +1156,8 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app.game_players[1]["knocked_out"] = True
         self.app.game_players[1]["hp"] = 0.0
 
-        # Render at 1120x820 and minimum 840x640 -> zero overlap, Medkit & Buy Ally enabled, Revive hidden while alive
-        for w, h in ((1120, 820), (840, 640)):
+        # Render at 1120x820, 1280x720, and minimum 840x640 -> zero overlap, Medkit & Buy Ally enabled, Revive hidden while alive
+        for w, h in ((1120, 820), (1280, 720), (840, 640)):
             self.app.win_w, self.app.win_h = w, h
             self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
             self.app.render_frame(10.2)
@@ -1180,6 +1180,11 @@ class HeadlessUIAppTests(unittest.TestCase):
             self.assertFalse(board_r.colliderect(abort_btn.rect))
             self.assertFalse(board_r.colliderect(self.app._last_gd_squad_rect))
             self.assertLessEqual(self.app._last_gd_squad_rect.bottom, med_btn.rect.top)
+            if w >= 1120:
+                self.assertGreaterEqual(self.app._last_gd_squad_rect.width, 260, f"SQUAD sidebar should scale up at {w}x{h}")
+                self.assertGreaterEqual(self.app._last_gd_hp_bar_rect.height, 210, f"HP bar should scale up at {w}x{h}")
+                self.assertFalse(board_r.colliderect(self.app._last_gd_hp_bar_rect))
+                self.assertFalse(abort_btn.rect.colliderect(self.app._last_gd_hp_bar_rect))
 
         # Clicking Medkit triggers send_use_medkit
         med_btn = next(c for c in self.app.controls if c.cid == "btn_medkit")
@@ -1288,7 +1293,7 @@ class HeadlessUIAppTests(unittest.TestCase):
                         {
                             "player_id": "p1", "username": "Simon", "slot": 0, "x": 6, "y": 5, "score": 0,
                             "escaped": False, "escape_ms": None, "hp": 100.0, "lives": 2, "knocked_out": False,
-                            "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 35, "red_coins": 1,
+                            "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 80, "red_coins": 1,
                             "medkit_cd": 0.0, "ally_buy_cd": 0.0, "can_paint": True,
                             "kills": 0, "tiles_cleansed": 0, "pois_captured": 0, "revives": 0,
                         }
@@ -1353,31 +1358,40 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertGreater(trail_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 20)
         self.assertEqual(base_px, gd_gfx.GD_ENEMY_GREEN_BASE)
 
-        # 3. Dual Shop gating: 35Y + 1R -> Medkit (needs 50Y) DISABLED, Buy Ally (needs 20Y) ENABLED
+        # 3. Dual Shop gating: 80Y + 1R -> Medkit (needs 50Y) ENABLED, Buy Ally (needs 120Y) DISABLED
         med_btn = next(c for c in self.app.controls if c.cid == "btn_medkit")
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
-        self.assertFalse(med_btn.enabled, "Medkit requires 50 Yellow + 1 Red")
-        self.assertTrue(ally_btn.enabled, "Buy Ally requires 20 Yellow")
+        self.assertTrue(med_btn.enabled, "Medkit requires 50 Yellow + 1 Red")
+        self.assertFalse(ally_btn.enabled, "Buy Ally requires 120 Yellow")
+
+        # At 120Y + 0 cooldown: Buy Ally ENABLED (even with >=10*ally_pois Ally units — unlimited cap!)
+        self.app.game_players[0]["yellow_coins"] = 120
+        self.app.gd_units = [[200 + i, 0, 1, 1, 5, 1, 5, 0.0] for i in range(15)]
+        self.app.render_frame(20.70)
+        ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
+        self.assertTrue(ally_btn.enabled, "Buy Ally has no unit cap when >= 120Y and blue tiles exist")
         self.app._handle_mouse_click(ally_btn.rect.center)
         self.assertEqual(bought_ally, [True])
 
-        # Buy Ally disabled on cooldown or < 20Y; ALLY_BOUGHT plays SFX
-        self.app.game_players[0]["ally_buy_cd"] = 1.5
-        self.app.render_frame(20.4)
+        # Buy Ally disabled on 10s cooldown, at < 120Y, or when 0 blue tiles & 0 Ally POIs exist
+        self.app.game_players[0]["ally_buy_cd"] = 9.5
+        self.app.render_frame(20.75)
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
         self.assertFalse(ally_btn.enabled)
         self.app.game_players[0]["ally_buy_cd"] = 0.0
-        self.app.game_players[0]["yellow_coins"] = 19
-        self.app.render_frame(20.5)
+        self.app.game_players[0]["yellow_coins"] = 119
+        self.app.render_frame(20.80)
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
         self.assertFalse(ally_btn.enabled)
 
-        # Buy Ally disabled when team is at the 10-units-per-Ally-POI cap (1 Ally POI -> 10 Ally units)
         self.app.game_players[0]["yellow_coins"] = 500
-        self.app.gd_units = [[200 + i, 0, 1, 1, 5, 1, 5, 0.0] for i in range(10)]
-        self.app.render_frame(20.55)
+        saved_pois, saved_ally = list(self.app.gd_pois), set(self.app.gd_ally_tiles)
+        self.app.gd_pois = [{"id": 1, "x": 8, "y": 5, "span": 3, "is_center": False, "owner": "ENEMY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None}]
+        self.app.gd_ally_tiles.clear()
+        self.app.render_frame(20.85)
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
-        self.assertFalse(ally_btn.enabled, "Buy Ally must disable at 10/POI ally unit cap")
+        self.assertFalse(ally_btn.enabled, "Buy Ally must disable when 0 blue tiles and 0 Ally POIs exist")
+        self.app.gd_pois, self.app.gd_ally_tiles = saved_pois, saved_ally
         self.app.gd_units = []
 
         played.clear()
@@ -1548,26 +1562,26 @@ class HeadlessUIAppTests(unittest.TestCase):
         )
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT, mod=0, unicode=""), now=2.0)
         self.assertEqual(moves, ["RIGHT"])
-        # Before 0.35s initial delay -> no repeat yet
-        self.app.render_frame(2.30)
+        # Before 0.18s initial delay -> no repeat yet
+        self.app.render_frame(2.15)
         self.assertEqual(moves, ["RIGHT"])
-        # At 0.35s -> 2nd move fires
+        # At 0.18s -> 2nd move fires
         self.app.game_players[0]["x"] = 2
-        self.app.render_frame(2.35)
+        self.app.render_frame(2.18)
         self.assertEqual(moves, ["RIGHT", "RIGHT"])
-        # Before next 1/6s (~0.1667s -> 2.50 < 2.5167) -> no move yet
-        self.app.render_frame(2.50)
+        # Before next 1/7s (~0.1429s -> 2.30 < 2.3229) -> no move yet
+        self.app.render_frame(2.30)
         self.assertEqual(moves, ["RIGHT", "RIGHT"])
-        # At 2.52 (>= 2.35 + 1/6) -> 3rd move fires (6 tiles/s)
+        # At 2.33 (>= 2.18 + 1/7) -> 3rd move fires (7 tiles/s)
         self.app.game_players[0]["x"] = 3
-        self.app.render_frame(2.52)
+        self.app.render_frame(2.33)
         self.assertEqual(moves, ["RIGHT", "RIGHT", "RIGHT"])
         # KEYUP stops hold-to-move cleanly
         self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_RIGHT, mod=0))
         self.app.render_frame(3.50)
         self.assertEqual(moves, ["RIGHT", "RIGHT", "RIGHT"])
 
-        # 2. Ground Defense: WASD hold-to-move works (latest held key wins, 6 tiles/s) and stops on KEYUP
+        # 2. Ground Defense: WASD hold-to-move works (latest held key wins, 7 tiles/s) and stops on KEYUP
         moves.clear()
         self.app._handle_game_start(
             {
@@ -1600,13 +1614,13 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(moves, ["RIGHT", "UP"])
         self.app.game_players[0]["x"] = 6
         self.app.game_players[0]["y"] = 4
-        # 0.35s after pressing W -> repeats UP
-        self.app.render_frame(6.45)
+        # 0.18s after pressing W -> repeats UP
+        self.app.render_frame(6.28)
         self.assertEqual(moves, ["RIGHT", "UP", "UP"])
-        # Release W while still holding D -> resumes RIGHT on next 1/6s beat (~6.62)
+        # Release W while still holding D -> resumes RIGHT on next 1/7s beat (~6.43)
         self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_w, mod=0))
         self.app.game_players[0]["y"] = 3
-        self.app.render_frame(6.62)
+        self.app.render_frame(6.43)
         self.assertEqual(moves, ["RIGHT", "UP", "UP", "RIGHT"])
         self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_d, mod=0))
         self.app.render_frame(7.50)
@@ -1720,7 +1734,7 @@ class HeadlessUIAppTests(unittest.TestCase):
                     "type": "STATE_UPDATE",
                     "remaining_sec": 0.0,
                     "elapsed_ms": 0,
-                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 5, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 50, "red_coins": 1, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 5, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 120, "red_coins": 1, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
                     "fruits": [],
                     "waves_left": 0,
                     "unpainted_left": 0,
@@ -1821,7 +1835,7 @@ class HeadlessUIAppTests(unittest.TestCase):
                     "type": "STATE_UPDATE",
                     "remaining_sec": 0.0,
                     "elapsed_ms": 0,
-                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 50, "red_coins": 1, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 120, "red_coins": 1, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
                     "fruits": [],
                     "waves_left": 0,
                     "unpainted_left": 0,
@@ -1833,7 +1847,8 @@ class HeadlessUIAppTests(unittest.TestCase):
         )
         played.clear()
 
-        # Eligible at 50Y + 1R: K_1 and K_KP1 trigger Medkit; K_2 and K_KP2 trigger Buy Ally
+        # Eligible at 120Y + 1R: K_1 and K_KP1 trigger Medkit; K_2 and K_KP2 trigger Buy Ally (even with 15 Ally units)
+        self.app.gd_units = [[300 + i, 0, 1, 1, 5, 1, 5, 0.0] for i in range(15)]
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, mod=0, unicode="1"), now=2.0)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_KP1, mod=0, unicode="1"), now=2.1)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, mod=0, unicode="2"), now=2.2)
@@ -1842,7 +1857,7 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(len(allies), 2)
         self.assertEqual(played.count("button"), 4)
 
-        # Ineligible states: <50Y for medkit, <20Y or 10/POI cap for buy ally
+        # Ineligible states: <50Y for medkit, <120Y for buy ally
         medkits.clear()
         allies.clear()
         played.clear()
@@ -1850,11 +1865,7 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, mod=0, unicode="1"), now=2.4)
         self.assertEqual(medkits, [])
 
-        self.app.gd_units = [[300 + i, 0, 1, 1, 5, 1, 5, 0.0] for i in range(10)]  # at 10/POI cap
-        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, mod=0, unicode="2"), now=2.5)
-        self.assertEqual(allies, [])
-        self.app.gd_units = []
-        self.app.game_players[0]["yellow_coins"] = 19  # <20 for buy ally
+        self.app.game_players[0]["yellow_coins"] = 119  # <120 for buy ally
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, mod=0, unicode="2"), now=2.6)
         self.assertEqual(allies, [])
         self.assertEqual(played, [])
@@ -2432,8 +2443,12 @@ class HeadlessUIAppTests(unittest.TestCase):
             "L2/5 (1P)",
         )
         self.assertEqual(
-            ui_app._format_gd_dev_stat("server_perf", {"tick_ms": 1.25, "maze_kind": "V2-ASYM"}),
-            "1.25ms | V2-ASYM",
+            ui_app._format_gd_dev_stat("server_perf", {"tick_ms": 1.25, "maze_kind": "V2-EXP"}),
+            "1.25ms | V2-EXP",
+        )
+        self.assertEqual(
+            ui_app._format_gd_dev_stat("ally_units", {"ally_units": 12, "ally_poi_cap": 10, "ally_buy_cap": 0}),
+            "12/10 (UNL)",
         )
 
         # 3. F3 and backquote toggle drawer open/closed; button toggles too
@@ -2446,8 +2461,8 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertTrue(self.app._dev_console_open)
         self.assertEqual(shoots, [])
 
-        # 4. Open drawer renders all 10 checkboxes + ALL/NONE, and fits cleanly above left HUD even at 840x640
-        for w, h in ((1120, 820), (840, 640)):
+        # 4. Open drawer renders all 10 checkboxes + ALL/NONE, and fits cleanly above left HUD at 1280x720, 1120x820, and 840x640
+        for w, h in ((1280, 720), (1120, 820), (840, 640)):
             self.app.win_w, self.app.win_h = w, h
             self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
             self.app.render_frame(2.0)
@@ -2456,9 +2471,7 @@ class HeadlessUIAppTests(unittest.TestCase):
             self.assertIn("btn_dev_none", cids)
             for key in ("atk_cap", "enemy_lvl", "stray_wave", "enemy_units", "ally_units", "pulses", "poi_timers", "coverage", "economy", "server_perf"):
                 self.assertIn(f"btn_dev_stat_{key}", cids)
-            bar_h = min(178, max(120, h - 320))
-            hearts_top = (h - 46) - 34 - bar_h - 46
-            self.assertLessEqual(self.app._last_dev_panel_rect.bottom, hearts_top, f"Dev panel overlaps left HUD at {w}x{h}")
+            self.assertLessEqual(self.app._last_dev_panel_rect.bottom, self.app._last_gd_hearts_top, f"Dev panel overlaps left HUD at {w}x{h}")
 
         # 5. Clicking checkbox, ALL, NONE, or empty interior of open panel does NOT trigger LMB shoot
         pulse_cb = next(c for c in self.app.controls if c.cid == "btn_dev_stat_pulses")
@@ -2562,26 +2575,27 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(self.app.lobby_settings["maze_gen"], protocol.MAZE_GEN_V2)
         self.assertEqual(sent_updates[-1]["maze_gen"], protocol.MAZE_GEN_V2)
 
-        # 4. Also visible in Escape Master, but hidden in Ground Defense
-        self.app._update_setting(gamemode=protocol.MODE_ESCAPE)
-        self.app.render_frame(1.5)
-        cids_esc = {c.cid for c in self.app.controls}
-        self.assertIn("btn_maze_gen_v1", cids_esc)
-        self.assertIn("btn_maze_gen_v2", cids_esc)
+        # 4. Visible in Escape Master AND Ground Defense (all 3 playable modes) with zero overlap at 840x640 & 1280x720
+        for target_gm in (protocol.MODE_ESCAPE, protocol.MODE_GROUND):
+            self.app._update_setting(gamemode=target_gm)
+            for w, h in ((840, 640), (1280, 720)):
+                self.app.win_w, self.app.win_h = w, h
+                self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+                self.app.render_frame(1.6)
+                cids_gm = {c.cid for c in self.app.controls}
+                self.assertIn("btn_maze_gen_v1", cids_gm, f"Missing btn_maze_gen_v1 in {target_gm} at {w}x{h}")
+                self.assertIn("btn_maze_gen_v2", cids_gm, f"Missing btn_maze_gen_v2 in {target_gm} at {w}x{h}")
+                settings_ctrls = [c for c in self.app.controls if c.cid.startswith("set_") or c.cid.startswith("btn_maze_gen_")]
+                for i, c1 in enumerate(settings_ctrls):
+                    self.assertLessEqual(c1.rect.bottom, h - 80, f"{c1.cid} overflows in {target_gm} at {w}x{h}")
+                    for c2 in settings_ctrls[i + 1 :]:
+                        self.assertFalse(c1.rect.colliderect(c2.rect), f"{c1.cid} overlaps {c2.cid} in {target_gm} at {w}x{h}")
 
-        self.app._update_setting(gamemode=protocol.MODE_GROUND)
-        self.app.render_frame(1.6)
-        cids_gd = {c.cid for c in self.app.controls}
-        self.assertNotIn("btn_maze_gen_v1", cids_gd)
-        self.assertNotIn("btn_maze_gen_v2", cids_gd)
-
-        # 5. Browsing Ground Defense does NOT silently flip Tiles Coloring from V1 to V2
-        self.app._update_setting(gamemode=protocol.MODE_TILES, maze_gen=protocol.MAZE_GEN_V1)
+        # Ground Defense directly accepts V1 and V2 in Dev Mode
+        self.app._update_setting(maze_gen=protocol.MAZE_GEN_V1)
         self.assertEqual(self.app.lobby_settings["maze_gen"], protocol.MAZE_GEN_V1)
-        self.app._update_setting(gamemode=protocol.MODE_GROUND)
+        self.app._update_setting(maze_gen=protocol.MAZE_GEN_V2)
         self.assertEqual(self.app.lobby_settings["maze_gen"], protocol.MAZE_GEN_V2)
-        self.app._update_setting(gamemode=protocol.MODE_TILES)
-        self.assertEqual(self.app.lobby_settings["maze_gen"], protocol.MAZE_GEN_V1)
 
 
 if __name__ == "__main__":

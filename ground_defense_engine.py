@@ -243,16 +243,17 @@ def generate_ground_defense_maze(
 
     difficulty = settings.get("gd_difficulty", protocol.GD_DIFF_MEDIUM)
     n_stray = int(settings.get("gd_neutral_pois", 5))
+    maze_gen = settings.get("maze_gen", protocol.MAZE_GEN_V1)
     mid = n // 2
     lo, hi = 2, n - 3
     corner_idxs = (lo * n + lo, lo * n + hi, hi * n + lo, hi * n + hi)
 
-    # Sample up to 8 non-mirrored V2 wide-avenue candidates and pick the lowest center-to-4-corner spread
+    # Sample up to 8 non-mirrored candidates (V1 default or V2 experimental) and pick the lowest corner distance spread
     best_walls: list[list[int]] | None = None
     best_spread = float("inf")
     for _ in range(8):
         target_ratio = _resolve_target_ratio(settings, rng)
-        cand_walls = maze_engine.generate_maze_v2(n, target_ratio, rng, wide_avenues=True)
+        cand_walls = maze_engine.generate_maze(n, target_ratio, rng, maze_gen=maze_gen)
         _clear_room_interior(cand_walls, mid, mid, 5)
         for cx, cy in ((lo, lo), (hi, lo), (lo, hi), (hi, hi)):
             _clear_room_interior(cand_walls, cx, cy, 3)
@@ -385,6 +386,61 @@ def generate_ground_defense_maze(
         if not placed:
             break
 
+    # Guarantee fair <= 50% center-to-4-corner spread (even on Dense V2) via minimal single-doorway shortcuts
+    corner_coords = ((lo, lo), (hi, lo), (lo, hi), (hi, hi))
+    for _ in range(24):
+        dists = _bfs_flat(walls, (mid, mid))
+        c_dists = [dists[cy * n + cx] for cx, cy in corner_coords]
+        min_d, max_d = min(c_dists), max(c_dists)
+        if max_d <= min_d * 1.45:
+            break
+        far_pos = corner_coords[c_dists.index(max_d)]
+        d_far = _bfs_flat(walls, far_pos)
+        target_d = min_d * 1.25
+        best_wall: tuple[int, int, int, int] | None = None
+        best_score = float("inf")
+        for y in range(n):
+            row = walls[y]
+            for x in range(n):
+                u = y * n + x
+                du, dfu = dists[u], d_far[u]
+                if x + 1 < n and (row[x] & protocol.WALL_RIGHT):
+                    v = u + 1
+                    new_d = min(du + 1 + d_far[v], dists[v] + 1 + dfu)
+                    if new_d < max_d:
+                        score = abs(new_d - target_d) + (50.0 if new_d < min_d else 0.0)
+                        if score < best_score:
+                            best_score = score
+                            best_wall = (x, y, x + 1, y)
+                if y + 1 < n and (row[x] & protocol.WALL_DOWN):
+                    v = u + n
+                    new_d = min(du + 1 + d_far[v], dists[v] + 1 + dfu)
+                    if new_d < max_d:
+                        score = abs(new_d - target_d) + (50.0 if new_d < min_d else 0.0)
+                        if score < best_score:
+                            best_score = score
+                            best_wall = (x, y, x, y + 1)
+        if best_wall is None:
+            fx, fy = far_pos
+            step_x = 1 if mid > fx else (-1 if mid < fx else 0)
+            step_y = 1 if mid > fy else (-1 if mid < fy else 0)
+            for cx, cy in ((fx, fy), (fx + step_x, fy), (fx, fy + step_y)):
+                if not (0 <= cx < n and 0 <= cy < n):
+                    continue
+                if step_x != 0 and 0 <= cx + step_x < n:
+                    bit = protocol.WALL_RIGHT if step_x > 0 else protocol.WALL_LEFT
+                    if walls[cy][cx] & bit:
+                        best_wall = (cx, cy, cx + step_x, cy)
+                        break
+                if step_y != 0 and 0 <= cy + step_y < n:
+                    bit = protocol.WALL_DOWN if step_y > 0 else protocol.WALL_UP
+                    if walls[cy][cx] & bit:
+                        best_wall = (cx, cy, cx, cy + step_y)
+                        break
+            if best_wall is None:
+                break
+        _open_border(walls, *best_wall)
+
     return walls, pois
 
 
@@ -407,7 +463,8 @@ class GroundDefenseMatch:
         self.difficulty: str = self.settings.get("gd_difficulty", protocol.GD_DIFF_MEDIUM)
         if self.difficulty not in protocol.VALID_GD_DIFFICULTIES:
             raise ValueError(f"Unsupported gd_difficulty: {self.difficulty!r}")
-        self.maze_kind: str = "V2-ASYM"
+        self.maze_gen: str = self.settings.get("maze_gen", protocol.MAZE_GEN_V1)
+        self.maze_kind: str = "V2-EXP" if self.maze_gen == protocol.MAZE_GEN_V2 else "V1-ASYM"
         self._last_stray_batch_count: int = 0
         self._last_tick_ms: float = 0.0
 
@@ -1282,24 +1339,37 @@ class GroundDefenseMatch:
             player is None
             or player.knocked_out
             or player.ally_buy_cd > 0.0
-            or player.yellow_coins < 20.0
+            or player.yellow_coins < 120.0
         ):
             return []
-        ally_pois = [p for p in self.pois if p.owner == "ALLY"]
-        if not ally_pois:
-            return []
-        ally_units = sum(1 for u in self.units if u.team == "ALLY")
-        if ally_units >= 10 * len(ally_pois):
+
+        blue_tiles: set[tuple[int, int]] = set(self.ally_tiles)
+        for poi in self.pois:
+            if poi.owner == "ALLY":
+                blue_tiles.update(poi.zone_tiles())
+        if not blue_tiles:
             return []
 
-        nearest = min(ally_pois, key=lambda p: (abs(p.x - player.x) + abs(p.y - player.y), p.id))
-        player.yellow_coins -= 20.0
-        player.ally_buy_cd = 2.0
+        ordered_blue = sorted(
+            blue_tiles,
+            key=lambda pos: (abs(pos[0] - player.x) + abs(pos[1] - player.y), pos[0], pos[1]),
+        )
+        spawn_spots = [ordered_blue[i % len(ordered_blue)] for i in range(6)]
+
+        player.yellow_coins -= 120.0
+        player.ally_buy_cd = 10.0
         events: list[dict[str, Any]] = [
-            {"kind": "ALLY_BOUGHT", "player_id": player.player_id, "poi_id": nearest.id, "x": nearest.x, "y": nearest.y}
+            {
+                "kind": "ALLY_BOUGHT",
+                "player_id": player.player_id,
+                "count": 6,
+                "x": ordered_blue[0][0],
+                "y": ordered_blue[0][1],
+            }
         ]
-        unit = self._spawn_unit(team="ALLY", x=nearest.x, y=nearest.y, level=1, role="ALLY", source="bought")
-        self._resolve_unit_interactions(unit, events)
+        for sx, sy in spawn_spots:
+            unit = self._spawn_unit(team="ALLY", x=sx, y=sy, level=1, role="ALLY", source="bought")
+            self._resolve_unit_interactions(unit, events)
         self._check_end_conditions()
         return events
 
@@ -1579,7 +1649,7 @@ class GroundDefenseMatch:
             "stray_cap": _STRAY_UNIT_CAP,
             "ally_units": sum(1 for u in self.units if u.team == "ALLY"),
             "ally_poi_cap": 5 * ally_poi_count,
-            "ally_buy_cap": 10 * ally_poi_count,
+            "ally_buy_cap": 0,
             "pulse_rate": float(self._neoplasm_pulse_rate()),
             "pulse_speed": float(protocol.GD_PULSE_SPEED_BY_DIFF[self.difficulty]),
             "active_pulses": len(self.pulses),

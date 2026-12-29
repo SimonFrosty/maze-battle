@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.3.8] - 2026-12-30
+
+### Changed
+- **Maze Generation `V1` Default & `V2 (EXP)` Redesign Across All Playable Modes:** `V1` (non-mirrored in Ground Defense, with comb-stub cleanup to reduce jagged 1-tile walls) is now the default generator across **all 3 playable gamemodes**, and **`MAZE GEN: [ V1 ] [ V2 (EXP) ]`** is exposed under Lobby Developer Mode for all 3 modes on Desktop & Web. `V2 (EXP)` drops `2–3` tile wide avenues in favor of strictly 1-tile-wide pure-DFS recursive-backtracker corridors with intersection spacing (`-58%` crossroads, `3.2–3.6` avg unbranched corridor runs, zero open plazas, 100% reachability & outer-frame connectivity).
+- **Reworked Reinforcement Item (`120Y`, `10s` Cooldown, `×6` Uncapped Blue-Tile Drop):** Buying Reinforcement now costs `120` Yellow (`10.0s` cooldown), ignores the Ally unit cap, and immediately deploys **6 Level-1 Ally units** on the nearest owned blue tiles around the player (with an `x6` badge on both Desktop & Web shop cards).
+- **Faster Hold-to-Move (`0.18s` → `7 tiles/s`) Across All Gamemodes:** Reduced the initial hold delay (`0.35s → 0.18s`) and raised steady hold speed (`6 → 7 tiles/s`) on both Desktop & Web.
+- **Larger Ground Defense HP Bar & `SQUAD` Sidebar:** Enlarged the bottom-left 8-bit HP bar, hearts, coins, and top-right `SQUAD` sidebar (`268px` wide at normal viewports, stepping down cleanly at `<= 1020px` / `840×640`) across Desktop & Web.
+
+### Fixed
+- Fixed the `comb_leaves` Python truthiness bug in `generate_maze_v2`, distinguished `V2 SPARSE` vs. `V2 DENSE` density pruning, eliminated rare `>50%` corner-spread outliers on `V2` Ground Defense maps, and added Web `x6` badge + `1020px` responsive sidebar parity.
+
 ## [1.3.7] - 2026-12-30
 
 ### Added
