@@ -1237,8 +1237,13 @@ class GroundDefenseMatch:
         nearest = min(ally_pois, key=lambda p: (abs(p.x - player.x) + abs(p.y - player.y), p.id))
         player.yellow_coins -= 100.0
         player.ally_buy_cd = 2.0
-        self._spawn_unit(team="ALLY", x=nearest.x, y=nearest.y, level=1, role="ALLY", source="bought")
-        return [{"kind": "ALLY_BOUGHT", "player_id": player.player_id, "poi_id": nearest.id, "x": nearest.x, "y": nearest.y}]
+        events: list[dict[str, Any]] = [
+            {"kind": "ALLY_BOUGHT", "player_id": player.player_id, "poi_id": nearest.id, "x": nearest.x, "y": nearest.y}
+        ]
+        unit = self._spawn_unit(team="ALLY", x=nearest.x, y=nearest.y, level=1, role="ALLY", source="bought")
+        self._resolve_unit_interactions(unit, events)
+        self._check_end_conditions()
+        return events
 
     def apply_revive(self, player_id: str, now: float | None = None) -> list[dict[str, Any]]:
         if self.finished:
@@ -1258,7 +1263,7 @@ class GroundDefenseMatch:
         player.lives -= 1
         player.knocked_out = False
         player.hp = player.max_hp
-        player.can_paint = True
+        player.can_paint = self._is_ally_territory((player.x, player.y))
         self._ff_dirty = True
         return [{"kind": "PLAYER_REVIVED", "player_id": player.player_id, "mode": "life"}]
 
@@ -1266,12 +1271,13 @@ class GroundDefenseMatch:
         if self.finished:
             return []
         cur = self._sync_clock(now)
-        prev_sim = self._last_sim_now
+        if self._countdown_remaining() > 0.0:
+            self._last_sim_now = cur
+            return []
+        prev_sim = max(self._last_sim_now, self.play_start_time)
         dt = max(0.0, cur - prev_sim)
         self._last_sim_now = cur
 
-        if self._countdown_remaining() > 0.0:
-            return []
         if dt <= 0.0:
             self._check_end_conditions()
             return []
@@ -1345,7 +1351,7 @@ class GroundDefenseMatch:
                     poi.spawn_timer -= 30.0
                     if poi_enemy_count < 8 * max(1, enemy_poi_count):
                         role = "ATTACKER" if self.rng.random() < self.attacker_probability() else "CAPTURER"
-                        self._spawn_unit(
+                        unit = self._spawn_unit(
                             team="ENEMY",
                             x=poi.x,
                             y=poi.y,
@@ -1353,13 +1359,15 @@ class GroundDefenseMatch:
                             role=role,
                             source="poi",
                         )
+                        self._resolve_unit_interactions(unit, events)
                         poi_enemy_count += 1
             elif poi.owner == "ALLY":
                 poi.spawn_timer += dt
                 if poi.spawn_timer >= 30.0:
                     poi.spawn_timer -= 30.0
                     if ally_unit_count < 5 * max(1, ally_poi_count):
-                        self._spawn_unit(team="ALLY", x=poi.x, y=poi.y, level=1, role="ALLY", source="poi")
+                        unit = self._spawn_unit(team="ALLY", x=poi.x, y=poi.y, level=1, role="ALLY", source="poi")
+                        self._resolve_unit_interactions(unit, events)
                         ally_unit_count += 1
 
         if self.finished:
@@ -1415,9 +1423,12 @@ class GroundDefenseMatch:
                 infected_list = list(self.enemy_tiles)
                 atk_prob = self.attacker_probability()
                 for _ in range(to_spawn):
+                    if self.finished:
+                        break
                     sx, sy = self.rng.choice(infected_list)
                     role = "ATTACKER" if self.rng.random() < atk_prob else "CAPTURER"
-                    self._spawn_unit(team="ENEMY", x=sx, y=sy, level=1, role=role, source="stray")
+                    unit = self._spawn_unit(team="ENEMY", x=sx, y=sy, level=1, role=role, source="stray")
+                    self._resolve_unit_interactions(unit, events)
                     stray_enemy_count += 1
 
         # 5. Periodic red coin spawns (every 20s up to cap)

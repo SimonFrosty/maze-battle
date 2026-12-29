@@ -746,6 +746,89 @@ class WebClientTests(unittest.TestCase):
         for cue in ("laser", "medkit", "coin", "poi_capture", "ko", "revive", "defeat"):
             self.assertIn(cue, res["sfxVolKeys"])
 
+    def test_ground_defense_aim_repeat_dedup_shop_cap_and_lb_minheight_reset(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: true, room_code: "MB1-gd-ABCDEF123456" });
+            // Simulate lingering minHeight from a prior Tiles Coloring match
+            el.liveLbRows.style.minHeight = "480px";
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: {
+                difficulty: "EASY",
+                pois: [
+                  { id: 0, x: 1, y: 5, radius: 1, is_center: false, owner: "ALLY", hp: 100, capture_progress: 0, capturing_team: null },
+                ],
+                ally_tiles: [],
+                enemy_tiles: [],
+                max_enemy_level: 4,
+              },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [
+                  {
+                    player_id: "p1", username: "Host", slot: 0, x: 1, y: 5,
+                    hp: 100, max_hp: 100, lives: 3, knocked_out: false,
+                    aim_dir: "RIGHT", yellow_coins: 500, red_coins: 5,
+                    reload_cd: 0, medkit_cd: 0, ally_buy_cd: 0,
+                  },
+                ],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: {
+                  pois: [
+                    { id: 0, x: 1, y: 5, radius: 1, is_center: false, owner: "ALLY", hp: 100, capture_progress: 0, capturing_team: null },
+                  ],
+                  units: Array.from({ length: 10 }, (_, i) => [300 + i, 0, 1, 1, 5, 1, 5, 0]),
+                  pulses: [],
+                  ally_tiles_added: [],
+                  ally_tiles_removed: [],
+                  enemy_tiles_added: [],
+                  enemy_tiles_removed: [],
+                  heal_bubbles: [],
+                  red_coins: [],
+                  lasers: [],
+                  enemy_level: 1,
+                },
+              },
+            });
+
+            const minHeightCleared = el.liveLbRows.style.minHeight === "";
+            const buyAllyDisabledAtCap = el.btnBuyAlly.disabled;
+
+            // Arrow key repeat & duplicate direction must NOT spam AIM packets
+            sentPackets.length = 0;
+            dispatchWindowKey("ArrowUp", "ArrowUp", false);
+            dispatchWindowKey("ArrowUp", "ArrowUp", true);
+            dispatchWindowKey("ArrowUp", "ArrowUp", true);
+            dispatchWindowKey("ArrowUp", "ArrowUp", false);
+            const upAimCount = sentPackets.filter((p) => p.type === "AIM" && p.direction === "UP").length;
+
+            // Switching direction sends exactly one new AIM packet
+            dispatchWindowKey("ArrowDown", "ArrowDown", false);
+            const downAimCount = sentPackets.filter((p) => p.type === "AIM" && p.direction === "DOWN").length;
+
+            return { minHeightCleared, buyAllyDisabledAtCap, upAimCount, downAimCount };
+            """,
+        )
+        self.assertTrue(res["minHeightCleared"], "resetLiveLeaderboard must clear stale minHeight")
+        self.assertTrue(res["buyAllyDisabledAtCap"], "Buy Ally must disable at 10/POI ally unit cap")
+        self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
+        self.assertEqual(res["downAimCount"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

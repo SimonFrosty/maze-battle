@@ -2774,9 +2774,9 @@ class MazeBattleApp:
             if not isinstance(coords, (list, tuple)) or len(coords) < 2:
                 continue
             num_pts = len(coords) // 2
-            est_dur = max(0.5, min(1.0, 0.5 + 0.02 * num_pts))
+            est_dur = max(0.5, min(1.0, 0.5 + 0.025 * num_pts))
             live_prog = max(0.0, min(1.0, float(pulse[1]) + pulse_dt / est_dur))
-            head_idx = min(num_pts - 1, int(live_prog * num_pts))
+            head_idx = min(num_pts - 1, max(0, round(live_prog * (num_pts - 1))))
             for idx_pt in (head_idx, head_idx - 1):
                 if idx_pt < 0:
                     continue
@@ -3076,7 +3076,11 @@ class MazeBattleApp:
 
         # Shared player economy & Ally POI check
         is_ko_me = bool(me and me.get("knocked_out"))
-        has_ally_poi = any(str(p.get("owner", "")).upper() == "ALLY" for p in self.gd_pois)
+        ally_poi_cnt = sum(1 for p in self.gd_pois if str(p.get("owner", "")).upper() == "ALLY")
+        has_ally_poi = ally_poi_cnt > 0
+        ally_unit_cnt = sum(
+            1 for u in self.gd_units if isinstance(u, (list, tuple)) and len(u) >= 2 and int(u[1]) == 0
+        )
         y_coins = int(me.get("yellow_coins", 0)) if me else 0
         r_coins = int(me.get("red_coins", 0)) if me else 0
         med_cd = max(0.0, float(me.get("medkit_cd", 0.0))) if me else 0.0
@@ -3113,6 +3117,7 @@ class MazeBattleApp:
             me
             and not is_ko_me
             and has_ally_poi
+            and ally_unit_cnt < 10 * ally_poi_cnt
             and ally_cd <= 0.0
             and y_coins >= gd_gfx.GD_ALLY_YELLOW_COST
         )

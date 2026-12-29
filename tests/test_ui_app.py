@@ -1370,6 +1370,14 @@ class HeadlessUIAppTests(unittest.TestCase):
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
         self.assertFalse(ally_btn.enabled)
 
+        # Buy Ally disabled when team is at the 10-units-per-Ally-POI cap (1 Ally POI -> 10 Ally units)
+        self.app.game_players[0]["yellow_coins"] = 500
+        self.app.gd_units = [[200 + i, 0, 1, 1, 5, 1, 5, 0.0] for i in range(10)]
+        self.app.render_frame(20.55)
+        ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
+        self.assertFalse(ally_btn.enabled, "Buy Ally must disable at 10/POI ally unit cap")
+        self.app.gd_units = []
+
         played.clear()
         self.app._apply_state_update(
             {

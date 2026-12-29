@@ -735,6 +735,62 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         for pos in enemy_chain:
             self.assertNotIn(pos, match.enemy_tiles)
 
+    def test_spawned_units_resolve_collision_on_spawn_tile_immediately(self) -> None:
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY)
+        p1 = match.players[0]
+        t0 = match.start_time
+
+        # 1. Stray Enemy spawns directly on player's tile -> damages player & dies immediately
+        match.units.clear()
+        match.enemy_tiles.clear()
+        match._add_enemy_tile((15, 15))
+        p1.x, p1.y = 15, 15
+        p1.hp = 100.0
+        match._stray_spawn_timer = 0.01
+        match.tick(now=t0 + 0.02)
+        self.assertLess(p1.hp, 100.0, "Stray enemy spawning on player tile must damage player immediately")
+
+        # 2. Bought Ally unit spawns on Ally POI occupied by an Enemy unit -> resolves collision immediately
+        a_poi = next(p for p in match.pois if p.owner == "ALLY")
+        match.units.clear()
+        enemy = match._spawn_unit("ENEMY", a_poi.x, a_poi.y, level=1, role="ATTACKER", source="poi", speed=0.0)
+        p1.x, p1.y = a_poi.x, a_poi.y
+        p1.hp = 100.0
+        p1.knocked_out = False
+        p1.yellow_coins = 200.0
+        p1.ally_buy_cd = 0.0
+        evts = match.apply_buy_ally_unit("p1", now=t0 + 0.1)
+        self.assertTrue(any(e["kind"] == "ALLY_BOUGHT" for e in evts))
+        self.assertNotIn(enemy, match.units, "Bought Ally spawning on Enemy unit must collide immediately")
+
+    def test_first_tick_after_countdown_does_not_leak_countdown_into_dt(self) -> None:
+        match = gd.GroundDefenseMatch(
+            _gd_settings(35, protocol.GD_DIFF_EASY, protocol.DENSITY_SPARSE, 3),
+            _make_players(1),
+            seed=42,
+            countdown_sec=3.0,
+        )
+        # No intermediate ticks during the 3s countdown; first tick is 0.1s after play_start_time
+        p1 = match.players[0]
+        p1.yellow_coins = 0.0
+        match.tick(now=match.play_start_time + 0.1)
+        # With 3 Ally POIs, 0.1s yields 0.3 yellow coins (if 3s countdown leaked, it would be ~9.3)
+        self.assertLess(p1.yellow_coins, 1.0, f"Countdown leaked into dt: yellow_coins={p1.yellow_coins}")
+
+    def test_revive_with_zero_ally_pois_sets_can_paint_false(self) -> None:
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY)
+        p1 = match.players[0]
+        for poi in match.pois:
+            if poi.owner == "ALLY":
+                poi.owner = "NEUTRAL"
+        match.ally_tiles.clear()
+        p1.knocked_out = True
+        p1.hp = 0.0
+        p1.lives = 2
+        evts = match.apply_revive("p1", now=match.start_time + 1.0)
+        self.assertTrue(any(e["kind"] == "PLAYER_REVIVED" for e in evts))
+        self.assertFalse(p1.can_paint, "Reviving onto non-ally territory must keep can_paint=False")
+
 
 class GroundDefensePerformanceBenchmarkTests(unittest.TestCase):
     def test_ground_defense_120_unit_tick_performance_and_packet_size(self) -> None:

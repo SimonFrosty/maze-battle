@@ -936,6 +936,10 @@
       overflow: hidden;
     }
 
+    .game-right-col.is-gd .live-lb-rows {
+      overflow-y: auto;
+    }
+
     .live-lb-row {
       position: absolute;
       top: 0;
@@ -3471,8 +3475,9 @@
         }
 
         const allyCd = me ? Math.max(0, Number(me.ally_buy_cd || 0)) : 0;
+        const allyUnits = state.gdUnits.reduce((acc, u) => acc + (Array.isArray(u) && Number(u[1]) === 0 ? 1 : 0), 0);
         const canBuyAlly = Boolean(
-          me && !isKo && hasAllyPoi && allyCd <= 0 && yCoins >= GD_ALLY_YELLOW_COST
+          me && !isKo && hasAllyPoi && allyUnits < 10 * allyCnt && allyCd <= 0 && yCoins >= GD_ALLY_YELLOW_COST
         );
         el.btnBuyAlly.disabled = !canBuyAlly;
         if (allyCd > 0) {
@@ -3510,6 +3515,7 @@
       state.gdSquadNodes.clear();
       state.lbLastFrameSec = null;
       el.liveLbRows.textContent = "";
+      el.liveLbRows.style.minHeight = "";
     }
 
     function renderGdSquadSidebar() {
@@ -4095,9 +4101,9 @@
             if (!Array.isArray(flat) || flat.length < 2) continue;
             const numPts = Math.floor(flat.length / 2);
             if (numPts <= 0) continue;
-            const estDur = Math.max(0.5, Math.min(1.0, 0.5 + 0.02 * numPts));
+            const estDur = Math.max(0.5, Math.min(1.0, 0.5 + 0.025 * numPts));
             const liveProg = Math.max(0, Math.min(1, prog0 + dtPulse / estDur));
-            const headIdx = Math.min(numPts - 1, Math.max(0, Math.floor(liveProg * (numPts - 1))));
+            const headIdx = Math.min(numPts - 1, Math.max(0, Math.round(liveProg * (numPts - 1))));
             for (const idx of [headIdx, headIdx - 1]) {
               if (idx < 0 || idx >= numPts) continue;
               const pxTile = Number(flat[idx * 2]);
@@ -4556,6 +4562,7 @@
     function sendAim(dir) {
       if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
       if (!DIRECTIONS[dir]) return;
+      if (state.gdLocalAimDir === dir) return;
       state.gdLocalAimDir = dir;
       state.gdLocalAimTs = performance.now() / 1000;
       const me = localGamePlayer();
@@ -4767,6 +4774,7 @@
           const aimDir = ARROW_TO_DIR[e.code];
           if (aimDir) {
             e.preventDefault();
+            if (e.repeat) return;
             sendAim(aimDir);
             return;
           }
