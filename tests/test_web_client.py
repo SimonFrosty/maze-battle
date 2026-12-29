@@ -116,12 +116,20 @@ const document = {{
 
 let nextRafId = 1;
 const cancelledRafs = [];
+const windowListeners = {{}};
 const window = {{
   location: {{ protocol: "http:" }},
   devicePixelRatio: 1,
-  addEventListener() {{}},
+  addEventListener(evt, fn) {{
+    if (!windowListeners[evt]) windowListeners[evt] = [];
+    windowListeners[evt].push(fn);
+  }},
   getSelection: () => ({{ toString: () => "" }}),
 }};
+function dispatchWindowKey(code, key = "", repeat = false) {{
+  const evt = {{ code, key, repeat, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {{}} }};
+  for (const fn of (windowListeners.keydown || [])) fn(evt);
+}}
 const performance = {{ now: () => 1000 }};
 const requestAnimationFrame = () => nextRafId++;
 const cancelAnimationFrame = (id) => {{ cancelledRafs.push(id); }};
@@ -185,6 +193,14 @@ class WebClientTests(unittest.TestCase):
         self.assertNotIn('id="hud-strip"', self.html)
         self.assertIn('id="live-leaderboard"', self.html)
         self.assertIn('id="btn-abort-game"', self.html)
+        self.assertIn('id="btn-medkit"', self.html)
+        self.assertIn('id="btn-revive"', self.html)
+
+        # Minimalist Title declutter checks
+        self.assertNotIn("(1-16 CHARS)", self.html)
+        self.assertNotIn("(MB1-... OR MBL-...)", self.html)
+        self.assertNotIn("Tip: Press ENTER or click JOIN ROOM.", self.html)
+        self.assertNotIn("WASD / ARROWS: Move 1 Tile (Tap)", self.html)
 
     def test_dim_slot_colors_opacity_reduced_to_0_42(self) -> None:
         res = _run_node_eval(
@@ -461,6 +477,223 @@ class WebClientTests(unittest.TestCase):
         self.assertTrue(res["reusedSameRow"])
         self.assertTrue(res["reusedSameCanvas"])
         self.assertEqual(res["rowCount"], 3)
+
+    def test_ground_defense_lobby_controls_deltas_bfs_medkit_revive_and_postgame(self) -> None:
+        import ground_defense_engine
+
+        gd_settings = protocol.validate_lobby_settings(
+            {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_difficulty": protocol.GD_DIFF_MEDIUM, "gd_neutral_pois": 5}
+        )
+        players_spec = [
+            {"player_id": "p1", "username": "Simon", "slot": 0},
+            {"player_id": "p2", "username": "Akolibed", "slot": 1},
+        ]
+        match = ground_defense_engine.GroundDefenseMatch(gd_settings, players_spec, seed=11, countdown_sec=0.0)
+        t_sim = match.start_time
+        for _ in range(5):
+            t_sim += 1.0
+            match.tick(now=t_sim)
+        init_pkt = match.get_initial_payload()
+        delta_pkt = match.get_state_payload(
+            events=[
+                {"kind": "LASER_FIRED", "player_id": "p2", "x0": 2, "y0": 17, "x1": 6, "y1": 17, "hit": True},
+                {"kind": "RED_COIN_COLLECTED", "player_id": "p1", "coin_id": 1, "x": 4, "y": 4},
+                {"kind": "MEDKIT_USED", "player_id": "p1", "x": 2, "y": 17, "poi_id": 0},
+                {"kind": "POI_CAPTURED", "poi_id": 1, "owner": "ALLY"},
+                {"kind": "PLAYER_KO", "player_id": "p2", "slot": 1},
+                {"kind": "PLAYER_REVIVED", "player_id": "p2", "mode": "SELF"},
+            ]
+        )
+
+        init_json = json.dumps(init_pkt)
+        delta_json = json.dumps(delta_pkt)
+
+        res = _run_node_eval(
+            self.html,
+            f"""
+            const initPkt = {init_json};
+            const deltaPkt = {delta_json};
+            const playedCues = [];
+            sfx.play = (cue) => playedCues.push(cue);
+
+            const collectTexts = (node) => {{
+              const out = [];
+              if (node.textContent) out.push(node.textContent);
+              for (const c of (node.children || [])) out.push(...collectTexts(c));
+              return out;
+            }};
+
+            // 1. Lobby display for GROUND_DEFENSE
+            handleServerPacket({{ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" }});
+            applyLobbyState({{
+              type: "LOBBY_STATE",
+              room_code: "MB1-gd-ABCDEF123456",
+              tunnel_active: true,
+              players: [
+                {{ player_id: "p1", username: "Simon", slot: 0, is_host: false }},
+              ],
+              settings: {{ ...defaultSettings(), gamemode: MODE_GROUND, grid_size: 35, gd_difficulty: "HARD", gd_neutral_pois: 7 }},
+              dev_mode: false,
+            }});
+            const gdLobbyTexts = collectTexts(el.lobbySettings).join(" | ");
+            const gdMinPlayers = minPlayersForGamemode(MODE_GROUND);
+
+            // 2. Ground Defense GAME_START + controls (WASD move, Arrows aim, Space shoot)
+            handleGameStart(initPkt);
+            const initEnemyCount = state.gdEnemyTiles.size;
+            const bfsSize = state.gdEnemyDist.size;
+            sentPackets.length = 0;
+            playedCues.length = 0;
+
+            dispatchWindowKey("ArrowUp", "ArrowUp");
+            dispatchWindowKey("Space", " ");
+            // Move in an open direction from p1's spawn tile (POI interior is open in all directions)
+            dispatchWindowKey("KeyD", "d");
+
+            // Knocked out blocks movement & shoot, and reveals #btn-revive when lives > 0
+            const reviveHiddenAlive = el.btnRevive.classList.contains("hidden");
+            state.gamePlayers[0].yellow_coins = 150;
+            state.gamePlayers[0].red_coins = 2;
+            state.gamePlayers[0].medkit_cd = 0;
+            renderHud();
+            const medkitDisabledReady = el.btnMedkit.disabled;
+            el.btnMedkit.click();
+
+            state.gamePlayers[0].medkit_cd = 15;
+            state.gamePlayers[0].knocked_out = true;
+            state.gamePlayers[0].lives = 2;
+            renderHud();
+            const medkitDisabledCd = el.btnMedkit.disabled;
+            const reviveHiddenKo = el.btnRevive.classList.contains("hidden");
+            el.btnRevive.click();
+
+            const pktsBeforeKo = sentPackets.length;
+            dispatchWindowKey("KeyW", "w");
+            dispatchWindowKey("Space", " ");
+            const pktsAfterKo = sentPackets.length;
+
+            // 3. Apply delta packet + drawMazeFrame + verify SFX & BFS
+            state.gamePlayers[0].knocked_out = false;
+            playedCues.length = 0;
+            deltaPkt.gd.ally_added = [[5, 5]];
+            deltaPkt.gd.enemy_added = [[30, 17]];
+            applyStateUpdate(deltaPkt, false);
+            drawMazeFrame();
+            updateLiveLeaderboard(12.0);
+            const hasAlly55 = state.gdAllyTiles.has("5,5");
+            const hasEnemy3017 = state.gdEnemyTiles.has("30,17");
+
+            // 4. Verify TILES_COLORING still allows Arrow keys to move!
+            const tilesPktsStart = sentPackets.length;
+            handleGameStart({{
+              type: "GAME_START",
+              gamemode: MODE_TILES,
+              grid_size: 10,
+              walls: Array.from({{ length: 10 }}, () => Array(10).fill(0)),
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 120,
+              countdown_sec: 0,
+              initial_painted: [],
+              state: {{
+                remaining_sec: 120,
+                elapsed_ms: 0,
+                players: [{{ player_id: "p1", username: "Simon", slot: 0, x: 2, y: 2, score: 1, escaped: false, escape_ms: null }}],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 99,
+                events: [],
+              }},
+            }});
+            dispatchWindowKey("ArrowRight", "ArrowRight");
+            const tilesArrowPkts = sentPackets.slice(tilesPktsStart);
+
+            // 5. Ground Defense GAME_OVER victory & defeat post-game report
+            playedCues.length = 0;
+            handleGameOver({{
+              type: "GAME_OVER",
+              gamemode: MODE_GROUND,
+              reason: "ALLY_VICTORY",
+              winner: "ALLY",
+              duration_sec: 125.0,
+              leaderboard: [
+                {{ rank: 1, player_id: "p1", username: "Simon", slot: 0, score: 120, kills: 10, tiles_cleansed: 25, pois_captured: 3, revives: 1 }},
+              ],
+            }});
+            const winHeader = el.lbTitle.textContent;
+            const winTableTexts = collectTexts(el.lbTable).join(" | ");
+            const winCue = playedCues[0];
+
+            playedCues.length = 0;
+            handleGameOver({{
+              type: "GAME_OVER",
+              gamemode: MODE_GROUND,
+              reason: "SQUAD_WIPED",
+              winner: "ENEMY",
+              duration_sec: 95.0,
+              leaderboard: [],
+            }});
+            const defeatHeader = el.lbTitle.textContent;
+            const defeatCue = playedCues[0];
+
+            // 6. Verify SoundBank volumes include all 7 new GD cues
+            const sfxVolKeys = Object.keys(sfx.volumes);
+
+            return {{
+              gdLobbyTexts,
+              gdMinPlayers,
+              initEnemyCount,
+              bfsSize,
+              sentPackets,
+              reviveHiddenAlive,
+              medkitDisabledReady,
+              medkitDisabledCd,
+              reviveHiddenKo,
+              koBlockedInputs: pktsAfterKo === pktsBeforeKo,
+              hasAlly55,
+              hasEnemy3017,
+              tilesArrowPkts,
+              winHeader,
+              winTableTexts,
+              winCue,
+              defeatHeader,
+              defeatCue,
+              sfxVolKeys,
+            }};
+            """,
+        )
+        self.assertEqual(res["gdMinPlayers"], 1)
+        self.assertIn("DIFFICULTY", res["gdLobbyTexts"])
+        self.assertIn("HARD", res["gdLobbyTexts"])
+        self.assertIn("NEUTRAL BASES", res["gdLobbyTexts"])
+        self.assertIn("7", res["gdLobbyTexts"])
+        self.assertNotIn("MATCH TIMER:", res["gdLobbyTexts"])
+        self.assertNotIn("FRUIT WAVES:", res["gdLobbyTexts"])
+
+        self.assertIn({"type": "AIM", "direction": "UP"}, res["sentPackets"])
+        self.assertIn({"type": "SHOOT", "direction": "UP"}, res["sentPackets"])
+        self.assertIn({"type": "MOVE", "direction": "RIGHT"}, res["sentPackets"])
+        self.assertIn({"type": "USE_MEDKIT"}, res["sentPackets"])
+        self.assertIn({"type": "REVIVE"}, res["sentPackets"])
+        self.assertTrue(res["reviveHiddenAlive"])
+        self.assertFalse(res["medkitDisabledReady"])
+        self.assertTrue(res["medkitDisabledCd"])
+        self.assertFalse(res["reviveHiddenKo"])
+        self.assertTrue(res["koBlockedInputs"])
+        self.assertTrue(res["hasAlly55"])
+        self.assertTrue(res["hasEnemy3017"])
+        self.assertIn({"type": "MOVE", "direction": "RIGHT"}, res["tilesArrowPkts"])
+
+        self.assertIn("VICTORY — ALL BASES CAPTURED!", res["winHeader"])
+        self.assertIn("KILLS", res["winTableTexts"])
+        self.assertIn("CLEANSED", res["winTableTexts"])
+        self.assertIn("BASES", res["winTableTexts"])
+        self.assertIn("REVIVES", res["winTableTexts"])
+        self.assertEqual(res["winCue"], "win")
+        self.assertIn("DEFEAT — SQUAD WIPED!", res["defeatHeader"])
+        self.assertEqual(res["defeatCue"], "defeat")
+        for cue in ("laser", "medkit", "coin", "poi_capture", "ko", "revive", "defeat"):
+            self.assertIn(cue, res["sfxVolKeys"])
 
 
 if __name__ == "__main__":
