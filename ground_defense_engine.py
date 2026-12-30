@@ -723,8 +723,8 @@ class GroundDefenseMatch:
 
     def _launch_neoplasm_pulse(self, poi: POIState, now: float) -> bool:
         n = self.width
-        max_radius = n // 3
-        max_steps = n // 2
+        max_radius = max(1, int(round(n * 1.2)))
+        max_steps = max(1, int(round(n * 1.4)))
         start_idx = poi.y * n + poi.x
         active_targets = {pl.target for pl in self.pulses}
         parent: dict[int, int] = {start_idx: -1}
@@ -921,6 +921,10 @@ class GroundDefenseMatch:
             p.pois_captured += 1
             p.yellow_coins += 20.0
             p.can_paint = True
+        poi_zone = poi.zone_tiles()
+        for p in self.players:
+            if not p.knocked_out and (p.x, p.y) in poi_zone:
+                p.can_paint = True
         if was_enemy:
             self.pulses = [pl for pl in self.pulses if pl.poi_id != poi.id]
             self._prune_disconnected_enemy_tiles()
@@ -1171,8 +1175,9 @@ class GroundDefenseMatch:
             player.can_paint = True
         elif pos in self.enemy_tiles or poi is not None:
             player.can_paint = False
-        elif player.can_paint and self._is_adjacent_open_to_ally(pos):
+        elif self._is_adjacent_open_to_ally(pos):
             self._add_ally_tile(pos)
+            player.can_paint = True
         else:
             player.can_paint = False
 

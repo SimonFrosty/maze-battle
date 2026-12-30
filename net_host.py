@@ -21,12 +21,14 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 from typing import Any, Callable
 
 from websockets.asyncio.server import Server, ServerConnection, broadcast, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
+import net_client
 import protocol
 
 _TRYCF_STDERR_RE = re.compile(r"https://([a-z0-9\-]+)\.trycloudflare\.com", re.IGNORECASE)
@@ -39,6 +41,8 @@ _TICK_INTERVAL_SEC = 0.05       # 20 Hz authoritative simulation loop
 _HEARTBEAT_INTERVAL_SEC = 0.10  # 10 Hz timer/state heartbeat
 _MAX_CONCURRENT_SOCKETS = 24
 _MAX_CLIENT_FRAMES_PER_SEC = 100
+_DNS_READY_MAX_WAIT_SEC = 7.0
+_DNS_READY_POLL_INTERVAL_SEC = 0.5
 
 
 @dataclass(slots=True)
@@ -84,6 +88,74 @@ def _detect_lan_ip() -> str:
     return "127.0.0.1"
 
 
+def _wait_for_tunnel_dns_ready(
+    hostname: str,
+    max_wait_sec: float = _DNS_READY_MAX_WAIT_SEC,
+    poll_interval_sec: float = _DNS_READY_POLL_INTERVAL_SEC,
+    stop_event: threading.Event | None = None,
+    proc: subprocess.Popen[Any] | None = None,
+    doh_resolver: Callable[[str, float], Any] | None = None,
+    os_resolver: Callable[[str], Any] | None = None,
+) -> bool:
+    """Poll public DoH (falling back to OS DNS only when DoH is unreachable) until tunnel DNS resolves.
+
+    Returns True once resolved, or False if the short cap expires / process exits / host stops
+    (callers fail open when the tunnel process is still healthy so hosting never hangs offline).
+    """
+    if not hostname:
+        return False
+    check_doh = doh_resolver or net_client.query_host_doh
+    check_os = os_resolver or (lambda h: socket.getaddrinfo(h, 443, type=socket.SOCK_STREAM))
+    deadline = time.monotonic() + max(0.0, float(max_wait_sec))
+    interval = max(0.05, float(poll_interval_sec))
+
+    while True:
+        if stop_event is not None and stop_event.is_set():
+            return False
+        if proc is not None and proc.poll() is not None:
+            return False
+
+        remaining = deadline - time.monotonic()
+        req_timeout = max(0.25, min(1.5, remaining if remaining > 0 else 0.25))
+        doh_reachable = False
+        try:
+            doh_res = check_doh(hostname, req_timeout)
+            if isinstance(doh_res, tuple) and len(doh_res) == 2 and isinstance(doh_res[1], bool):
+                ips, doh_reachable = doh_res
+            elif doh_res is None:
+                ips, doh_reachable = [], False
+            else:
+                ips, doh_reachable = doh_res, True
+            if ips:
+                return True
+        except Exception:
+            doh_reachable = False
+
+        if stop_event is not None and stop_event.is_set():
+            return False
+        if proc is not None and proc.poll() is not None:
+            return False
+
+        # Only fall back to OS getaddrinfo when DoH endpoints themselves were unreachable;
+        # clean DoH NXDOMAIN must NOT query Windows/router DNS prematurely and poison negative caches.
+        if not doh_reachable:
+            try:
+                if check_os(hostname):
+                    return True
+            except OSError:
+                pass
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        wait_slice = min(interval, remaining)
+        if stop_event is not None:
+            if stop_event.wait(timeout=wait_slice):
+                return False
+        else:
+            time.sleep(wait_slice)
+
+
 class GameHostServer:
     """Authoritative Maze Battle room host with optional Cloudflare Quick Tunnel."""
 
@@ -110,6 +182,7 @@ class GameHostServer:
         self.tunnel_active: bool = False
         self.tunnel_url: str = ""
         self.local_ws_url: str = ""
+        self._local_advertise_ws_url: str = ""
         self.ws_url: str = ""
         self.local_room_code: str = ""
         self.room_code: str = ""
@@ -127,9 +200,11 @@ class GameHostServer:
         self._thread: threading.Thread | None = None
         self._tunnel_proc: subprocess.Popen[str] | None = None
         self._tunnel_reader: threading.Thread | None = None
+        self._tunnel_lost_notice_pending: bool = False
         self._last_state_broadcast: float = 0.0
         self._stopping: bool = False
         self._stopped: bool = False
+        self._stop_signal = threading.Event()
         self._lock = threading.Lock()
 
     def start(self, timeout: float = 15.0) -> dict[str, Any]:
@@ -157,21 +232,23 @@ class GameHostServer:
         self.local_ws_url = f"ws://127.0.0.1:{self.port}"
         self.local_room_code = protocol.encode_local_room_code(advertise_host, self.port, self.token)
         self.room_code = self.local_room_code
-        self.ws_url = f"ws://{advertise_host}:{self.port}"
+        self._local_advertise_ws_url = f"ws://{advertise_host}:{self.port}"
+        self.ws_url = self._local_advertise_ws_url
         self.tunnel_active = False
 
         if self.use_tunnel and not self._stopping:
             self._start_quick_tunnel(timeout=timeout)
 
+        room_code, ws_url, tunnel_active = self._snapshot_tunnel_state()
         return {
-            "room_code": self.room_code,
+            "room_code": room_code,
             "local_room_code": self.local_room_code,
-            "ws_url": self.ws_url,
+            "ws_url": ws_url,
             "local_ws_url": self.local_ws_url,
             "token": self.token,
             "host_secret": self._host_secret,
             "port": self.port,
-            "tunnel_active": self.tunnel_active,
+            "tunnel_active": tunnel_active,
         }
 
     def set_dev_mode(self, enabled: bool) -> None:
@@ -186,6 +263,7 @@ class GameHostServer:
                 return
             self._stopped = True
             self._stopping = True
+        self._stop_signal.set()
 
         try:
             atexit.unregister(self.stop)
@@ -251,19 +329,95 @@ class GameHostServer:
             except Exception:
                 pass
             finally:
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
                 url_found.set()
+                self._on_tunnel_process_ended(proc)
 
         self._tunnel_reader = threading.Thread(target=_drain_stderr, name="CloudflaredStderr", daemon=True)
         self._tunnel_reader.start()
 
+        start_mono = time.monotonic()
         url_found.wait(timeout=max(0.5, timeout))
         if not self._stopping and captured_url and proc.poll() is None:
-            self.tunnel_url = captured_url[0]
-            self.room_code = protocol.encode_tunnel_room_code(self.tunnel_url, self.token)
-            self.ws_url = protocol.decode_room_code(self.room_code)["ws_url"]
-            self.tunnel_active = True
-        else:
+            candidate_url = captured_url[0]
+            tunnel_host = (urllib.parse.urlparse(candidate_url).hostname or "").lower()
+            remaining_budget = max(0.5, timeout - (time.monotonic() - start_mono))
+            dns_wait = min(_DNS_READY_MAX_WAIT_SEC, remaining_budget)
+            if tunnel_host:
+                _wait_for_tunnel_dns_ready(
+                    tunnel_host,
+                    max_wait_sec=dns_wait,
+                    poll_interval_sec=_DNS_READY_POLL_INTERVAL_SEC,
+                    stop_event=self._stop_signal,
+                    proc=proc,
+                )
+
+        activated = False
+        if not self._stopping and captured_url and proc.poll() is None:
+            with self._lock:
+                if not self._stopping and self._tunnel_proc is proc and proc.poll() is None:
+                    self.tunnel_url = captured_url[0]
+                    self.room_code = protocol.encode_tunnel_room_code(self.tunnel_url, self.token)
+                    self.ws_url = protocol.decode_room_code(self.room_code)["ws_url"]
+                    self.tunnel_active = True
+                    activated = True
+        if not activated:
             self._stop_quick_tunnel()
+
+    def _on_tunnel_process_ended(self, proc: subprocess.Popen[str]) -> None:
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                return
+        should_notify = False
+        with self._lock:
+            if self._stopping or self._tunnel_proc is not proc:
+                return
+            self._tunnel_proc = None
+            if self.tunnel_active:
+                self.tunnel_active = False
+                self.tunnel_url = ""
+                self.room_code = self.local_room_code
+                self.ws_url = self._local_advertise_ws_url or self.local_ws_url
+                should_notify = True
+        if should_notify:
+            loop = self._loop
+            if loop is not None and loop.is_running():
+                try:
+                    loop.call_soon_threadsafe(self._notify_tunnel_lost)
+                except RuntimeError:
+                    pass
+
+    def _snapshot_tunnel_state(self) -> tuple[str, str, bool]:
+        with self._lock:
+            return self.room_code, self.ws_url, self.tunnel_active
+
+    def _broadcast_tunnel_closed_notice(self) -> None:
+        self._broadcast_json(
+            protocol.make_error_packet(
+                "TUNNEL_CLOSED",
+                "Public tunnel closed unexpectedly. Re-host to create a new MB1 room code.",
+            )
+        )
+
+    def _notify_tunnel_lost(self) -> None:
+        if self._stopping:
+            return
+        if self.state == "LOBBY":
+            self._tunnel_lost_notice_pending = False
+            self._broadcast_json(self._lobby_payload())
+            self._broadcast_tunnel_closed_notice()
+        else:
+            self._tunnel_lost_notice_pending = True
+
+    def _flush_pending_tunnel_lost_notice(self) -> None:
+        if self._tunnel_lost_notice_pending and not self._stopping and self.state == "LOBBY":
+            self._tunnel_lost_notice_pending = False
+            self._broadcast_tunnel_closed_notice()
 
     def _stop_quick_tunnel(self) -> None:
         with self._lock:
@@ -281,6 +435,12 @@ class GameHostServer:
                     proc.wait(timeout=1.0)
         except OSError:
             pass
+        finally:
+            if proc.stderr is not None:
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
 
     def _check_http_upgrade(self, connection: ServerConnection, request: Request) -> Response | None:
         # Allow desktop Python clients (no Origin) and allowlisted web origins (GitHub Pages, localhost, local file://).
@@ -365,11 +525,12 @@ class GameHostServer:
         return result
 
     def _lobby_payload(self) -> dict[str, Any]:
+        room_code, _ws_url, tunnel_active = self._snapshot_tunnel_state()
         return {
             "type": "LOBBY_STATE",
-            "room_code": self.room_code,
+            "room_code": room_code,
             "local_room_code": "",
-            "tunnel_active": self.tunnel_active,
+            "tunnel_active": tunnel_active,
             "players": self._players_list(),
             "settings": dict(self.settings),
             "dev_mode": self.dev_mode,
@@ -453,17 +614,18 @@ class GameHostServer:
             session = _ClientSession(ws=ws, player_id=pid, username=username, slot=slot, is_host=is_host)
             self._clients[ws] = session
 
+            lobby_pkt = self._lobby_payload()
             welcome_pkt = {
                 "type": "WELCOME",
                 "player_id": pid,
                 "slot": slot,
                 "is_host": is_host,
-                "room_code": self.room_code,
+                "room_code": lobby_pkt["room_code"],
                 "local_room_code": self.local_room_code if is_host else "",
-                "lobby": self._lobby_payload(),
+                "lobby": lobby_pkt,
             }
             await self._send_json(ws, welcome_pkt)
-            self._broadcast_json(self._lobby_payload())
+            self._broadcast_json(lobby_pkt)
 
             try:
                 async for raw in ws:
@@ -571,6 +733,7 @@ class GameHostServer:
             self.match = None
             self.state = "LOBBY"
             self._broadcast_json(self._lobby_payload())
+            self._flush_pending_tunnel_lost_notice()
             return
 
         if pkt_type == "ABORT_GAME":
@@ -584,6 +747,7 @@ class GameHostServer:
             self.match = None
             self.state = "LOBBY"
             self._broadcast_json(self._lobby_payload())
+            self._flush_pending_tunnel_lost_notice()
             return
 
         if pkt_type == "MOVE":

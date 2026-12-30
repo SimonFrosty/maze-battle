@@ -894,14 +894,15 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_3_8_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_3_9_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.3.8", self.html, "Stale v1.3.8 string still present in docs/index.html")
         self.assertNotIn("v1.3.7", self.html, "Stale v1.3.7 string still present in docs/index.html")
         self.assertNotIn("v1.3.6", self.html, "Stale v1.3.6 string still present in docs/index.html")
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.8</title>", self.html)
-        self.assertIn("WEB CLIENT v1.3.8", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.9</title>", self.html)
+        self.assertIn("WEB CLIENT v1.3.9", self.html)
 
         res = _run_node_eval(
             self.html,
@@ -999,7 +1000,7 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.3.8")
+        self.assertEqual(res["appVersion"], "v1.3.9")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 2.0, "MEDIUM": 3.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")

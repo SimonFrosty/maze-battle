@@ -980,16 +980,16 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertNotIn(999, {pl.pid for pl in match.pulses})
 
     def test_pulse_range_caps_dot_events_and_sound_cues(self) -> None:
-        # 1. Spread vicinity limit N//3 and max corridor steps N//2 (35x35 -> max_radius=11, max_steps=17)
+        # 1. Spread vicinity limit 1.2*N and max corridor steps 1.4*N (35x35 -> max_radius=42, max_steps=49)
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_HARD)
         e_poi = next(p for p in match.pois if p.owner == "ENEMY")
-        max_radius = match.width // 3
-        max_steps = match.width // 2
-        # Build a long straight enemy tendril extending beyond max_radius and max_steps from e_poi inward
+        max_radius = max(1, int(round(match.width * 1.2)))
+        max_steps = max(1, int(round(match.width * 1.4)))
+        # Build a long straight enemy tendril extending beyond old N//3 radius and N//2 steps from e_poi inward
         match.enemy_tiles.clear()
         match.pulses.clear()
         in_dx = -1 if e_poi.x > match.width // 2 else 1
-        for dist_step in range(2, 22):
+        for dist_step in range(2, 26):
             tx = e_poi.x + in_dx * dist_step
             if 1 <= tx < match.width - 1 and (tx, e_poi.y) not in match._poi_by_tile:
                 match._add_enemy_tile((tx, e_poi.y))
@@ -1011,10 +1011,13 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         p1 = match.players[0]
         p1.x, p1.y = 15, 15
         p1.hp = 100.0
+        match.pulses.clear()
+        match.enemy_tiles.clear()
         match.units.clear()
         match._add_enemy_tile((15, 15))
         match.tick(now=match.start_time + 1.0)
         p1.hp = 100.0
+        match.units.clear()
         match.tick(now=match.start_time + 2.0)
         self.assertAlmostEqual(p1.hp, 80.0, places=1)
 
@@ -1467,6 +1470,162 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         evts = match.apply_revive("p1", now=match.start_time + 1.0)
         self.assertTrue(any(e["kind"] == "PLAYER_REVIVED" for e in evts))
         self.assertFalse(p1.can_paint, "Reviving onto non-ally territory must keep can_paint=False")
+
+    def test_neoplasm_pulse_extended_range_1_2x_radius_and_1_4x_steps(self) -> None:
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_HARD)
+        n = match.width  # 35 -> old radius=11, old steps=17; new max_radius=42, max_steps=49
+        max_radius = max(1, int(round(n * 1.2)))
+        max_steps = max(1, int(round(n * 1.4)))
+        self.assertEqual(max_radius, 42)
+        self.assertEqual(max_steps, 49)
+
+        # Isolate one Enemy POI at (2, 2); move all other POIs far away into bottom-right corner
+        e_poi = next(p for p in match.pois if p.owner == "ENEMY")
+        e_poi.x, e_poi.y = 2, 2
+        for idx, poi in enumerate(match.pois):
+            if poi.id != e_poi.id:
+                poi.x, poi.y = n - 3, n - 3 - (idx % 2) * 5
+        match._rebuild_poi_caches()
+        match.enemy_tiles.clear()
+        match.ally_tiles.clear()
+        match.pulses.clear()
+
+        # Seal the entire grid and carve a single 1-tile-wide snake corridor from (2, 2) of length 60 steps
+        all_walls = protocol.WALL_UP | protocol.WALL_RIGHT | protocol.WALL_DOWN | protocol.WALL_LEFT
+        match.walls = [[all_walls] * n for _ in range(n)]
+        corridor: list[tuple[int, int]] = [(2, 2)]
+        # Walk right along y=2 from x=3..29 (27 steps -> step 27 at (29, 2), Chebyshev=27 > old N//3=11)
+        for x in range(3, 30):
+            corridor.append((x, 2))
+        # Turn down to y=4 (steps 28..29)
+        corridor.append((29, 3))
+        corridor.append((29, 4))
+        # Walk left along y=4 from x=28..2 (steps 30..56)
+        for x in range(28, 1, -1):
+            corridor.append((x, 4))
+        # Turn down and right for extra steps beyond max_steps (steps 57..62)
+        corridor.append((2, 5))
+        corridor.append((2, 6))
+        for x in range(3, 8):
+            corridor.append((x, 6))
+
+        for (x1, y1), (x2, y2) in zip(corridor, corridor[1:]):
+            gd._open_border(match.walls, x1, y1, x2, y2)
+        # Open one side-pocket neutral tile at step 27+1 = 28 (Chebyshev dist 27 > old N//3=11, steps=28 > old N//2=17)
+        far_mid_target = (29, 1)
+        gd._open_border(match.walls, 29, 2, far_mid_target[0], far_mid_target[1])
+        # Open a neutral tile at exactly max_steps (corridor[max_steps - 1] -> side pocket)
+        at_limit_parent = corridor[max_steps - 1]
+        at_limit_target = (at_limit_parent[0], at_limit_parent[1] - 1)
+        gd._open_border(match.walls, at_limit_parent[0], at_limit_parent[1], at_limit_target[0], at_limit_target[1])
+        # Open a neutral tile at max_steps + 1 (corridor[max_steps] -> side pocket) — must NOT be reachable
+        over_limit_parent = corridor[max_steps]
+        over_limit_target = (over_limit_parent[0], over_limit_parent[1] - 1)
+        gd._open_border(match.walls, over_limit_parent[0], over_limit_parent[1], over_limit_target[0], over_limit_target[1])
+        match._rebuild_neighbors()
+
+        # Infect the entire corridor so ONLY the 3 side-pocket tiles (and corridor end) are neutral frontier candidates
+        e_zone = e_poi.zone_tiles()
+        for pt in corridor:
+            if pt not in e_zone:
+                match._add_enemy_tile(pt)
+
+        # Launch pulses until frontier exhausted -> must hit far_mid_target and at_limit_target, NEVER over_limit_target
+        for _ in range(10):
+            if not match._launch_neoplasm_pulse(e_poi, match.start_time + 1.0):
+                break
+        targets = {pl.target for pl in match.pulses}
+        self.assertIn(far_mid_target, targets, "Pulse must reach beyond old N//3 radius and N//2 steps")
+        self.assertIn(at_limit_target, targets, f"Pulse must reach exactly max_steps={max_steps}")
+        self.assertNotIn(over_limit_target, targets, f"Pulse must not exceed max_steps={max_steps}")
+        for pl in match.pulses:
+            tx, ty = pl.target
+            self.assertLessEqual(max(abs(tx - e_poi.x), abs(ty - e_poi.y)), max_radius)
+            self.assertLessEqual(len(pl.path) - 1, max_steps)
+
+    def test_adjacent_open_passage_paints_and_reenables_can_paint_after_leaving_territory(self) -> None:
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)
+        p1 = match.players[0]
+
+        # Isolate one Ally POI at (6, 6) [zone 5..7 x 5..7] and move all other POIs far away
+        ally_poi = next(p for p in match.pois if p.owner == "ALLY")
+        ally_poi.x, ally_poi.y = 6, 6
+        neutral_poi = next(p for p in match.pois if p.owner == "NEUTRAL")
+        neutral_poi.x, neutral_poi.y = 14, 6
+        for idx, poi in enumerate(match.pois):
+            if poi.id not in (ally_poi.id, neutral_poi.id):
+                poi.x, poi.y = 28, 4 + (idx % 5) * 6
+        match._rebuild_poi_caches()
+        match.ally_tiles.clear()
+        match.enemy_tiles.clear()
+
+        # Paint a 2-tile blue stub east of Ally POI: (8, 6) and (9, 6)
+        match._add_ally_tile((8, 6))
+        match._add_ally_tile((9, 6))
+
+        # 1. Step onto enemy tile (10, 6) -> sets can_paint=False and does NOT paint
+        match._add_enemy_tile((10, 6))
+        p1.x, p1.y = 9, 6
+        p1.can_paint = True
+        match.apply_move("p1", "RIGHT")
+        self.assertEqual((p1.x, p1.y), (10, 6))
+        self.assertFalse(p1.can_paint)
+        self.assertNotIn((10, 6), match.ally_tiles)
+
+        # 2. Step south to (10, 7) (not adjacent to blue) -> still False, does NOT paint
+        match.apply_move("p1", "DOWN")
+        self.assertEqual((p1.x, p1.y), (10, 7))
+        self.assertFalse(p1.can_paint)
+        self.assertNotIn((10, 7), match.ally_tiles)
+
+        # 3. Step west to (9, 7), open-passage adjacent to blue tile (9, 6), WITHOUT stepping onto blue first
+        #    -> MUST paint (9, 7) blue AND set can_paint=True!
+        match.apply_move("p1", "LEFT")
+        self.assertEqual((p1.x, p1.y), (9, 7))
+        self.assertIn((9, 7), match.ally_tiles)
+        self.assertTrue(p1.can_paint)
+
+        # 4. Continue walking south to (9, 8) -> continues painting seamlessly
+        match.apply_move("p1", "DOWN")
+        self.assertEqual((p1.x, p1.y), (9, 8))
+        self.assertIn((9, 8), match.ally_tiles)
+        self.assertTrue(p1.can_paint)
+
+        # 5. Wall-blocked adjacency: place a wall between blue tile (9, 8) and (10, 8), and between (9, 7) and (10, 7)
+        #    Walk around to (10, 8) with can_paint=False -> MUST NOT paint and keeps can_paint=False
+        match.walls[8][9] |= protocol.WALL_RIGHT
+        match.walls[8][10] |= protocol.WALL_LEFT
+        match._rebuild_neighbors()
+        p1.x, p1.y = 11, 8
+        p1.can_paint = False
+        match.apply_move("p1", "LEFT")
+        self.assertEqual((p1.x, p1.y), (10, 8))
+        self.assertNotIn((10, 8), match.ally_tiles)
+        self.assertFalse(p1.can_paint)
+
+        # 6. Stepping onto a non-Ally POI sets can_paint=False and does NOT paint even if adjacent to blue
+        match.ally_tiles.clear()
+        match.enemy_tiles.clear()
+        match._add_ally_tile((8, 6))
+        match._add_ally_tile((9, 6))
+        match._add_ally_tile((10, 6))
+        match._add_ally_tile((11, 6))
+        match._add_ally_tile((12, 6))
+        # (13, 6) is inside neutral_poi [13..15 x 5..7] and open-adjacent to blue (12, 6)
+        p1.x, p1.y = 12, 6
+        p1.can_paint = True
+        match.apply_move("p1", "RIGHT")
+        self.assertEqual((p1.x, p1.y), (13, 6))
+        self.assertFalse(p1.can_paint)
+        self.assertNotIn((13, 6), match.ally_tiles)
+
+        # 7. Stepping from off-territory (can_paint=False) onto a neutral tile open-adjacent to Ally POI paints & enables
+        p1.x, p1.y = 6, 3
+        p1.can_paint = False
+        match.apply_move("p1", "DOWN")  # moves to (6, 4), open-adjacent to Ally POI zone tile (6, 5)
+        self.assertEqual((p1.x, p1.y), (6, 4))
+        self.assertIn((6, 4), match.ally_tiles)
+        self.assertTrue(p1.can_paint)
 
 
 class GroundDefensePerformanceBenchmarkTests(unittest.TestCase):

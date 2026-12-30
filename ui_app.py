@@ -522,6 +522,8 @@ class MazeBattleApp:
 
         self.win_w = width
         self.win_h = height
+        self._is_fullscreen: bool = False
+        self._windowed_size: tuple[int, int] = (self.win_w, self.win_h)
         self._win32_hicons: list[int] = []
         self._load_window_icon()
         self.surface = pygame.display.set_mode((self.win_w, self.win_h), pygame.RESIZABLE)
@@ -684,16 +686,92 @@ class MazeBattleApp:
             u32.LoadImageW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
             u32.LoadImageW.restype = ctypes.c_void_p
             u32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p]
-            h_small = u32.LoadImageW(None, str(icon_path), 1, 16, 16, 0x0010)
-            h_big = u32.LoadImageW(None, str(icon_path), 1, 48, 48, 0x0010)
+            if not self._win32_hicons:
+                h_small = u32.LoadImageW(None, str(icon_path), 1, 16, 16, 0x0010)
+                h_big = u32.LoadImageW(None, str(icon_path), 1, 48, 48, 0x0010)
+                self._win32_hicons = [h_small, h_big]
+            h_small, h_big = self._win32_hicons[0], self._win32_hicons[1]
             if h_small:
-                self._win32_hicons.append(h_small)
                 u32.SendMessageW(hwnd, 0x0080, 0, h_small)
             if h_big:
-                self._win32_hicons.append(h_big)
                 u32.SendMessageW(hwnd, 0x0080, 1, h_big)
         except Exception:
             pass
+
+    def _invalidate_render_caches(self) -> None:
+        self._wall_cache_key = None
+        self._wall_cache_surf = None
+        self._painted_cache_key = None
+        self._painted_cache_surf = None
+        self._gd_ally_cache_key = None
+        self._gd_ally_cache_surf = None
+        self._gd_last_mouse_aim_pos = None
+
+    def _desktop_fallback_size(self) -> tuple[int, int]:
+        fb_w, fb_h = self._windowed_size
+        if hasattr(pygame.display, "get_desktop_sizes"):
+            try:
+                sizes = pygame.display.get_desktop_sizes()
+                if sizes and sizes[0][0] >= 840 and sizes[0][1] >= 640:
+                    fb_w, fb_h = int(sizes[0][0]), int(sizes[0][1])
+            except Exception:
+                pass
+        return (max(840, int(fb_w)), max(640, int(fb_h)))
+
+    def _toggle_fullscreen(self) -> None:
+        if not self._is_fullscreen:
+            prev_windowed = (max(840, int(self.win_w)), max(640, int(self.win_h)))
+            self._windowed_size = prev_windowed
+            try:
+                surf = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+            except pygame.error:
+                fb_w, fb_h = self._desktop_fallback_size()
+                try:
+                    surf = pygame.display.set_mode((fb_w, fb_h), pygame.FULLSCREEN)
+                except pygame.error:
+                    return
+            sw, sh = surf.get_size()
+            if sw < 840 or sh < 640:
+                fb_w, fb_h = self._desktop_fallback_size()
+                try:
+                    surf = pygame.display.set_mode((fb_w, fb_h), pygame.FULLSCREEN)
+                    sw, sh = surf.get_size()
+                except pygame.error:
+                    sw, sh = 0, 0
+                if sw < 840 or sh < 640:
+                    try:
+                        restored = pygame.display.set_mode(prev_windowed, pygame.RESIZABLE)
+                        if restored.get_size() != prev_windowed:
+                            restored = pygame.display.set_mode(prev_windowed, pygame.RESIZABLE)
+                        self.surface = restored
+                        self.win_w, self.win_h = restored.get_size()
+                    except pygame.error:
+                        self.surface = surf
+                        self.win_w, self.win_h = surf.get_size()
+                    self._is_fullscreen = False
+                    self._apply_win32_hwnd_icon()
+                    self._invalidate_render_caches()
+                    pygame.event.clear(pygame.VIDEORESIZE)
+                    return
+            self.surface = surf
+            self.win_w, self.win_h = sw, sh
+            self._is_fullscreen = True
+        else:
+            rw = max(840, int(self._windowed_size[0]))
+            rh = max(640, int(self._windowed_size[1]))
+            try:
+                surf = pygame.display.set_mode((rw, rh), pygame.RESIZABLE)
+                if surf.get_size() != (rw, rh):
+                    surf = pygame.display.set_mode((rw, rh), pygame.RESIZABLE)
+            except pygame.error:
+                return
+            sw, sh = surf.get_size()
+            self.surface = surf
+            self.win_w, self.win_h = (sw, sh) if (sw > 0 and sh > 0) else (rw, rh)
+            self._is_fullscreen = False
+        self._apply_win32_hwnd_icon()
+        self._invalidate_render_caches()
+        pygame.event.clear(pygame.VIDEORESIZE)
 
     def _make_host(self, username: str, use_tunnel: bool, dev_mode: bool) -> Any:
         if self._host_factory is not None:
@@ -1641,11 +1719,14 @@ class MazeBattleApp:
                 self.running = False
                 return
             if event.type == pygame.VIDEORESIZE:
+                if self._is_fullscreen:
+                    continue
                 self.win_w = max(840, event.w)
                 self.win_h = max(640, event.h)
+                self._windowed_size = (self.win_w, self.win_h)
                 self.surface = pygame.display.set_mode((self.win_w, self.win_h), pygame.RESIZABLE)
                 self._apply_win32_hwnd_icon()
-                self._wall_cache_key = None
+                self._invalidate_render_caches()
             elif event.type == pygame.MOUSEMOTION:
                 self.mouse_pos = event.pos
                 self._handle_mouse_motion(event.pos, now)
@@ -1765,6 +1846,10 @@ class MazeBattleApp:
         self.focused_id = ids[(idx + step) % len(ids)]
 
     def _handle_keydown(self, event: pygame.event.Event, now: float) -> None:
+        if event.key == pygame.K_F11:
+            self._toggle_fullscreen()
+            return
+
         mods = event.mod
         ctrl_held = bool(mods & pygame.KMOD_CTRL)
 
@@ -2203,10 +2288,20 @@ class MazeBattleApp:
             font = self.fonts.get(14, bold=True)
             msg = f"[!] {self.status_toast}"
             tw, _ = font.size(msg)
-            t_rect = pygame.Rect((self.win_w - tw - 32) // 2, self.win_h - 46, tw + 32, 32)
+            box_w = min(tw + 32, max(120, self.win_w - 24))
+            t_rect = pygame.Rect((self.win_w - box_w) // 2, self.win_h - 46, box_w, 32)
             pygame.draw.rect(self.surface, (28, 16, 20), t_rect)
             pygame.draw.rect(self.surface, TEXT_WARN, t_rect, 1)
-            self._draw_text(msg, t_rect.centerx, t_rect.centery, size=14, color=TEXT_WARN, bold=True, align="midcenter")
+            self._draw_text(
+                msg,
+                t_rect.centerx,
+                t_rect.centery,
+                size=14,
+                color=TEXT_WARN,
+                bold=True,
+                align="midcenter",
+                max_width=t_rect.width - 16,
+            )
 
     # ------------------------------------------------------------------
     # Screen 1: Title / Connect Screen

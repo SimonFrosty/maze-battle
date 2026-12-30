@@ -7,19 +7,199 @@ Official documentation reference (ao-plan-source verified for Python 3.12.3 / we
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import queue
+import re
+import socket
+import ssl
 import threading
+import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from typing import Any
 
-from websockets.asyncio.client import ClientConnection, connect
+from websockets.asyncio.client import ClientConnection, connect, get_proxy
 from websockets.exceptions import ConnectionClosed, WebSocketException
+from websockets.uri import parse_uri
 
 import protocol
 
 # 1 MB incoming frame cap on client so 100x100 GAME_START wall grids pass cleanly.
 CLIENT_MAX_FRAME_BYTES = 1_048_576
+
+_HOSTNAME_RE = re.compile(
+    r"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z"
+)
+_DOH_ENDPOINTS = (
+    "https://1.1.1.1/dns-query",
+    "https://dns.google/resolve",
+)
+_DOH_MAX_RESPONSE_BYTES = 65_536
+_DOH_RETRY_BACKOFFS_SEC = (0.4, 0.7, 1.0)
+_DNS_ERRNOS = frozenset(
+    code
+    for code in (
+        11001,  # Windows WSAHOST_NOT_FOUND
+        11002,  # Windows WSATRY_AGAIN
+        11004,  # Windows WSANO_DATA
+        getattr(socket, "EAI_NONAME", None),
+        getattr(socket, "EAI_AGAIN", None),
+        getattr(socket, "EAI_NODATA", None),
+        getattr(socket, "EAI_FAIL", None),
+    )
+    if isinstance(code, int)
+)
+
+
+def _is_valid_dns_hostname(hostname: str) -> bool:
+    """Return True only for strict public-style FQDN hostnames (never IP literals or localhost)."""
+    if not isinstance(hostname, str):
+        return False
+    host = hostname.strip().rstrip(".").lower()
+    if not host or len(host) > 253 or host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    return bool(_HOSTNAME_RE.match(host))
+
+
+def _is_dns_error(exc: BaseException) -> bool:
+    """Detect OS getaddrinfo / DNS resolution failures across Windows and POSIX."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, socket.gaierror):
+            return True
+        if isinstance(cur, OSError) and getattr(cur, "errno", None) in _DNS_ERRNOS:
+            return True
+        cur = cur.__cause__
+    return False
+
+
+def _parse_doh_ips(payload: bytes | str | dict[str, Any], expected_version: int | None = None) -> list[str]:
+    """Parse RFC 8484 / Google JSON DoH answers and return validated, deduplicated routable IP strings."""
+    if isinstance(payload, (bytes, bytearray)):
+        try:
+            data = json.loads(bytes(payload).decode("utf-8", errors="strict"))
+        except Exception:
+            return []
+    elif isinstance(payload, str):
+        try:
+            data = json.loads(payload)
+        except Exception:
+            return []
+    elif isinstance(payload, dict):
+        data = payload
+    else:
+        return []
+
+    if not isinstance(data, dict) or data.get("Status") != 0:
+        return []
+    answers = data.get("Answer")
+    if not isinstance(answers, list):
+        return []
+
+    results: list[str] = []
+    seen: set[str] = set()
+    for record in answers:
+        if not isinstance(record, dict):
+            continue
+        rtype = record.get("type")
+        if rtype == 1:
+            record_version = 4
+        elif rtype == 28:
+            record_version = 6
+        else:
+            continue
+        if expected_version is not None and record_version != expected_version:
+            continue
+        raw_ip = record.get("data")
+        if not isinstance(raw_ip, str):
+            continue
+        try:
+            ip_obj = ipaddress.ip_address(raw_ip.strip())
+        except ValueError:
+            continue
+        if ip_obj.version != record_version:
+            continue
+        if (not ip_obj.is_global) or ip_obj.is_multicast or ip_obj.is_reserved:
+            continue
+        ip_str = str(ip_obj)
+        if ip_str not in seen:
+            seen.add(ip_str)
+            results.append(ip_str)
+    return results
+
+
+def query_host_doh(hostname: str, timeout: float = 2.5) -> tuple[list[str], bool]:
+    """Resolve a public FQDN via DNS-over-HTTPS (Cloudflare 1.1.1.1, then dns.google).
+
+    Returns ``(ips, doh_reachable)`` where ``doh_reachable`` is True if at least one DoH
+    endpoint returned a valid DNS JSON response (including NXDOMAIN / empty NOERROR).
+    Tries IPv4 (A) records first, falling back to IPv6 (AAAA) only if no A records are returned.
+    Uses stdlib urllib with strict default TLS certificate verification.
+    """
+    if not _is_valid_dns_hostname(hostname):
+        return [], False
+    clean_host = hostname.strip().rstrip(".").lower()
+    deadline = time.monotonic() + max(0.3, float(timeout))
+    ssl_ctx = ssl.create_default_context()
+    quoted_host = urllib.parse.quote(clean_host, safe=".-")
+    doh_reachable = False
+
+    for rtype, version in (("A", 4), ("AAAA", 6)):
+        for endpoint in _DOH_ENDPOINTS:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.15:
+                return [], doh_reachable
+            per_req_timeout = max(0.25, min(1.5, remaining))
+            url = f"{endpoint}?name={quoted_host}&type={rtype}"
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "Accept": "application/dns-json",
+                    "User-Agent": "MazeBattle-Client",
+                },
+                method="GET",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=per_req_timeout, context=ssl_ctx) as resp:
+                    if getattr(resp, "status", 200) != 200:
+                        continue
+                    body = resp.read(_DOH_MAX_RESPONSE_BYTES)
+            except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+                continue
+            try:
+                parsed_json = json.loads(body.decode("utf-8", errors="strict"))
+            except Exception:
+                continue
+            if not isinstance(parsed_json, dict) or not isinstance(parsed_json.get("Status"), int):
+                continue
+            doh_reachable = True
+            ips = _parse_doh_ips(parsed_json, expected_version=version)
+            if ips:
+                return ips, True
+    return [], doh_reachable
+
+
+def resolve_host_doh(hostname: str, timeout: float = 2.5) -> list[str]:
+    """Resolve a public FQDN via DNS-over-HTTPS (Cloudflare 1.1.1.1, then dns.google)."""
+    return query_host_doh(hostname, timeout=timeout)[0]
+
+
+def _has_configured_proxy(ws_url: str, proxy_opt: bool | None) -> bool:
+    if proxy_opt is None:
+        return False
+    try:
+        return get_proxy(parse_uri(ws_url)) is not None
+    except Exception:
+        return True
 
 
 def _parse_server_packet(raw: str | bytes) -> dict[str, Any]:
@@ -225,6 +405,93 @@ class GameClient:
                 loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
             loop.close()
 
+    async def _connect_websocket(
+        self,
+        ws_url: str,
+        timeout: float,
+        proxy_opt: bool | None,
+    ) -> ClientConnection:
+        parsed = urllib.parse.urlparse(ws_url)
+        scheme = parsed.scheme.lower()
+        hostname = (parsed.hostname or "").lower()
+        is_loopback = hostname in ("127.0.0.1", "localhost", "::1")
+        has_proxy = _has_configured_proxy(ws_url, proxy_opt)
+        can_use_doh = (scheme == "wss") and (not is_loopback) and (not has_proxy) and _is_valid_dns_hostname(hostname)
+
+        budget = max(1.0, float(timeout))
+        deadline = time.monotonic() + budget
+        base_kwargs: dict[str, Any] = {
+            "max_size": CLIENT_MAX_FRAME_BYTES,
+            "ping_interval": 15,
+            "ping_timeout": 15,
+            "close_timeout": 2,
+        }
+
+        try:
+            return await connect(ws_url, open_timeout=budget, proxy=proxy_opt, **base_kwargs)
+        except BaseException as exc:
+            if not _is_dns_error(exc) or not can_use_doh or self._closed:
+                raise
+            last_exc: BaseException = exc
+
+        # OS getaddrinfo failed on a direct wss:// host (e.g. Windows negative DNS cache or flaky ISP DNS).
+        # Retry with short backoff and DNS-over-HTTPS direct-IP fallback while preserving strict TLS/SNI and Host header.
+        for attempt_idx, backoff_sec in enumerate(_DOH_RETRY_BACKOFFS_SEC):
+            if self._closed:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.4:
+                break
+
+            doh_timeout = max(0.4, min(2.5, remaining * 0.5))
+            resolved_ips = await asyncio.to_thread(resolve_host_doh, hostname, doh_timeout)
+
+            for ip in resolved_ips[:3]:
+                if self._closed:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.35:
+                    break
+                try:
+                    return await connect(
+                        ws_url,
+                        open_timeout=max(0.5, min(remaining, 4.0)),
+                        proxy=None,
+                        host=ip,
+                        server_hostname=hostname,
+                        **base_kwargs,
+                    )
+                except ssl.SSLError:
+                    raise
+                except (ConnectionClosed, WebSocketException, OSError, asyncio.TimeoutError) as exc:
+                    last_exc = exc
+
+            if attempt_idx + 1 >= len(_DOH_RETRY_BACKOFFS_SEC) or self._closed:
+                break
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.5:
+                break
+            await asyncio.sleep(min(backoff_sec, max(0.0, remaining - 0.4)))
+
+            # Also retry OS DNS in case DoH is blocked while normal DNS finished propagating.
+            remaining = deadline - time.monotonic()
+            if self._closed or remaining <= 0.4:
+                break
+            try:
+                return await connect(
+                    ws_url,
+                    open_timeout=max(0.5, min(remaining, 3.0)),
+                    proxy=proxy_opt,
+                    **base_kwargs,
+                )
+            except BaseException as exc:
+                if not _is_dns_error(exc):
+                    raise
+                last_exc = exc
+
+        raise last_exc
+
     async def _session_async(
         self,
         ws_url: str,
@@ -244,15 +511,8 @@ class GameClient:
         # websockets 17.4 asyncio client:
         # Source: https://websockets.readthedocs.io/en/stable/reference/asyncio/client.html#websockets.asyncio.client.connect
         try:
-            async with connect(
-                ws_url,
-                max_size=CLIENT_MAX_FRAME_BYTES,
-                ping_interval=15,
-                ping_timeout=15,
-                open_timeout=max(1.0, timeout),
-                close_timeout=2,
-                proxy=proxy_opt,
-            ) as ws:
+            ws = await self._connect_websocket(ws_url, timeout, proxy_opt)
+            async with ws:
                 self._ws = ws
                 join_payload: dict[str, Any] = {
                     "type": "JOIN",
@@ -311,9 +571,14 @@ class GameClient:
                 self._push_disconnected(str(exc) or "Connection timed out.")
         except (ConnectionClosed, WebSocketException, OSError) as exc:
             if not handshake_evt.is_set():
-                handshake_box["error"] = protocol.ProtocolError(
-                    "CONNECTION_FAILED", f"Unable to connect to room host: {exc}"
-                )
+                if _is_dns_error(exc):
+                    msg = (
+                        "DNS lookup failed for room host. The room may be closed, "
+                        "still starting, or blocked by your DNS — try again in a few seconds."
+                    )
+                else:
+                    msg = f"Unable to connect to room host: {exc}"
+                handshake_box["error"] = protocol.ProtocolError("CONNECTION_FAILED", msg)
                 handshake_evt.set()
             elif not self._closed:
                 self._push_disconnected(str(exc) or "Connection closed by host.")

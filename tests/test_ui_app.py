@@ -2597,6 +2597,296 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app._update_setting(maze_gen=protocol.MAZE_GEN_V2)
         self.assertEqual(self.app.lobby_settings["maze_gen"], protocol.MAZE_GEN_V2)
 
+    def test_f11_fullscreen_toggle_across_screens_and_text_input_isolation(self) -> None:
+        import pygame
+
+        f11_evt = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11, mod=0, unicode="")
+
+        # Initial windowed state
+        self.assertFalse(self.app._is_fullscreen)
+        self.assertEqual(self.app._windowed_size, (1120, 820))
+
+        # 1. TITLE with text input focused: toggles fullscreen without inserting stray text or touching DEVELOPER buffer
+        self.app.screen = "TITLE"
+        self.app.focused_id = "input_username"
+        self.app.username_input = "Hero"
+        self.app._secret_buffer = "DEV"
+        self.app._handle_keydown(f11_evt, now=1.0)
+        self.assertTrue(self.app._is_fullscreen)
+        self.assertEqual(self.app._windowed_size, (1120, 820))
+        self.assertTrue(bool(self.app.surface.get_flags() & pygame.FULLSCREEN))
+        self.assertEqual(self.app.username_input, "Hero")
+        self.assertEqual(self.app._secret_buffer, "DEV")
+        self.assertGreaterEqual(self.app.win_w, 840)
+        self.assertGreaterEqual(self.app.win_h, 640)
+        self.app.render_frame(1.1)
+
+        # Toggle back to windowed: restores exact saved _windowed_size with pygame.RESIZABLE
+        self.app._handle_keydown(f11_evt, now=1.2)
+        self.assertFalse(self.app._is_fullscreen)
+        self.assertEqual((self.app.win_w, self.app.win_h), (1120, 820))
+        self.assertEqual(self.app.surface.get_size(), (1120, 820))
+        self.assertTrue(bool(self.app.surface.get_flags() & pygame.RESIZABLE))
+        self.assertFalse(bool(self.app.surface.get_flags() & pygame.FULLSCREEN))
+
+        # 2. Custom windowed resize via VIDEORESIZE is preserved across F11 enter + exit
+        pygame.event.clear()
+        pygame.event.post(pygame.event.Event(pygame.VIDEORESIZE, w=1280, h=760))
+        self.app._process_pygame_events(now=1.3)
+        self.assertEqual((self.app.win_w, self.app.win_h), (1280, 760))
+        self.assertEqual(self.app._windowed_size, (1280, 760))
+
+        # 3. LOBBY screen F11 toggle + render
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        self.app._handle_lobby_state(
+            {
+                "type": "LOBBY_STATE",
+                "room_code": "MB1-fs-test-ABCDEF1234567890",
+                "players": [
+                    {"player_id": "p1", "username": "Host", "slot": 0, "is_host": True},
+                    {"player_id": "p2", "username": "Guest", "slot": 1, "is_host": False},
+                ],
+                "settings": protocol.validate_lobby_settings({"gamemode": protocol.MODE_GROUND}),
+                "dev_mode": False,
+            }
+        )
+        self.app._handle_keydown(f11_evt, now=2.0)
+        self.assertTrue(self.app._is_fullscreen)
+        self.assertEqual(self.app._windowed_size, (1280, 760))
+        self.app.render_frame(2.1)
+
+        # 4. In-Game (Tiles Coloring & Ground Defense) F11 toggle + cache invalidation + render
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 120,
+                "countdown_sec": 0.0,
+                "initial_painted": [[0, 0, 0]],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 118.0,
+                    "elapsed_ms": 2000,
+                    "players": [
+                        {"player_id": "p1", "username": "Host", "slot": 0, "x": 0, "y": 0, "score": 1, "escaped": False, "escape_ms": None},
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 99,
+                    "events": [],
+                },
+            },
+            now=3.0,
+        )
+        self.app.render_frame(3.1)
+        self.assertIsNotNone(self.app._wall_cache_surf)
+        self.assertIsNotNone(self.app._painted_cache_surf)
+
+        # Exit fullscreen in-game -> caches invalidated and custom windowed size (1280, 760) restored
+        self.app._handle_keydown(f11_evt, now=3.2)
+        self.assertFalse(self.app._is_fullscreen)
+        self.assertEqual((self.app.win_w, self.app.win_h), (1280, 760))
+        self.assertEqual(self.app.surface.get_size(), (1280, 760))
+        self.assertIsNone(self.app._wall_cache_surf)
+        self.assertIsNone(self.app._painted_cache_surf)
+        self.app.render_frame(3.3)
+        self.assertIsNotNone(self.app._wall_cache_surf)
+        self.assertIsNotNone(self.app._painted_cache_surf)
+
+        # 5. LEADERBOARD (Game Over) F11 toggle + render
+        self.app.game_over_data = {
+            "type": "GAME_OVER",
+            "gamemode": protocol.MODE_TILES,
+            "reason": "TIME_UP",
+            "leaderboard": [
+                {"rank": 1, "player_id": "p1", "username": "Host", "slot": 0, "score": 10, "escaped": False, "escape_ms": None},
+            ],
+        }
+        self.app.screen = "LEADERBOARD"
+        self.app._handle_keydown(f11_evt, now=4.0)
+        self.assertTrue(self.app._is_fullscreen)
+        self.app.render_frame(4.1)
+
+    def test_videoresize_in_fullscreen_does_not_clobber_windowed_size_or_exit_fullscreen(self) -> None:
+        import pygame
+
+        f11_evt = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11, mod=0, unicode="")
+        self.app._handle_keydown(f11_evt, now=1.0)
+        self.assertTrue(self.app._is_fullscreen)
+        saved_windowed = self.app._windowed_size
+        fs_size = (self.app.win_w, self.app.win_h)
+        self.assertEqual(saved_windowed, (1120, 820))
+
+        # Simulate transitional / stray VIDEORESIZE while in fullscreen
+        pygame.event.clear()
+        pygame.event.post(pygame.event.Event(pygame.VIDEORESIZE, w=900, h=700))
+        self.app._process_pygame_events(now=1.1)
+
+        self.assertTrue(self.app._is_fullscreen)
+        self.assertTrue(bool(self.app.surface.get_flags() & pygame.FULLSCREEN))
+        self.assertEqual(self.app._windowed_size, saved_windowed)
+        self.assertEqual((self.app.win_w, self.app.win_h), fs_size)
+
+        # Exiting fullscreen still restores the original (1120, 820) size
+        self.app._handle_keydown(f11_evt, now=1.2)
+        self.assertFalse(self.app._is_fullscreen)
+        self.assertEqual((self.app.win_w, self.app.win_h), (1120, 820))
+        self.assertEqual(self.app.surface.get_size(), (1120, 820))
+        self.assertTrue(bool(self.app.surface.get_flags() & pygame.RESIZABLE))
+
+    def test_fullscreen_high_resolution_ground_defense_layout_and_mouse_aim(self) -> None:
+        import pygame
+
+        aims: list[str] = []
+
+        class StubClient:
+            def send_aim(self, direction: str) -> None:
+                aims.append(direction)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubClient()
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 25,
+                "walls": [[0] * 25 for _ in range(25)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "gd_difficulty": protocol.GD_DIFF_MEDIUM,
+                "initial_painted": [],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 1000,
+                    "players": [
+                        {"player_id": "p1", "username": "Alpha", "slot": 0, "x": 12, "y": 12, "hp": 80, "lives": 2, "yellow_coins": 5, "red_coins": 1, "knocked_out": False, "aim_dir": "RIGHT", "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                        {"player_id": "p2", "username": "Bravo", "slot": 1, "x": 10, "y": 10, "hp": 100, "lives": 2, "yellow_coins": 2, "red_coins": 0, "knocked_out": False, "aim_dir": "UP", "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {
+                        "pois": [{"id": 1, "x": 5, "y": 5, "owner": "ALLY", "level": 1}],
+                        "ally_tiles": [[5, 5], [6, 5]],
+                        "enemy_tiles": [[20, 20]],
+                    },
+                },
+            },
+            now=1.0,
+        )
+
+        # Render in fullscreen at 1920x1080 and 2560x1440 (simulating desktop monitors)
+        for fw, fh in ((1920, 1080), (2560, 1440)):
+            self.app._is_fullscreen = True
+            self.app.win_w, self.app.win_h = fw, fh
+            self.app.surface = pygame.Surface((fw, fh))
+            self.app._invalidate_render_caches()
+            self.app.render_frame(1.5)
+            bx, by, board_px = self.app._last_board_rect
+            board_rect = pygame.Rect(bx, by, board_px, board_px)
+            self.assertGreater(board_px, 800)
+            self.assertFalse(self.app._last_gd_hp_bar_rect.colliderect(board_rect))
+            self.assertFalse(self.app._last_gd_squad_rect.colliderect(board_rect))
+            self.assertFalse(self.app._last_gd_medkit_rect.colliderect(board_rect))
+            self.assertFalse(self.app._last_gd_ally_btn_rect.colliderect(board_rect))
+            self.assertIsNotNone(self.app._gd_ally_cache_surf)
+            self.assertIsNotNone(self.app._wall_cache_surf)
+
+            # Mouse aim relative to fullscreen board center maps accurately
+            aims.clear()
+            self.app._gd_local_aim_dir = "RIGHT"
+            p_cx = bx + board_px // 2
+            p_cy = by + board_px // 2
+            self.app._handle_mouse_motion((p_cx, p_cy - 180), now=2.0)
+            self.assertEqual(self.app._gd_local_aim_dir, "UP")
+            self.assertEqual(aims, ["UP"])
+
+    def test_fullscreen_error_fallback_and_clamped_long_toast_at_840x640(self) -> None:
+        from unittest import mock
+        import pygame
+
+        # 1. Entering fullscreen when pygame.display.set_mode raises pygame.error stays windowed without desync
+        orig_size = self.app.surface.get_size()
+        with mock.patch("pygame.display.set_mode", side_effect=pygame.error("driver failure")):
+            self.app._toggle_fullscreen()
+        self.assertFalse(self.app._is_fullscreen)
+        self.assertEqual((self.app.win_w, self.app.win_h), orig_size)
+        self.assertEqual(self.app.surface.get_size(), orig_size)
+
+        # 2. Tiny fullscreen surface (< 840x640) retries with desktop fallback size; if still tiny, aborts cleanly
+        tiny_surf = pygame.Surface((640, 480))
+        desktop_surf = pygame.Surface((1920, 1080))
+        calls: list[tuple[tuple[int, int], int]] = []
+
+        def _tiny_then_desktop(size, flags=0):
+            calls.append((size, flags))
+            return tiny_surf if size == (0, 0) else desktop_surf
+
+        with mock.patch("pygame.display.get_desktop_sizes", return_value=[(1920, 1080)]), mock.patch(
+            "pygame.display.set_mode", side_effect=_tiny_then_desktop
+        ):
+            self.app._toggle_fullscreen()
+        self.assertTrue(self.app._is_fullscreen)
+        self.assertEqual(calls[-1][0], (1920, 1080))
+        self.assertEqual((self.app.win_w, self.app.win_h), (1920, 1080))
+
+        # Exiting fullscreen when set_mode raises pygame.error does not crash
+        with mock.patch("pygame.display.set_mode", side_effect=pygame.error("exit failure")):
+            self.app._toggle_fullscreen()
+        self.assertTrue(self.app._is_fullscreen)
+
+        # Restore windowed state and verify tiny-retry failure aborts cleanly without desyncing win_w/win_h
+        self.app._is_fullscreen = False
+        self.app.surface = pygame.display.set_mode((1120, 820), pygame.RESIZABLE)
+        self.app.win_w, self.app.win_h = self.app.surface.get_size()
+        restored_surf = pygame.Surface((1120, 820))
+
+        def _always_tiny_fs(size, flags=0):
+            if flags & pygame.FULLSCREEN:
+                return tiny_surf
+            return restored_surf
+
+        with mock.patch("pygame.display.set_mode", side_effect=_always_tiny_fs):
+            self.app._toggle_fullscreen()
+        self.assertFalse(self.app._is_fullscreen)
+        self.assertEqual((self.app.win_w, self.app.win_h), self.app.surface.get_size())
+
+        # 3. Long toast at 840x640 is clamped within window width and passes max_width
+        self.app.win_w, self.app.win_h = 840, 640
+        self.app.surface = pygame.display.set_mode((840, 640), pygame.RESIZABLE)
+        self.app.status_toast = "TUNNEL_CLOSED: Cloudflare Quick Tunnel unexpectedly disconnected — switch to LOCAL / LAN code or restart host room immediately"
+        self.app.status_toast_until = 10.0
+
+        toast_rects: list[pygame.Rect] = []
+        orig_draw_text = self.app._draw_text
+
+        def _spy_draw_text(text: str, *args, **kwargs):
+            r = orig_draw_text(text, *args, **kwargs)
+            if text.startswith("[!] TUNNEL_CLOSED"):
+                self.assertIsNotNone(kwargs.get("max_width"))
+                self.assertLessEqual(int(kwargs["max_width"]), 840 - 24 - 16)
+                toast_rects.append(r)
+            return r
+
+        self.app._draw_text = _spy_draw_text  # type: ignore[method-assign]
+        self.app.render_frame(5.0)
+        self.assertEqual(len(toast_rects), 1)
+        self.assertGreaterEqual(toast_rects[0].left, 12)
+        self.assertLessEqual(toast_rects[0].right, 828)
+
 
 if __name__ == "__main__":
     unittest.main()

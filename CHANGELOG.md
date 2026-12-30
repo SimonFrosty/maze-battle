@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.3.9] - 2026-12-30
+
+### Added
+- **Desktop `F11` Fullscreen Toggle (`ui_app.py`):** Press `F11` on any screen (Title, Lobby, In-Game across all modes, or Leaderboard — even while a text input is focused) to toggle borderless desktop fullscreen on/off cleanly while restoring your previous window size, re-applying cached Win32 icons, and invalidating/rebuilding board render caches.
+
+### Changed
+- **Ground Defense Extended Infection Range (`ground_defense_engine.py`):** Increased Enemy POI neoplasm pulse reach to `1.4 × N` max travel steps and `1.2 × N` Chebyshev radius (where `N` is the current maze size), allowing unchecked Enemy bases to creep across the full maze along winding corridors.
+
+### Fixed
+- **Intermittent `[Errno 11001] getaddrinfo failed` Room-Join Failure (`net_host.py`, `net_client.py`):**
+  - Host now waits briefly (up to `7.0s` via DoH, without querying OS DNS on clean `NXDOMAIN` to avoid poisoning Windows's negative DNS cache) for Cloudflare Quick Tunnel DNS propagation before exposing a new `MB1-` room code.
+  - Desktop client now retries DNS failures with short backoff and falls back to DNS-over-HTTPS (`1.1.1.1` / `dns.google`, global unicast IPs only, fail-closed proxy guard) while preserving strict TLS certificate verification, SNI, and `Host` headers.
+  - Hardened `cloudflared` tunnel lifecycle: unexpected tunnel exits during lobby or mid-match now flip `tunnel_active` atomically under lock and surface a clamped `TUNNEL_CLOSED` warning (queued until returning to Lobby if it dies mid-match).
+- **Ground Defense Open-Adjacent Blue-Tile Spread (`ground_defense_engine.py`):** Stepping onto a neutral tile that has an open-passage (no wall) adjacent owned blue tile or Ally POI now immediately paints it blue and restores `can_paint = True`, even after previously stepping off blue territory (still blocked across walls, enemy tiles, and non-Ally POIs).
+
 ## [1.3.8] - 2026-12-30
 
 ### Changed

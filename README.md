@@ -1,4 +1,4 @@
-# Maze Battle (v1.3.8)
+# Maze Battle (v1.3.9)
 
 A stateless top-down 2D multiplayer maze game (**2–6 players** in **Tiles Coloring**, **2–9 players** in **Escape Master**, **1–9 players** co-op in **Ground Defense**, plus upcoming **Bullet Attack** and **Hide and Seek** lobby previews) built with Python 3.12, `pygame-ce`, and `websockets`, plus a zero-install browser edition. Styled with bundled **8-bit pixel fonts** and minimalist retro CLI aesthetics (connected white-line walls, 9 distinct colored player shapes, softer painted trails with standing-tile highlights, an osu!-style animated right-hand live leaderboard, host mid-match `[ ABORT GAME ]`, 3-second animated countdown, red `YOU` spawn callout, DaVinci-style AI/pulse animations, and cascading tile-rip destruction). Supports zero-account overseas play over TLS-encrypted Cloudflare Quick Tunnels (`wss://`) as well as instant Local/LAN rooms.
 
@@ -36,7 +36,7 @@ Every launch starts fresh (stateless):
 
 ## Gamemodes & Controls
 
-- **Movement:** **`W A S D`** (and **Arrow Keys** in Tiles Coloring & Escape Master) — tap for crisp 1-tile steps or hold (`0.18s` delay → **`7 tiles/s`**) across all gamemodes. Press **`ESC` twice** quickly to leave an active match (or, as Host, click the bottom-left **`[ ABORT GAME ]`** button to cancel the match and send everyone straight back to the Room Lobby). Players can pass through each other so narrow 1-tile corridors never deadlock.
+- **Movement & Fullscreen:** **`W A S D`** (and **Arrow Keys** in Tiles Coloring & Escape Master) — tap for crisp 1-tile steps or hold (`0.18s` delay → **`7 tiles/s`**) across all gamemodes. Press **`F11`** on the Desktop app to toggle fullscreen on any screen, or press **`ESC` twice** quickly to leave an active match (as Host, click the bottom-left **`[ ABORT GAME ]`** button to cancel the match and send everyone straight back to the Room Lobby). Players can pass through each other so narrow 1-tile corridors never deadlock.
 - **Countdown, Spawn Callout & Live Leaderboard:** Every match opens with a **3-second animated countdown** and a bold **red `YOU` spawn callout** highlighting your starting tile before movement unlocks, while a minimalist **osu!-style right-hand live leaderboard** smoothly animates rank swaps and scores (`1st` Gold, `2nd` Silver, `3rd` Bronze, `4th+` White).
 - **Player Identities & Edge-Wall Grid:** Every cell in the `N x N` table is walkable and evenly sized, with fully connected white walls along tile borders. All 9 player shapes render with team-color fill and a crisp white outline over softer (`0.42`) painted color trails.
 
@@ -77,7 +77,7 @@ Type **`DEVELOPER`** while on the Title or Lobby screen (outside active text typ
 |---|---|
 | Run game | `cmd /c "D:\antigravity\maze battle\run.bat"` |
 | Check for updates manually | `cmd /c "D:\antigravity\maze battle\update.bat"` |
-| Run full test suite (140 tests) | `D:\antigravity\shared_env\Scripts\python.exe -m unittest discover -s "D:\antigravity\maze battle\tests" -t "D:\antigravity\maze battle" -p "test_*.py" -v` |
+| Run full test suite (152 tests) | `D:\antigravity\shared_env\Scripts\python.exe -m unittest discover -s "D:\antigravity\maze battle\tests" -t "D:\antigravity\maze battle" -p "test_*.py" -v` |
 
 ## Architecture
 - `protocol.py` — Room Code (`MB1-` / `MBL-`) codec, 64-bit HMAC token auth, strict `4 KB` finite-JSON packet validator, gamemode catalog, and `VERSION` reader.
