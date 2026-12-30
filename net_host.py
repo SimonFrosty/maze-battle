@@ -21,17 +21,19 @@ import socket
 import subprocess
 import threading
 import time
-import urllib.parse
 from typing import Any, Callable
 
 from websockets.asyncio.server import Server, ServerConnection, broadcast, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
-import net_client
 import protocol
 
-_TRYCF_STDERR_RE = re.compile(r"https://([a-z0-9\-]+)\.trycloudflare\.com", re.IGNORECASE)
+_TRYCF_STDERR_RE = re.compile(
+    r"https://(?!(?:api|www)\.)([a-z0-9](?:[a-z0-9\-]*[a-z0-9])?)\.trycloudflare\.com(?![a-z0-9.\-])",
+    re.IGNORECASE,
+)
+_TRYCF_REGISTERED_RE = re.compile(r"Registered tunnel connection", re.IGNORECASE)
 _ALLOWED_ORIGIN_RE = re.compile(
     r"\A(?:https://simonfrosty\.github\.io|http://(?:localhost|127\.0\.0\.1)(?::\d{1,5})?|null)\Z",
     re.IGNORECASE,
@@ -41,8 +43,7 @@ _TICK_INTERVAL_SEC = 0.05       # 20 Hz authoritative simulation loop
 _HEARTBEAT_INTERVAL_SEC = 0.10  # 10 Hz timer/state heartbeat
 _MAX_CONCURRENT_SOCKETS = 24
 _MAX_CLIENT_FRAMES_PER_SEC = 100
-_DNS_READY_MAX_WAIT_SEC = 7.0
-_DNS_READY_POLL_INTERVAL_SEC = 0.5
+_TUNNEL_REGISTER_MAX_WAIT_SEC = 3.0
 
 
 @dataclass(slots=True)
@@ -86,74 +87,6 @@ def _detect_lan_ip() -> str:
     except OSError:
         pass
     return "127.0.0.1"
-
-
-def _wait_for_tunnel_dns_ready(
-    hostname: str,
-    max_wait_sec: float = _DNS_READY_MAX_WAIT_SEC,
-    poll_interval_sec: float = _DNS_READY_POLL_INTERVAL_SEC,
-    stop_event: threading.Event | None = None,
-    proc: subprocess.Popen[Any] | None = None,
-    doh_resolver: Callable[[str, float], Any] | None = None,
-    os_resolver: Callable[[str], Any] | None = None,
-) -> bool:
-    """Poll public DoH (falling back to OS DNS only when DoH is unreachable) until tunnel DNS resolves.
-
-    Returns True once resolved, or False if the short cap expires / process exits / host stops
-    (callers fail open when the tunnel process is still healthy so hosting never hangs offline).
-    """
-    if not hostname:
-        return False
-    check_doh = doh_resolver or net_client.query_host_doh
-    check_os = os_resolver or (lambda h: socket.getaddrinfo(h, 443, type=socket.SOCK_STREAM))
-    deadline = time.monotonic() + max(0.0, float(max_wait_sec))
-    interval = max(0.05, float(poll_interval_sec))
-
-    while True:
-        if stop_event is not None and stop_event.is_set():
-            return False
-        if proc is not None and proc.poll() is not None:
-            return False
-
-        remaining = deadline - time.monotonic()
-        req_timeout = max(0.25, min(1.5, remaining if remaining > 0 else 0.25))
-        doh_reachable = False
-        try:
-            doh_res = check_doh(hostname, req_timeout)
-            if isinstance(doh_res, tuple) and len(doh_res) == 2 and isinstance(doh_res[1], bool):
-                ips, doh_reachable = doh_res
-            elif doh_res is None:
-                ips, doh_reachable = [], False
-            else:
-                ips, doh_reachable = doh_res, True
-            if ips:
-                return True
-        except Exception:
-            doh_reachable = False
-
-        if stop_event is not None and stop_event.is_set():
-            return False
-        if proc is not None and proc.poll() is not None:
-            return False
-
-        # Only fall back to OS getaddrinfo when DoH endpoints themselves were unreachable;
-        # clean DoH NXDOMAIN must NOT query Windows/router DNS prematurely and poison negative caches.
-        if not doh_reachable:
-            try:
-                if check_os(hostname):
-                    return True
-            except OSError:
-                pass
-
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        wait_slice = min(interval, remaining)
-        if stop_event is not None:
-            if stop_event.wait(timeout=wait_slice):
-                return False
-        else:
-            time.sleep(wait_slice)
 
 
 class GameHostServer:
@@ -315,6 +248,7 @@ class GameHostServer:
             self._tunnel_proc = proc
 
         url_found = threading.Event()
+        registered_found = threading.Event()
         captured_url: list[str] = []
 
         def _drain_stderr() -> None:
@@ -326,6 +260,8 @@ class GameHostServer:
                         if match:
                             captured_url.append(match.group(0))
                             url_found.set()
+                    if not registered_found.is_set() and _TRYCF_REGISTERED_RE.search(line):
+                        registered_found.set()
             except Exception:
                 pass
             finally:
@@ -334,6 +270,7 @@ class GameHostServer:
                 except Exception:
                     pass
                 url_found.set()
+                registered_found.set()
                 self._on_tunnel_process_ended(proc)
 
         self._tunnel_reader = threading.Thread(target=_drain_stderr, name="CloudflaredStderr", daemon=True)
@@ -341,19 +278,17 @@ class GameHostServer:
 
         start_mono = time.monotonic()
         url_found.wait(timeout=max(0.5, timeout))
-        if not self._stopping and captured_url and proc.poll() is None:
-            candidate_url = captured_url[0]
-            tunnel_host = (urllib.parse.urlparse(candidate_url).hostname or "").lower()
-            remaining_budget = max(0.5, timeout - (time.monotonic() - start_mono))
-            dns_wait = min(_DNS_READY_MAX_WAIT_SEC, remaining_budget)
-            if tunnel_host:
-                _wait_for_tunnel_dns_ready(
-                    tunnel_host,
-                    max_wait_sec=dns_wait,
-                    poll_interval_sec=_DNS_READY_POLL_INTERVAL_SEC,
-                    stop_event=self._stop_signal,
-                    proc=proc,
-                )
+        if not self._stopping and captured_url and proc.poll() is None and not registered_found.is_set():
+            remaining_budget = max(0.0, timeout - (time.monotonic() - start_mono))
+            reg_wait = min(_TUNNEL_REGISTER_MAX_WAIT_SEC, remaining_budget)
+            reg_deadline = time.monotonic() + reg_wait
+            while not registered_found.is_set():
+                if self._stopping or self._stop_signal.is_set() or proc.poll() is not None:
+                    break
+                slice_left = reg_deadline - time.monotonic()
+                if slice_left <= 0:
+                    break
+                registered_found.wait(timeout=min(0.1, slice_left))
 
         activated = False
         if not self._stopping and captured_url and proc.poll() is None:

@@ -1424,7 +1424,7 @@ class HeadlessUIAppTests(unittest.TestCase):
             enemy_tiles.append([x, 5])
 
         # 3x3 POI at (1, 5) covers x=0..2; 5x5 center POI at (6, 5) covers x=4..8; x=3 and x=9..11 are outside POI zones.
-        # EASY speed = 2.0 tiles/sec, 11 steps -> est_dur = 5.5s.
+        # EASY speed = 2.5 tiles/sec, 11 steps -> est_dur = 4.4s.
         self.app._handle_game_start(
             {
                 "type": "GAME_START",
@@ -1462,14 +1462,14 @@ class HeadlessUIAppTests(unittest.TestCase):
             },
             now=10.0,
         )
-        # dt=1.0s at 2.0 tiles/sec -> head at x=2 (inside 3x3 POI zone) -> HIDDEN (stays GREEN_BASE)
-        self.app.render_frame(11.0)
+        # dt=0.8s at 2.5 tiles/sec -> head at x=2 (inside 3x3 POI zone) -> HIDDEN (stays GREEN_BASE)
+        self.app.render_frame(10.8)
         bx, by, board_px = self.app._last_board_rect
         edges = [round(i * board_px / 12) for i in range(13)]
         self.assertEqual(self.app.surface.get_at((bx + edges[2] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
 
-        # dt=1.575s -> head at x=3.15 (just exited 3x3 POI zone, peak glow=1.0 & swell~1.12x) -> x=3 glows & bulges above row 5, x=2 stays BASE
-        self.app.render_frame(11.575)
+        # dt=1.26s -> head at x=3.15 (just exited 3x3 POI zone, peak glow=1.0 & swell~1.12x) -> x=3 glows & bulges above row 5, x=2 stays BASE
+        self.app.render_frame(11.26)
         x3_px = self.app.surface.get_at((bx + edges[3] + 6, by + edges[5] + 6))[:3]
         self.assertGreater(x3_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 60)
         # Verify 1.12x swell overflows at least 1px above row 5 into empty FLOOR_BG row 4
@@ -1477,12 +1477,12 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertGreater(above_x3[1], ui_app.FLOOR_BG[1] + 50, "Expected 1.12x swelled pulse tile to bulge above cell border")
         self.assertEqual(self.app.surface.get_at((bx + edges[2] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
 
-        # dt=2.5s -> head at x=5 (inside 5x5 center POI zone) -> HIDDEN (stays GREEN_BASE)
-        self.app.render_frame(12.5)
+        # dt=2.0s -> head at x=5 (inside 5x5 center POI zone) -> HIDDEN (stays GREEN_BASE)
+        self.app.render_frame(12.0)
         self.assertEqual(self.app.surface.get_at((bx + edges[5] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
 
-        # dt=5.1s -> head at x=10.2 (exited 5x5 center POI zone) -> x=10 peaks & x=9 has trailing afterglow, x=8 (in POI) stays BASE
-        self.app.render_frame(15.1)
+        # dt=4.08s -> head at x=10.2 (exited 5x5 center POI zone) -> x=10 peaks & x=9 has trailing afterglow, x=8 (in POI) stays BASE
+        self.app.render_frame(14.08)
         x10_px = self.app.surface.get_at((bx + edges[10] + 6, by + edges[5] + 6))[:3]
         x9_px = self.app.surface.get_at((bx + edges[9] + 6, by + edges[5] + 6))[:3]
         self.assertGreater(x10_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 60)
@@ -2886,6 +2886,213 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(len(toast_rects), 1)
         self.assertGreaterEqual(toast_rects[0].left, 12)
         self.assertLessEqual(toast_rects[0].right, 828)
+
+    def test_gd_red_coin_blink_warning_and_solid_legacy_rendering(self) -> None:
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        n = 15
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": n,
+                "walls": [[0] * n for _ in range(n)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "gd_difficulty": protocol.GD_DIFF_MEDIUM,
+                "initial_painted": [],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 1000,
+                    "players": [
+                        {
+                            "player_id": "p1",
+                            "username": "Alpha",
+                            "slot": 0,
+                            "x": 0,
+                            "y": 0,
+                            "hp": 100,
+                            "lives": 2,
+                            "yellow_coins": 0,
+                            "red_coins": 0,
+                            "knocked_out": False,
+                            "aim_dir": "RIGHT",
+                            "medkit_cd": 0.0,
+                            "ally_buy_cd": 0.0,
+                        },
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {
+                        "pois": [],
+                        "ally_tiles": [],
+                        "enemy_tiles": [],
+                        "red_coins": [
+                            [1, 3, 5, 1],  # blinking warning coin (60s-65s)
+                            [2, 7, 5, 0],  # solid non-blinking coin
+                            [3, 11, 5],    # legacy 3-element coin
+                        ],
+                    },
+                },
+            },
+            now=10.0,
+        )
+
+        # Render blink-ON phase (int(floor(10.02 * 10)) == 100 -> even -> visible flash)
+        self.app.render_frame(10.02)
+        bx, by, board_px = self.app._last_board_rect
+        edges = [round(i * board_px / n) for i in range(n + 1)]
+
+        def _coin_center_rgb(gx: int, gy: int) -> tuple[int, int, int]:
+            cx = bx + (edges[gx] + edges[gx + 1]) // 2
+            cy = by + (edges[gy] + edges[gy + 1]) // 2
+            return self.app.surface.get_at((cx, cy))[:3]
+
+        blink_on_px = _coin_center_rgb(3, 5)
+        solid_on_px = _coin_center_rgb(7, 5)
+        legacy_on_px = _coin_center_rgb(11, 5)
+        self.assertNotEqual(blink_on_px, ui_app.FLOOR_BG)
+        self.assertNotEqual(solid_on_px, ui_app.FLOOR_BG)
+        self.assertEqual(solid_on_px, legacy_on_px)
+        self.assertNotEqual(blink_on_px, solid_on_px)
+
+        # Render blink-OFF phase (int(floor(10.12 * 10)) == 101 -> odd -> hidden)
+        self.app.render_frame(10.12)
+        blink_off_px = _coin_center_rgb(3, 5)
+        solid_off_px = _coin_center_rgb(7, 5)
+        legacy_off_px = _coin_center_rgb(11, 5)
+        self.assertEqual(blink_off_px, ui_app.FLOOR_BG)
+        self.assertEqual(solid_off_px, solid_on_px)
+        self.assertEqual(legacy_off_px, legacy_on_px)
+
+        # Next blink-ON cycle (int(floor(10.22 * 10)) == 102 -> even -> visible again)
+        self.app.render_frame(10.22)
+        self.assertEqual(_coin_center_rgb(3, 5), blink_on_px)
+
+    def test_gd_dev_console_pulses_cap_cd_and_global_spawn_timers(self) -> None:
+        # 1. New pulse_cap / pulse_cd telemetry formatting across difficulty tiers
+        self.assertEqual(
+            ui_app._format_gd_dev_stat(
+                "pulses",
+                {"pulse_cap": 2, "pulse_cd": 0.75, "pulse_speed": 2.5, "active_pulses": 1},
+            ),
+            "CAP 2 \u00b7 0.75s @ 2.5 | ACT 1",
+        )
+        self.assertEqual(
+            ui_app._format_gd_dev_stat(
+                "pulses",
+                {"pulse_cap": 3, "pulse_cd": 0.5, "pulse_speed": 4.0, "active_pulses": 3},
+            ),
+            "CAP 3 \u00b7 0.5s @ 4 | ACT 3",
+        )
+        # Fallback to legacy pulse_rate format when pulse_cap/pulse_cd are absent
+        self.assertEqual(
+            ui_app._format_gd_dev_stat(
+                "pulses",
+                {"pulse_rate": 1.5, "pulse_speed": 3.0, "active_pulses": 2},
+            ),
+            "1.5/s @ 3 | ACT 2",
+        )
+
+        # 2. Global enemy_next_spawn / ally_next_spawn timers + legacy fallback
+        self.assertEqual(
+            ui_app._format_gd_dev_stat(
+                "poi_timers",
+                {"enemy_next_spawn": 7.4, "ally_next_spawn": 12.0},
+            ),
+            "E 7.4s | A 12.0s",
+        )
+        self.assertEqual(
+            ui_app._format_gd_dev_stat(
+                "poi_timers",
+                {"next_enemy_poi_spawn": 4.3, "next_ally_poi_spawn": 5.1},
+            ),
+            "E 4.3s | A 5.1s",
+        )
+        self.assertEqual(
+            ui_app._format_gd_dev_stat(
+                "poi_timers",
+                {
+                    "enemy_next_spawn": 6.2,
+                    "ally_next_spawn": 9.8,
+                    "next_enemy_poi_spawn": 1.1,
+                    "next_ally_poi_spawn": 2.2,
+                },
+            ),
+            "E 6.2s | A 9.8s",
+        )
+
+        # 3. End-to-end render in open Dev Console drawer renders new strings cleanly
+        self.app.dev_mode = True
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 15,
+                "walls": [[0] * 15 for _ in range(15)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "gd_difficulty": protocol.GD_DIFF_EASY,
+                "initial_painted": [],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 1000,
+                    "players": [
+                        {
+                            "player_id": "p1",
+                            "username": "Host",
+                            "slot": 0,
+                            "x": 7,
+                            "y": 7,
+                            "hp": 100,
+                            "lives": 3,
+                            "yellow_coins": 10,
+                            "red_coins": 0,
+                            "knocked_out": False,
+                            "aim_dir": "RIGHT",
+                            "medkit_cd": 0.0,
+                            "ally_buy_cd": 0.0,
+                        },
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                    "dev_stats": {
+                        "pulse_cap": 2,
+                        "pulse_cd": 0.75,
+                        "pulse_speed": 2.5,
+                        "active_pulses": 1,
+                        "enemy_next_spawn": 7.4,
+                        "ally_next_spawn": 12.0,
+                    },
+                },
+            },
+            now=1.0,
+        )
+        self.app._dev_console_open = True
+        drawn_texts: list[str] = []
+        orig_draw_text = self.app._draw_text
+
+        def _cap(text: str, *args, **kwargs):
+            drawn_texts.append(text)
+            return orig_draw_text(text, *args, **kwargs)
+
+        self.app._draw_text = _cap  # type: ignore[method-assign]
+        self.app.render_frame(1.1)
+        self.assertIn("CAP 2 \u00b7 0.75s @ 2.5 | ACT 1", drawn_texts)
+        self.assertIn("E 7.4s | A 12.0s", drawn_texts)
 
 
 if __name__ == "__main__":

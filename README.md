@@ -1,4 +1,4 @@
-# Maze Battle (v1.3.9)
+# Maze Battle (v1.3.10)
 
 A stateless top-down 2D multiplayer maze game (**2–6 players** in **Tiles Coloring**, **2–9 players** in **Escape Master**, **1–9 players** co-op in **Ground Defense**, plus upcoming **Bullet Attack** and **Hide and Seek** lobby previews) built with Python 3.12, `pygame-ce`, and `websockets`, plus a zero-install browser edition. Styled with bundled **8-bit pixel fonts** and minimalist retro CLI aesthetics (connected white-line walls, 9 distinct colored player shapes, softer painted trails with standing-tile highlights, an osu!-style animated right-hand live leaderboard, host mid-match `[ ABORT GAME ]`, 3-second animated countdown, red `YOU` spawn callout, DaVinci-style AI/pulse animations, and cascading tile-rip destruction). Supports zero-account overseas play over TLS-encrypted Cloudflare Quick Tunnels (`wss://`) as well as instant Local/LAN rooms.
 
@@ -55,8 +55,8 @@ Every launch starts fresh (stateless):
 ### 3. Ground Defense (1–9 Players Co-Op)
 - **Co-Op Territory & Base Defense (`35×35+`):** Team up across **Easy (`3v1`)**, **Medium (`3v2`)**, and **Hard (`2v3`)** non-mirrored mazes with a central `5×5` HQ and `3×3` bases. Capturing any Enemy or Ally base passes through a mandatory **`NEUTRAL`** state first, pruning severed supply lines immediately.
 - **Combat Controls:** Move with **`W A S D`** (`0.18s → 7 tiles/s` hold), aim with **Mouse Aim** (or **Arrow Keys**), and fire your laser with **Left Mouse Button** or **`Space`** (rapid tap/click up to `10 shots/s`, held auto-fire `3 shots/s`; jammed while standing on green infected tiles).
-- **Enemy AI, Pulses & Visuals:** Multi-source O(1) flow-field AI units feature independent **per-POI timed leveling (`L1 → L5`)**, a dynamic **`10% → 70%`** Attacker/Capturer pressure ratio, and Ally-scaled frontier stray waves (cap `50`). Enemy bases emit rolling **`1.12×` swell** neoplasm pulses with graceful afterglow tail-outs; DaVinci-style spawn/zip/death animations and **cascading BFS tile-rip destruction** animate combat and severed supply lines on both Desktop and Web.
-- **Shared Economy, Shop & Squad HUD:** Passive yellow coins (`+1/s` per Ally POI, `+2/s` for center HQ, split evenly across squad) plus red coin waves fund the **Medkit** (`50Y + 1R`, `30s` cooldown, `22.5 HP/s` through-wall heal, hotkey **`1`**) and uncapped **Reinforcement** (`120Y`, `10s` cooldown, drops **`×6` Level-1 Ally units** on the nearest owned blue tiles around you, hotkey **`2`**), backed by KO/rescue, life-based `[ REVIVE ]`, enlarged 8-bit HP bars, and a responsive `SQUAD` sidebar.
+- **Enemy AI, Pulses & Visuals:** Multi-source O(1) flow-field AI units feature independent **per-POI timed leveling (`L1 → L5`)**, a **dynamic global Enemy respawn timer** scaling from `5+` down to `1` Enemy POI (`20s` per Ally POI), a dynamic **`10% → 70%`** Attacker/Capturer pressure ratio, and **50/50 frontline+map-wide high-speed stray waves** (cap `50`). Enemy bases emit capped (`2/2/3` active) infinite-range rolling **`1.12×` swell** neoplasm pulses (`2.5 / 3.5 / 5.0` tiles/s) with graceful afterglow tail-outs; DaVinci-style spawn/zip/death animations and **cascading BFS tile-rip destruction** animate combat and severed supply lines on both Desktop and Web.
+- **Shared Economy, Shop & Squad HUD:** Passive yellow coins (`+1/s` per Ally POI, `+2/s` for center HQ, split evenly across squad) plus red coin waves (blinking for `5s` after `60s` uncollected before despawning) fund the **Medkit** (`50Y + 1R`, `30s` cooldown, `22.5 HP/s` through-wall heal, hotkey **`1`**) and uncapped **Reinforcement** (`120Y`, `10s` cooldown, drops **`×6` Level-1 Ally units** on the nearest owned blue tiles around you, hotkey **`2`**), backed by KO/rescue, life-based `[ REVIVE ]`, enlarged 8-bit HP bars, and a responsive `SQUAD` sidebar.
 
 ### 4. Upcoming Gamemodes (`[ COMING SOON ]`)
 - **Bullet Attack** and **Hide and Seek** appear in the Lobby gamemode selector as unplayable previews while their rules are being designed.
@@ -77,7 +77,7 @@ Type **`DEVELOPER`** while on the Title or Lobby screen (outside active text typ
 |---|---|
 | Run game | `cmd /c "D:\antigravity\maze battle\run.bat"` |
 | Check for updates manually | `cmd /c "D:\antigravity\maze battle\update.bat"` |
-| Run full test suite (152 tests) | `D:\antigravity\shared_env\Scripts\python.exe -m unittest discover -s "D:\antigravity\maze battle\tests" -t "D:\antigravity\maze battle" -p "test_*.py" -v` |
+| Run full test suite (158 tests) | `D:\antigravity\shared_env\Scripts\python.exe -m unittest discover -s "D:\antigravity\maze battle\tests" -t "D:\antigravity\maze battle" -p "test_*.py" -v` |
 
 ## Architecture
 - `protocol.py` — Room Code (`MB1-` / `MBL-`) codec, 64-bit HMAC token auth, strict `4 KB` finite-JSON packet validator, gamemode catalog, and `VERSION` reader.

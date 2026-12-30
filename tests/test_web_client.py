@@ -894,15 +894,16 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_3_9_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_3_10_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.3.9", self.html, "Stale v1.3.9 string still present in docs/index.html")
         self.assertNotIn("v1.3.8", self.html, "Stale v1.3.8 string still present in docs/index.html")
         self.assertNotIn("v1.3.7", self.html, "Stale v1.3.7 string still present in docs/index.html")
         self.assertNotIn("v1.3.6", self.html, "Stale v1.3.6 string still present in docs/index.html")
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.9</title>", self.html)
-        self.assertIn("WEB CLIENT v1.3.9", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.10</title>", self.html)
+        self.assertIn("WEB CLIENT v1.3.10", self.html)
 
         res = _run_node_eval(
             self.html,
@@ -1000,8 +1001,8 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.3.9")
-        self.assertEqual(res["pulseSpeeds"], {"EASY": 2.0, "MEDIUM": 3.0, "HARD": 5.0})
+        self.assertEqual(res["appVersion"], "v1.3.10")
+        self.assertEqual(res["pulseSpeeds"], {"EASY": 2.5, "MEDIUM": 3.5, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
         self.assertGreater(res["maxSwellRatio"], 1.04, "Active wave head should swell up toward 1.12x")
@@ -2353,6 +2354,124 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["afterLocalHit1"], ["player_hurt"])
         self.assertEqual(res["afterRateLimitedHit"], [])
         self.assertEqual(res["afterLocalHit2"], ["player_hurt"])
+
+    def test_gd_blinking_red_coins_and_dev_console_pulses_formatter(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
+            const drawnRedCoinCenters = [];
+            const origGetCtx = el.canvas.getContext.bind(el.canvas);
+            el.canvas.getContext = () => {
+              const ctx = origGetCtx();
+              let curFill = "";
+              return new Proxy(ctx, {
+                set(target, prop, val) {
+                  if (prop === "fillStyle") curFill = val;
+                  target[prop] = val;
+                  return true;
+                },
+                get(target, prop) {
+                  if (prop === "arc") {
+                    return (x, y, r, s, e) => {
+                      if (curFill === "#911830") {
+                        drawnRedCoinCenters.push({ x: Math.round(x), y: Math.round(y) });
+                      }
+                    };
+                  }
+                  return target[prop];
+                },
+              });
+            };
+
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 12,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 1, y: 1, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: {
+                  pois: [],
+                  units: [],
+                  pulses: [],
+                  red_coins: [
+                    [1, 3, 4, 1],  // blinking warning window
+                    [2, 5, 6, 0],  // solid (explicit 0)
+                    [3, 7, 8],     // solid (omitted 4th elem)
+                  ],
+                  heal_bubbles: [],
+                },
+              },
+            });
+
+            // Even 100ms phase: Math.floor(10.00 * 10) % 2 === 0 -> all 3 coins visible
+            drawnRedCoinCenters.length = 0;
+            setNowSec(10.00);
+            drawMazeFrame();
+            const countOnPhase = drawnRedCoinCenters.length;
+            const onCenters = drawnRedCoinCenters.slice();
+
+            // Odd 100ms phase: Math.floor(10.10 * 10) % 2 === 1 -> blinking coin hidden, 2 solid coins remain
+            drawnRedCoinCenters.length = 0;
+            setNowSec(10.10);
+            drawMazeFrame();
+            const countOffPhase = drawnRedCoinCenters.length;
+            const offCenters = drawnRedCoinCenters.slice();
+
+            // Next even phase: Math.floor(10.20 * 10) % 2 === 0 -> all 3 coins visible again
+            drawnRedCoinCenters.length = 0;
+            setNowSec(10.20);
+            drawMazeFrame();
+            const countOnPhase2 = drawnRedCoinCenters.length;
+
+            // Verify Dev Console pulses formatter (new CAP/CD format + legacy fallback) and global enemy_next_spawn
+            const pulsesSpec = DEV_STAT_SPECS.find((s) => s.key === "pulses");
+            const spawnSpec = DEV_STAT_SPECS.find((s) => s.key === "poi_timers");
+            const pulsesNewFmt = pulsesSpec.fmt({ pulse_cap: 3, pulse_cd: 0.6, pulse_speed: 3.5, active_pulses: 2 });
+            const pulsesHardFmt = pulsesSpec.fmt({ pulse_cap: 3, pulse_cd: 0.5, pulse_speed: 4.0, active_pulses: 3 });
+            const pulsesLegacyFmt = pulsesSpec.fmt({ pulse_rate: 2, pulse_speed: 3, active_pulses: 4 });
+            const spawnGlobalFmt = spawnSpec.fmt({ enemy_next_spawn: 4.2, ally_next_spawn: 1.8, next_ally_poi_spawn: 9.9 });
+            const spawnLegacyFmt = spawnSpec.fmt({ next_enemy_poi_spawn: 3.45, next_ally_poi_spawn: 1.25 });
+
+            return {
+              countOnPhase,
+              countOffPhase,
+              countOnPhase2,
+              onCenters,
+              offCenters,
+              pulsesNewFmt,
+              pulsesHardFmt,
+              pulsesLegacyFmt,
+              spawnGlobalFmt,
+              spawnLegacyFmt,
+            };
+            """,
+        )
+        self.assertEqual(res["countOnPhase"], 3)
+        self.assertEqual(res["countOffPhase"], 2)
+        self.assertEqual(res["countOnPhase2"], 3)
+        # Blinking coin is at (3,4) (first in list, smallest x), so offCenters must match the last 2 solid coins
+        self.assertEqual(res["offCenters"], res["onCenters"][1:])
+        self.assertEqual(res["pulsesNewFmt"], "CAP 3 · 0.6s @ 3.5 | ACT 2")
+        self.assertEqual(res["pulsesHardFmt"], "CAP 3 · 0.5s @ 4 | ACT 3")
+        self.assertEqual(res["pulsesLegacyFmt"], "2/s @ 3 | ACT 4")
+        self.assertEqual(res["spawnGlobalFmt"], "E 4.2s | A 1.8s")
+        self.assertEqual(res["spawnLegacyFmt"], "E 3.5s | A 1.3s")
 
 
 if __name__ == "__main__":

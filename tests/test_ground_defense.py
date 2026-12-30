@@ -494,10 +494,11 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
 
                 # Time-based per-POI leveling L1 -> L2 -> L3 -> L4 -> L5 (capped at 5)
                 t = match.start_time
-                match.players[0].x, match.players[0].y = 15, 15
+                match.players[0].x, match.players[0].y = 0, 0
                 match.units.clear()
                 for p in match.pois:
                     p.spawn_timer = -9999.0  # Keep AI from capturing POIs during the 120s leveling check
+                match._enemy_spawn_timer = 9999.0
                 match._stray_spawn_timer = 9999.0
                 for target_lvl, step_sec in enumerate(step_schedules[diff], start=2):
                     t += step_sec - 0.25
@@ -511,13 +512,14 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 match.tick(now=t)
                 self.assertEqual(e_poi.enemy_level, 5)
 
-                # Unit spawned from this L5 POI uses poi.enemy_level (L5)
-                e_poi.spawn_timer = 29.95
+                # Unit spawned via global enemy respawn timer inherits the chosen POI's enemy_level (L5)
+                match._enemy_spawn_timer = 0.05
                 match.units.clear()
                 t += 0.1
                 match.tick(now=t)
-                spawned = [u for u in match.units if u.team == "ENEMY" and u.source == "poi" and (u.home_x, u.home_y) == (e_poi.x, e_poi.y)]
-                self.assertTrue(any(u.level == 5 for u in spawned))
+                spawned = [u for u in match.units if u.team == "ENEMY" and u.source == "poi"]
+                self.assertEqual(len(spawned), 1)
+                self.assertEqual(spawned[0].level, 5)
 
                 # Neutralizing and re-capturing resets poi.enemy_level back to 1
                 match._flip_poi_to_neutral(e_poi, [])
@@ -820,17 +822,18 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(center.hp, 100.0)
         self.assertEqual(p1.pois_captured, 1)
 
-        # After 30s, Ally and Enemy POIs spawn units respecting per-POI caps
+        # Ally POIs spawn every 20s; Enemy units spawn via global dynamic timer respecting 2 * len(enemy_pois) cap
         p1.x, p1.y = 0, 0
         match.units.clear()
         for poi in match.pois:
-            if poi.owner in ("ALLY", "ENEMY"):
-                poi.spawn_timer = 29.95
+            if poi.owner == "ALLY":
+                poi.spawn_timer = 19.95
+        match._enemy_spawn_timer = 0.05
         match.tick(now=t0 + 5.15)
         ally_units = [u for u in match.units if u.team == "ALLY"]
         poi_enemies = [u for u in match.units if u.team == "ENEMY" and u.source == "poi"]
         self.assertGreaterEqual(len(ally_units), 1)
-        self.assertGreaterEqual(len(poi_enemies), 1)
+        self.assertEqual(len(poi_enemies), 1)
 
         # Stray infected-tile batch spawns Level-1-only units, scales with Ally POIs (8..15 Med), and respects cap 50
         match.units.clear()
@@ -887,8 +890,9 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 cnt_high = next(e["count"] for e in evts_high if e["kind"] == "STRAY_BATCH_SPAWN")
                 self.assertEqual(cnt_high, max_b)
 
-        # Frontier-biased spawn placement: spawns come from the closest ~30% band to Ally POIs
-        m_fb = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_HARD)
+        # Reworked stray placement: 50% stratified across ALL frontline tiles + 50% random across ALL enemy_tiles
+        # (no longer restricted to closest 30% band near Ally POIs!)
+        m_fb = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_HARD, seed=77)
         for poi in m_fb.pois:
             poi.owner = "NEUTRAL"
         m_fb.pois[0].owner = "ALLY"
@@ -899,42 +903,103 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         m_fb.players[0].x, m_fb.players[0].y = 0, 0
         m_fb.units.clear()
         m_fb.enemy_tiles.clear()
-        # 100 infected tiles spread from x=10..29 (near) to x=30..34 (far) across rows y=15..19
-        for x in range(10, 30):
-            for y in range(15, 20):
+        # Two far-apart infected blocks (one west x=8..11, one east x=24..27) so frontline spans both sides
+        for x in range(8, 12):
+            for y in range(10, 14):
                 m_fb._add_enemy_tile((x, y))
+        for x in range(24, 28):
+            for y in range(22, 26):
+                m_fb._add_enemy_tile((x, y))
+        # Identify exact frontline vs interior tiles
+        frontline_set: set[tuple[int, int]] = set()
+        for pos in m_fb.enemy_tiles:
+            idx = pos[1] * m_fb.width + pos[0]
+            if any(not m_fb._is_enemy_network_tile((nb % m_fb.width, nb // m_fb.width)) for nb in m_fb._neighbors[idx]):
+                frontline_set.add(pos)
+        interior_set = m_fb.enemy_tiles - frontline_set
+        self.assertGreater(len(frontline_set), 0)
+        self.assertGreater(len(interior_set), 0)
+
         m_fb._stray_spawn_timer = 0.01
         m_fb.tick(now=m_fb.start_time + 0.02)
         strays = [u for u in m_fb.units if u.team == "ENEMY" and u.source == "stray"]
         self.assertGreaterEqual(len(strays), 10)
-        # All stray spawns should originate from the closest 30% band (x <= 16 out of x=10..29!)
-        for u in strays:
-            self.assertLessEqual(u.home_x, 16, f"Stray spawned too far from Ally frontier: home=({u.home_x},{u.home_y})")
+        west_hits = sum(1 for u in strays if u.home_x <= 11)
+        east_hits = sum(1 for u in strays if u.home_x >= 24)
+        self.assertGreater(west_hits, 0, "Stray spawns should hit west frontline/tiles")
+        self.assertGreater(east_hits, 0, "Stray spawns must also reach east frontline/tiles far from Ally POI")
+        front_hits = sum(1 for u in strays if (u.home_x, u.home_y) in frontline_set)
+        self.assertGreaterEqual(front_hits, len(strays) // 2, "At least 50% of stray batch must land on frontline")
 
-    def test_per_poi_neoplasm_pulses_travel_infect_and_fizzle_when_severed(self) -> None:
-        for diff, expected_rate in (
-            (protocol.GD_DIFF_EASY, 2.0),
-            (protocol.GD_DIFF_MEDIUM, 2.0),
-            (protocol.GD_DIFF_HARD, 3.0),
+    def test_per_poi_neoplasm_pulses_cap_cooldown_travel_infect_and_fizzle_when_severed(self) -> None:
+        for diff, expected_cap, expected_cd, expected_spd in (
+            (protocol.GD_DIFF_EASY, 2, 0.75, 2.5),
+            (protocol.GD_DIFF_MEDIUM, 2, 0.6, 3.5),
+            (protocol.GD_DIFF_HARD, 3, 0.5, 5.0),
         ):
             with self.subTest(difficulty=diff):
                 m = self._open_match(num_players=1, difficulty=diff)
-                self.assertAlmostEqual(m._neoplasm_pulse_rate(), expected_rate, places=5)
+                self.assertEqual(m._neoplasm_pulse_cap(), expected_cap)
+                self.assertAlmostEqual(m._neoplasm_pulse_cooldown(), expected_cd, places=5)
+                self.assertAlmostEqual(m._neoplasm_pulse_speed(), expected_spd, places=5)
+
+                # Isolate 1 Enemy POI with a long tendril so pulses stay in-flight long enough to hit the cap
+                e_poi = next(p for p in m.pois if p.owner == "ENEMY")
+                for p in m.pois:
+                    if p.owner == "ENEMY" and p.id != e_poi.id:
+                        p.owner = "NEUTRAL"
+                m.enemy_tiles.clear()
+                m.pulses.clear()
+                in_dx = -1 if e_poi.x > m.width // 2 else 1
+                for step in range(2, 16):
+                    tx = e_poi.x + in_dx * step
+                    if 1 <= tx < m.width - 1 and (tx, e_poi.y) not in m._poi_by_tile:
+                        m._add_enemy_tile((tx, e_poi.y))
+                # Surround e_poi's close neighbors with ally tiles except along the tendril so all pulses travel far
+                e_zone = e_poi.zone_tiles()
+                tendril_entry = (e_poi.x + 2 * in_dx, e_poi.y)
+                for zx, zy in e_zone:
+                    for ddx, ddy in protocol.DIRECTIONS.values():
+                        nb = (zx + ddx, zy + ddy)
+                        if 0 <= nb[0] < m.width and 0 <= nb[1] < m.height and nb not in e_zone and nb != tendril_entry:
+                            m._add_ally_tile(nb)
+
+                # Tick in 0.05s steps over 3.0s: active pulses for e_poi NEVER exceed cap,
+                # and consecutive launches respect cooldown!
+                t = m.start_time
+                launch_times: list[float] = []
+                seen_pids: set[int] = set()
+                for _ in range(60):
+                    t += 0.05
+                    m.tick(now=t)
+                    active_for_poi = [pl for pl in m.pulses if pl.poi_id == e_poi.id]
+                    self.assertLessEqual(
+                        len(active_for_poi),
+                        expected_cap,
+                        f"{diff} exceeded active pulse cap {expected_cap}",
+                    )
+                    for pl in active_for_poi:
+                        if pl.pid not in seen_pids:
+                            seen_pids.add(pl.pid)
+                            launch_times.append(pl.start_at)
+                self.assertGreaterEqual(len(launch_times), expected_cap)
+                for t_prev, t_next in zip(launch_times, launch_times[1:]):
+                    self.assertGreaterEqual(t_next - t_prev, expected_cd - 1e-6)
 
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY)
         t0 = match.start_time
-        # After 0.6s on EASY (2.0/s per Enemy POI), at least 1 active pulse is in-flight and exposed in STATE_UPDATE
-        match.tick(now=t0 + 0.6)
-        self.assertGreaterEqual(len(match.pulses), 1)
+        # On first tick after GO, Enemy POI fires 1 pulse immediately (cooldown=0) and enters 0.75s cooldown
+        match.tick(now=t0 + 0.05)
+        self.assertEqual(len(match.pulses), 1)
         state = match.get_state_payload()
         self.assertIn("pulses", state["gd"])
-        self.assertGreaterEqual(len(state["gd"]["pulses"]), 1)
+        self.assertEqual(len(state["gd"]["pulses"]), 1)
         pl0 = state["gd"]["pulses"][0]
         self.assertEqual(len(pl0), 3)
         self.assertTrue(0.0 <= pl0[1] <= 1.0)
         self.assertGreaterEqual(len(pl0[2]), 4)  # flat [x0, y0, x1, y1, ...]
 
-        # Verify constant-speed pulse duration = steps / speed_tps and infects target upon arrival
+        # Verify constant-speed pulse duration = steps / speed_tps (2.5 tps on EASY) and infects target upon arrival
         first_pulse = match.pulses[0]
         expected_dur = max(1, len(first_pulse.path) - 1) / protocol.GD_PULSE_SPEED_BY_DIFF[protocol.GD_DIFF_EASY]
         self.assertAlmostEqual(first_pulse.duration, expected_dur, places=5)
@@ -979,13 +1044,10 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertNotIn(t4, match.enemy_tiles)
         self.assertNotIn(999, {pl.pid for pl in match.pulses})
 
-    def test_pulse_range_caps_dot_events_and_sound_cues(self) -> None:
-        # 1. Spread vicinity limit 1.2*N and max corridor steps 1.4*N (35x35 -> max_radius=42, max_steps=49)
+    def test_pulse_speed_dot_events_and_sound_cues(self) -> None:
+        # 1. Direct pulse launches have no artificial radius/step caps and use GD_PULSE_SPEED_BY_DIFF (5.0 on HARD)
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_HARD)
         e_poi = next(p for p in match.pois if p.owner == "ENEMY")
-        max_radius = max(1, int(round(match.width * 1.2)))
-        max_steps = max(1, int(round(match.width * 1.4)))
-        # Build a long straight enemy tendril extending beyond old N//3 radius and N//2 steps from e_poi inward
         match.enemy_tiles.clear()
         match.pulses.clear()
         in_dx = -1 if e_poi.x > match.width // 2 else 1
@@ -993,14 +1055,11 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
             tx = e_poi.x + in_dx * dist_step
             if 1 <= tx < match.width - 1 and (tx, e_poi.y) not in match._poi_by_tile:
                 match._add_enemy_tile((tx, e_poi.y))
-        for _ in range(30):
+        for _ in range(12):
             if not match._launch_neoplasm_pulse(e_poi, match.start_time + 1.0):
                 break
-        self.assertGreater(len(match.pulses), 8, "Artificial 8-pulse cap must be removed")
+        self.assertGreater(len(match.pulses), 8)
         for pl in match.pulses:
-            tx, ty = pl.target
-            self.assertLessEqual(max(abs(tx - e_poi.x), abs(ty - e_poi.y)), max_radius)
-            self.assertLessEqual(len(pl.path) - 1, max_steps)
             self.assertAlmostEqual(
                 pl.duration,
                 (len(pl.path) - 1) / protocol.GD_PULSE_SPEED_BY_DIFF[protocol.GD_DIFF_HARD],
@@ -1289,9 +1348,13 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
             "ally_units",
             "ally_poi_cap",
             "ally_buy_cap",
+            "pulse_cap",
+            "pulse_cd",
             "pulse_rate",
             "pulse_speed",
             "active_pulses",
+            "enemy_next_spawn",
+            "ally_next_spawn",
             "next_enemy_poi_spawn",
             "next_ally_poi_spawn",
             "enemy_tile_pct",
@@ -1308,15 +1371,29 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(stats["enemy_level_min"], 1)
         self.assertEqual(stats["enemy_poi_levels"], [1, 1, 1])
         self.assertEqual(stats["stray_cap"], 50)
-        self.assertEqual(stats["enemy_poi_cap"], 24)  # 3 Enemy POIs * 8
+        self.assertEqual(stats["enemy_poi_cap"], 6)   # 3 Enemy POIs * 2
         self.assertEqual(stats["ally_poi_cap"], 10)   # 2 Ally POIs * 5
         self.assertEqual(stats["ally_buy_cap"], 0)    # Unlimited Reinforcement buy
         self.assertGreaterEqual(stats["last_stray_batch"], 10)
-        self.assertAlmostEqual(stats["pulse_rate"], 3.0, places=2)
-        self.assertAlmostEqual(stats["pulse_speed"], 5.0, places=2)
+        self.assertEqual(stats["pulse_cap"], 3)
+        self.assertAlmostEqual(stats["pulse_cd"], 0.5, places=2)
+        self.assertAlmostEqual(stats["pulse_rate"], 2.0, places=2)
+        self.assertAlmostEqual(stats["pulse_speed"], 4.0, places=2)
+        self.assertIsNotNone(stats["enemy_next_spawn"])
+        self.assertIsNotNone(stats["ally_next_spawn"])
+        self.assertEqual(stats["next_enemy_poi_spawn"], stats["enemy_next_spawn"])
+        self.assertEqual(stats["next_ally_poi_spawn"], stats["ally_next_spawn"])
         self.assertGreaterEqual(stats["tick_ms"], 0.0)
         # Verify JSON serializable
         protocol.encode_packet(stats)
+
+        # When 0 Enemy POIs remain, enemy_next_spawn is None while next_enemy_poi_spawn stays 0.0
+        for p in m.pois:
+            if p.owner == "ENEMY":
+                p.owner = "NEUTRAL"
+        stats_no_e = m.get_dev_stats_payload()
+        self.assertIsNone(stats_no_e["enemy_next_spawn"])
+        self.assertEqual(stats_no_e["next_enemy_poi_spawn"], 0.0)
 
         m_v2 = gd.GroundDefenseMatch(
             _gd_settings(35, protocol.GD_DIFF_EASY, protocol.DENSITY_SPARSE, 3, maze_gen=protocol.MAZE_GEN_V2),
@@ -1351,19 +1428,22 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertNotIn(atk_flag.uid, {u.uid for u in match.units})
 
     def test_immediate_staggered_first_wave_and_difficulty_speed_buffs(self) -> None:
-        # Starting POIs spawn first wave within 0.5..5.0s after GO (no 30s wait!)
+        # Starting Ally POIs spawn staggered first wave within 0.5..5.0s after GO (20s cycle);
+        # Global Enemy timer spawns within [base-jitter, base+jitter] (3.75..6.25s on Medium w/ 2 Enemy POIs)
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)
         t0 = match.start_time
         self.assertEqual(len(match.units), 0)
         match.tick(now=t0 + 5.0)
         self.assertGreaterEqual(sum(1 for u in match.units if u.team == "ALLY"), 3)
-        self.assertGreaterEqual(sum(1 for u in match.units if u.team == "ENEMY"), 2)
+        match.tick(now=t0 + 7.0)
+        self.assertGreaterEqual(sum(1 for u in match.units if u.team == "ENEMY" and u.source == "poi"), 1)
 
-        # Speed multipliers: Ally unchanged (1.125 Easy/Med, 2.25 Hard); Enemy 1.5x faster overall!
-        for diff, ally_spd, min_e, max_e in (
-            (protocol.GD_DIFF_EASY, 1.125, 0.5625, 3.375),
-            (protocol.GD_DIFF_MEDIUM, 1.125, 0.5625, 3.375),
-            (protocol.GD_DIFF_HARD, 2.25, 1.125, 6.75),
+        # Speed multipliers: Ally unchanged (1.125 Easy/Med, 2.25 Hard);
+        # POI Enemy uses full range [0.25..1.50]*mult*1.5; Stray Enemy uses high-end [1.10..1.50]*mult*1.5!
+        for diff, ally_spd, min_e, max_e, min_stray in (
+            (protocol.GD_DIFF_EASY, 1.125, 0.5625, 3.375, 2.475),
+            (protocol.GD_DIFF_MEDIUM, 1.125, 0.5625, 3.375, 2.475),
+            (protocol.GD_DIFF_HARD, 2.25, 1.125, 6.75, 4.95),
         ):
             with self.subTest(difficulty=diff):
                 m = self._open_match(num_players=1, difficulty=diff)
@@ -1372,6 +1452,12 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 for _ in range(15):
                     e = m._spawn_unit("ENEMY", 25, 25, 1, "ATTACKER", "poi")
                     self.assertTrue(min_e - 1e-6 <= e.speed <= max_e + 1e-6, f"Enemy speed {e.speed} outside [{min_e}, {max_e}]")
+                for _ in range(15):
+                    s = m._spawn_unit("ENEMY", 25, 25, 1, "ATTACKER", "stray")
+                    self.assertTrue(
+                        min_stray - 1e-6 <= s.speed <= max_e + 1e-6,
+                        f"Stray speed {s.speed} outside high-end [{min_stray}, {max_e}]",
+                    )
 
     def test_multi_poi_shared_supply_line_survives_single_poi_loss(self) -> None:
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)
@@ -1471,13 +1557,9 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertTrue(any(e["kind"] == "PLAYER_REVIVED" for e in evts))
         self.assertFalse(p1.can_paint, "Reviving onto non-ally territory must keep can_paint=False")
 
-    def test_neoplasm_pulse_extended_range_1_2x_radius_and_1_4x_steps(self) -> None:
+    def test_neoplasm_pulse_infinite_range_and_spread_radius(self) -> None:
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_HARD)
-        n = match.width  # 35 -> old radius=11, old steps=17; new max_radius=42, max_steps=49
-        max_radius = max(1, int(round(n * 1.2)))
-        max_steps = max(1, int(round(n * 1.4)))
-        self.assertEqual(max_radius, 42)
-        self.assertEqual(max_steps, 49)
+        n = match.width  # 35 -> old max_radius=42, old max_steps=49; now infinite!
 
         # Isolate one Enemy POI at (2, 2); move all other POIs far away into bottom-right corner
         e_poi = next(p for p in match.pois if p.owner == "ENEMY")
@@ -1490,58 +1572,187 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         match.ally_tiles.clear()
         match.pulses.clear()
 
-        # Seal the entire grid and carve a single 1-tile-wide snake corridor from (2, 2) of length 60 steps
+        # Seal the entire grid and carve a single 1-tile-wide snake corridor from (2, 2) of length 65+ steps
         all_walls = protocol.WALL_UP | protocol.WALL_RIGHT | protocol.WALL_DOWN | protocol.WALL_LEFT
         match.walls = [[all_walls] * n for _ in range(n)]
         corridor: list[tuple[int, int]] = [(2, 2)]
-        # Walk right along y=2 from x=3..29 (27 steps -> step 27 at (29, 2), Chebyshev=27 > old N//3=11)
         for x in range(3, 30):
             corridor.append((x, 2))
-        # Turn down to y=4 (steps 28..29)
         corridor.append((29, 3))
         corridor.append((29, 4))
-        # Walk left along y=4 from x=28..2 (steps 30..56)
         for x in range(28, 1, -1):
             corridor.append((x, 4))
-        # Turn down and right for extra steps beyond max_steps (steps 57..62)
         corridor.append((2, 5))
         corridor.append((2, 6))
-        for x in range(3, 8):
+        for x in range(3, 15):
             corridor.append((x, 6))
+        self.assertGreater(len(corridor), 65)
 
         for (x1, y1), (x2, y2) in zip(corridor, corridor[1:]):
             gd._open_border(match.walls, x1, y1, x2, y2)
-        # Open one side-pocket neutral tile at step 27+1 = 28 (Chebyshev dist 27 > old N//3=11, steps=28 > old N//2=17)
-        far_mid_target = (29, 1)
-        gd._open_border(match.walls, 29, 2, far_mid_target[0], far_mid_target[1])
-        # Open a neutral tile at exactly max_steps (corridor[max_steps - 1] -> side pocket)
-        at_limit_parent = corridor[max_steps - 1]
-        at_limit_target = (at_limit_parent[0], at_limit_parent[1] - 1)
-        gd._open_border(match.walls, at_limit_parent[0], at_limit_parent[1], at_limit_target[0], at_limit_target[1])
-        # Open a neutral tile at max_steps + 1 (corridor[max_steps] -> side pocket) — must NOT be reachable
-        over_limit_parent = corridor[max_steps]
-        over_limit_target = (over_limit_parent[0], over_limit_parent[1] - 1)
-        gd._open_border(match.walls, over_limit_parent[0], over_limit_parent[1], over_limit_target[0], over_limit_target[1])
+        # Open a side-pocket neutral tile at step 60 (well beyond old max_steps=49!)
+        far_parent = corridor[59]
+        far_target = (far_parent[0], far_parent[1] + 1)
+        gd._open_border(match.walls, far_parent[0], far_parent[1], far_target[0], far_target[1])
         match._rebuild_neighbors()
 
-        # Infect the entire corridor so ONLY the 3 side-pocket tiles (and corridor end) are neutral frontier candidates
+        # Infect the entire corridor so ONLY far_target is a neutral frontier candidate
         e_zone = e_poi.zone_tiles()
         for pt in corridor:
             if pt not in e_zone:
                 match._add_enemy_tile(pt)
 
-        # Launch pulses until frontier exhausted -> must hit far_mid_target and at_limit_target, NEVER over_limit_target
-        for _ in range(10):
-            if not match._launch_neoplasm_pulse(e_poi, match.start_time + 1.0):
-                break
-        targets = {pl.target for pl in match.pulses}
-        self.assertIn(far_mid_target, targets, "Pulse must reach beyond old N//3 radius and N//2 steps")
-        self.assertIn(at_limit_target, targets, f"Pulse must reach exactly max_steps={max_steps}")
-        self.assertNotIn(over_limit_target, targets, f"Pulse must not exceed max_steps={max_steps}")
-        for pl in match.pulses:
-            tx, ty = pl.target
-            self.assertLessEqual(max(abs(tx - e_poi.x), abs(ty - e_poi.y)), max_radius)
-            self.assertLessEqual(len(pl.path) - 1, max_steps)
+        launched = match._launch_neoplasm_pulse(e_poi, match.start_time + 1.0)
+        self.assertTrue(launched, "Infinite-range pulse must reach frontier >60 steps away")
+        self.assertEqual(match.pulses[0].target, far_target)
+        self.assertEqual(len(match.pulses[0].path) - 1, 60)
+
+    def test_dynamic_global_enemy_spawn_scaling_clamping_cap_and_20s_ally_cycle(self) -> None:
+        # Verify linear interval windows from 5+ POIs (slowest) down to 1 POI (fastest) across Easy/Med/Hard
+        expected_windows = {
+            protocol.GD_DIFF_EASY: {6: (8.0, 2.0), 5: (8.0, 2.0), 3: (7.0, 1.5), 1: (6.0, 1.0)},
+            protocol.GD_DIFF_MEDIUM: {6: (8.0, 2.0), 5: (8.0, 2.0), 3: (6.0, 1.5), 1: (4.0, 1.0)},
+            protocol.GD_DIFF_HARD: {6: (6.0, 2.0), 5: (6.0, 2.0), 3: (5.0, 1.5), 1: (4.0, 1.0)},
+        }
+        for diff, table in expected_windows.items():
+            with self.subTest(difficulty=diff):
+                m = self._open_match(num_players=1, difficulty=diff, seed=42)
+                for cnt, (exp_base, exp_jit) in table.items():
+                    base, jit = m._enemy_spawn_window(cnt)
+                    self.assertAlmostEqual(base, exp_base, places=5)
+                    self.assertAlmostEqual(jit, exp_jit, places=5)
+                    for _ in range(25):
+                        iv = m._roll_enemy_spawn_interval(cnt)
+                        self.assertTrue(exp_base - exp_jit - 1e-6 <= iv <= exp_base + exp_jit + 1e-6)
+
+        # Verify clamping when Enemy POI count drops (5 -> 1 on Medium: max drops 10.0s -> 5.0s!)
+        m_clamp = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM, seed=9)
+        for idx, p in enumerate(m_clamp.pois):
+            p.owner = "ENEMY" if idx < 5 else "ALLY"
+        m_clamp._enemy_spawn_timer = 9.5
+        for p in [p for p in m_clamp.pois if p.owner == "ENEMY"][1:]:
+            m_clamp._flip_poi_to_neutral(p, [])
+        self.assertEqual(sum(1 for p in m_clamp.pois if p.owner == "ENEMY"), 1)
+        self.assertLessEqual(m_clamp._enemy_spawn_timer, 5.0 + 1e-6)
+
+        # Verify 0 -> 1 Enemy POI transition re-rolls global timer instead of keeping a stale ~0 residual
+        m_zero = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM, seed=19)
+        m_zero.players[0].x, m_zero.players[0].y = 0, 0
+        m_zero.units.clear()
+        m_zero._enemy_spawn_timer = 0.05
+        for p in [p for p in m_zero.pois if p.owner == "ENEMY"]:
+            m_zero._flip_poi_to_neutral(p, [])
+        self.assertEqual(m_zero._last_enemy_poi_count, 0)
+        neutral_target = next(p for p in m_zero.pois if p.owner == "NEUTRAL")
+        m_zero._flip_poi_to_enemy(neutral_target, [])
+        self.assertEqual(m_zero._last_enemy_poi_count, 1)
+        base1, jit1 = m_zero._enemy_spawn_window(1)
+        self.assertTrue(
+            base1 - jit1 - 1e-6 <= m_zero._enemy_spawn_timer <= base1 + jit1 + 1e-6,
+            f"0->1 transition must re-roll timer into [{base1 - jit1}, {base1 + jit1}], got {m_zero._enemy_spawn_timer}",
+        )
+
+        # Verify initial Enemy POI pulse_cooldown staggering on HARD (3 Enemy POIs -> 0.0, 0.1, 0.2)
+        m_stag = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_HARD, seed=21)
+        e_cds = [round(p.pulse_cooldown, 3) for p in m_stag.pois if p.owner == "ENEMY"]
+        self.assertEqual(e_cds, [0.0, 0.1, 0.2])
+
+        # Verify 2 * len(enemy_pois) cap + level inheritance on global enemy spawn
+        m_cap = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY, seed=11)
+        e_poi = next(p for p in m_cap.pois if p.owner == "ENEMY")
+        e_poi.enemy_level = 4
+        m_cap.units.clear()
+        m_cap.players[0].x, m_cap.players[0].y = 0, 0
+        t = m_cap.start_time
+        for step in range(4):
+            m_cap._enemy_spawn_timer = 0.01
+            t += 0.05
+            m_cap.tick(now=t)
+        poi_enemies = [u for u in m_cap.units if u.team == "ENEMY" and u.source == "poi"]
+        self.assertEqual(len(poi_enemies), 2, "POI enemy unit count must cap at 2 * len(enemy_pois)")
+        self.assertTrue(all(u.level == 4 for u in poi_enemies))
+
+        # Verify Ally POI 20.0s cycle (does NOT spawn at 19.9s, DOES spawn at 20.0s)
+        a_poi = next(p for p in m_cap.pois if p.owner == "ALLY")
+        for p in m_cap.pois:
+            if p.owner == "ALLY":
+                p.spawn_timer = 0.0
+        m_cap.units.clear()
+        t += 19.5
+        m_cap.tick(now=t)
+        self.assertEqual(sum(1 for u in m_cap.units if u.team == "ALLY"), 0)
+        t += 0.6
+        m_cap.tick(now=t)
+        self.assertEqual(sum(1 for u in m_cap.units if u.team == "ALLY"), sum(1 for p in m_cap.pois if p.owner == "ALLY"))
+        self.assertLess(a_poi.spawn_timer, 1.0)
+
+    def test_red_coin_60s_blink_and_65s_despawn_frees_spawn_slot(self) -> None:
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY, seed=33)
+        match.players[0].x, match.players[0].y = 0, 0
+        t0 = match.start_time
+        # Replace initial red coins with 1 known coin spawned at t0
+        match.red_coins.clear()
+        match.red_coin_spawned_at.clear()
+        match._red_coin_timer = 0.0
+        match._spawn_red_coin()
+        self.assertEqual(len(match.red_coins), 1)
+        pos0, cid0 = next(iter(match.red_coins.items()))
+        self.assertIn(cid0, match.red_coin_spawned_at)
+
+        # At t0 + 59.0s: coin is NOT blinking (flag == 0)
+        match._red_coin_timer = -999.0  # suppress periodic spawns during blink check
+        match.tick(now=t0 + 59.0)
+        rc_59 = [rc for rc in match.get_state_payload()["gd"]["red_coins"] if rc[0] == cid0]
+        self.assertEqual(len(rc_59), 1)
+        self.assertEqual(rc_59[0], [cid0, pos0[0], pos0[1], 0])
+
+        # At t0 + 60.5s: coin IS blinking (flag == 1) and still present
+        match.tick(now=t0 + 60.5)
+        rc_60 = [rc for rc in match.get_state_payload()["gd"]["red_coins"] if rc[0] == cid0]
+        self.assertEqual(len(rc_60), 1)
+        self.assertEqual(rc_60[0], [cid0, pos0[0], pos0[1], 1])
+
+        # Fill red coins to cap (4 for 1 player), then expire cid0 at t0 + 65.1s -> frees slot for periodic spawn!
+        while len(match.red_coins) < 4:
+            match._spawn_red_coin()
+        self.assertEqual(len(match.red_coins), 4)
+        match._red_coin_timer = 19.9
+        match.tick(now=t0 + 65.1)
+        self.assertNotIn(cid0, match.red_coins.values())
+        self.assertNotIn(cid0, match.red_coin_spawned_at)
+        # Periodic spawn immediately replaced the freed slot with a brand-new coin ID!
+        self.assertEqual(len(match.red_coins), 4)
+        self.assertTrue(any(cid > cid0 for cid in match.red_coins.values()))
+
+        # Picking up a red coin cleans up red_coin_spawned_at as well
+        pick_pos, pick_cid = next(iter(match.red_coins.items()))
+        p1 = match.players[0]
+        p1.x, p1.y = (pick_pos[0] - 1, pick_pos[1]) if pick_pos[0] > 0 else (pick_pos[0] + 1, pick_pos[1])
+        move_dir = "RIGHT" if pick_pos[0] > 0 else "LEFT"
+        match.apply_move("p1", move_dir, now=t0 + 65.2)
+        self.assertNotIn(pick_pos, match.red_coins)
+        self.assertNotIn(pick_cid, match.red_coin_spawned_at)
+
+        # With countdown_sec=3.0, initial red coins measure age from play_start_time (not start_time):
+        # they must NOT blink at start_time + 60.5s, and MUST blink at play_start_time + 60.1s!
+        m_cd = gd.GroundDefenseMatch(
+            _gd_settings(35, protocol.GD_DIFF_EASY, protocol.DENSITY_SPARSE, 3),
+            _make_players(1),
+            seed=44,
+            countdown_sec=3.0,
+        )
+        m_cd.players[0].x, m_cd.players[0].y = 0, 0
+        m_cd._red_coin_timer = -999.0
+        init_cids = set(m_cd.red_coins.values())
+        self.assertGreaterEqual(len(init_cids), 2)
+        m_cd.tick(now=m_cd.start_time + 60.5)
+        rc_pre = [rc for rc in m_cd.get_state_payload()["gd"]["red_coins"] if rc[0] in init_cids]
+        self.assertEqual(len(rc_pre), len(init_cids))
+        self.assertTrue(all(rc[3] == 0 for rc in rc_pre), f"Coins blinked too early during countdown: {rc_pre}")
+        m_cd.tick(now=m_cd.play_start_time + 60.1)
+        rc_blink = [rc for rc in m_cd.get_state_payload()["gd"]["red_coins"] if rc[0] in init_cids]
+        self.assertEqual(len(rc_blink), len(init_cids))
+        self.assertTrue(all(rc[3] == 1 for rc in rc_blink), f"Coins failed to blink at play_start+60s: {rc_blink}")
 
     def test_adjacent_open_passage_paints_and_reenables_can_paint_after_leaving_territory(self) -> None:
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)

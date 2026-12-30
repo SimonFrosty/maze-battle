@@ -30,6 +30,7 @@ GD_UNIT_SPAWN_PHASE1_SEC = 0.233
 GD_UNIT_SPAWN_PHASE2_SEC = 0.350
 GD_UNIT_SPAWN_SEC = 0.583
 GD_UNIT_DEATH_SEC = 0.333
+GD_RED_COIN_BLINK_TOGGLE_HZ = 10.0
 GD_MEDKIT_CD_MAX = 30.0
 GD_ALLY_BUY_CD_MAX = 10.0
 GD_MEDKIT_YELLOW_COST = 50
@@ -119,10 +120,17 @@ def draw_pixel_heart(surf: pygame.Surface, x: int, y: int, scale: int = 2, fille
                 pygame.draw.rect(surf, col, (x + gx * scale, y + gy * scale, scale, scale))
 
 
-def draw_pixel_coin(surf: pygame.Surface, cx: int, cy: int, r: int, kind: str = "yellow") -> None:
+def red_coin_blink_visible(now: float) -> bool:
+    """5 Hz crisp visibility toggle (10 toggles/sec) for red-coin despawn warning."""
+    return (int(math.floor(float(now) * GD_RED_COIN_BLINK_TOGGLE_HZ)) % 2) == 0
+
+
+def draw_pixel_coin(surf: pygame.Surface, cx: int, cy: int, r: int, kind: str = "yellow", flash: bool = False) -> None:
     rad = max(3, int(r))
     if kind == "yellow":
         outer, mid, inner, shine = (180, 120, 10), (250, 204, 21), (254, 240, 138), (255, 255, 255)
+    elif flash:
+        outer, mid, inner, shine = (255, 245, 248), (255, 86, 112), (255, 255, 255), (255, 255, 255)
     else:
         outer, mid, inner, shine = (145, 24, 48), (244, 63, 94), (253, 164, 175), (255, 240, 245)
     pygame.draw.circle(surf, outer, (cx, cy), rad)

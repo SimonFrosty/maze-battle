@@ -195,8 +195,8 @@ class ProtocolContractTests(unittest.TestCase):
         self.assertEqual(
             protocol.GD_PULSE_SPEED_BY_DIFF,
             {
-                protocol.GD_DIFF_EASY: 2.0,
-                protocol.GD_DIFF_MEDIUM: 3.0,
+                protocol.GD_DIFF_EASY: 2.5,
+                protocol.GD_DIFF_MEDIUM: 3.5,
                 protocol.GD_DIFF_HARD: 5.0,
             },
         )

@@ -35,6 +35,7 @@ _HOSTNAME_RE = re.compile(
 _DOH_ENDPOINTS = (
     "https://1.1.1.1/dns-query",
     "https://dns.google/resolve",
+    "https://dns.alidns.com/resolve",
 )
 _DOH_MAX_RESPONSE_BYTES = 65_536
 _DOH_RETRY_BACKOFFS_SEC = (0.4, 0.7, 1.0)
@@ -138,7 +139,7 @@ def _parse_doh_ips(payload: bytes | str | dict[str, Any], expected_version: int 
 
 
 def query_host_doh(hostname: str, timeout: float = 2.5) -> tuple[list[str], bool]:
-    """Resolve a public FQDN via DNS-over-HTTPS (Cloudflare 1.1.1.1, then dns.google).
+    """Resolve a public FQDN via DNS-over-HTTPS (1.1.1.1, dns.google, then dns.alidns.com).
 
     Returns ``(ips, doh_reachable)`` where ``doh_reachable`` is True if at least one DoH
     endpoint returned a valid DNS JSON response (including NXDOMAIN / empty NOERROR).
@@ -189,7 +190,7 @@ def query_host_doh(hostname: str, timeout: float = 2.5) -> tuple[list[str], bool
 
 
 def resolve_host_doh(hostname: str, timeout: float = 2.5) -> list[str]:
-    """Resolve a public FQDN via DNS-over-HTTPS (Cloudflare 1.1.1.1, then dns.google)."""
+    """Resolve a public FQDN via DNS-over-HTTPS (1.1.1.1, dns.google, then dns.alidns.com)."""
     return query_host_doh(hostname, timeout=timeout)[0]
 
 

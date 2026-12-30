@@ -92,9 +92,21 @@ def _format_gd_dev_stat(key: str, stats: dict[str, Any] | None) -> str:
         cap_tag = "UNL" if buy_cap <= 0 else f"BUY {buy_cap}"
         return f"{int(stats.get('ally_units', 0))}/{int(stats.get('ally_poi_cap', 0))} ({cap_tag})"
     if key == "pulses":
-        return f"{float(stats.get('pulse_rate', 0.0)):g}/s @ {float(stats.get('pulse_speed', 0.0)):g} | ACT {int(stats.get('active_pulses', 0))}"
+        speed = float(stats.get("pulse_speed", 0.0))
+        act = int(stats.get("active_pulses", 0))
+        if stats.get("pulse_cap") is not None and stats.get("pulse_cd") is not None:
+            cap = int(stats["pulse_cap"])
+            cd = float(stats["pulse_cd"])
+            return f"CAP {cap} \u00b7 {cd:g}s @ {speed:g} | ACT {act}"
+        return f"{float(stats.get('pulse_rate', 0.0)):g}/s @ {speed:g} | ACT {act}"
     if key == "poi_timers":
-        return f"E {float(stats.get('next_enemy_poi_spawn', 0.0)):.1f}s | A {float(stats.get('next_ally_poi_spawn', 0.0)):.1f}s"
+        e_next = stats.get("enemy_next_spawn")
+        if e_next is None:
+            e_next = stats.get("next_enemy_poi_spawn", 0.0)
+        a_next = stats.get("ally_next_spawn")
+        if a_next is None:
+            a_next = stats.get("next_ally_poi_spawn", 0.0)
+        return f"E {float(e_next):.1f}s | A {float(a_next):.1f}s"
     if key == "coverage":
         return f"E {float(stats.get('enemy_tile_pct', 0.0)):.1f}% | A {float(stats.get('ally_tile_pct', 0.0)):.1f}%"
     if key == "economy":
@@ -1603,7 +1615,7 @@ class MazeBattleApp:
                 new_pids = {
                     int(p[0]) for p in new_pulses if isinstance(p, (list, tuple)) and len(p) >= 3
                 }
-                speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF.get(self.gd_difficulty, 3.0)
+                speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF.get(self.gd_difficulty, 3.5)
                 dt_prev = max(0.0, now - self._gd_pulses_updated_at)
                 for old_p in self.gd_pulses:
                     if not isinstance(old_p, (list, tuple)) or len(old_p) < 3:
@@ -3460,7 +3472,7 @@ class MazeBattleApp:
                     poi_zone_tiles.add((gx_p + dx_p, gy_p + dy_p))
 
         pulse_dt = max(0.0, now - self._gd_pulses_updated_at)
-        speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF.get(self.gd_difficulty, 3.0)
+        speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF.get(self.gd_difficulty, 3.5)
         pulse_fx: dict[tuple[int, int], tuple[float, float]] = {}
 
         def _accum_pulse_fx(coords_seq: list[Any] | tuple[Any, ...], head_f_val: float, max_idx_inclusive: int) -> None:
@@ -3577,16 +3589,20 @@ class MazeBattleApp:
             if isinstance(poi, dict):
                 gd_gfx.draw_poi_overlay(self.surface, bx, by, edges, n, poi)
 
-        # 8. Red Coins on Map
+        # 8. Red Coins on Map (blinking at ~5 Hz when in final 5s despawn warning window)
         coin_r = max(4, min(8, int(round(cell_px * 0.34))))
+        blink_on = gd_gfx.red_coin_blink_visible(now)
         for rc in self.gd_red_coins:
             if not isinstance(rc, (list, tuple)) or len(rc) < 3:
+                continue
+            is_blinking = len(rc) >= 4 and rc[3] is not None and int(rc[3]) == 1
+            if is_blinking and not blink_on:
                 continue
             rx, ry = int(rc[1]), int(rc[2])
             if 0 <= rx < n and 0 <= ry < n:
                 rcx = bx + (edges[rx] + edges[rx + 1]) // 2
                 rcy = by + (edges[ry] + edges[ry + 1]) // 2
-                gd_gfx.draw_pixel_coin(self.surface, rcx, rcy, coin_r, "red")
+                gd_gfx.draw_pixel_coin(self.surface, rcx, rcy, coin_r, "red", flash=is_blinking)
 
         # 9. AI Units: Death Ghosts (0.333s) + Fast-Out Zip Movement + 2-Phase Spawn (2.26x->1.0x + Shockwave Ring)
         ally_r = max(3, int(round(cell_px * 0.28)))
@@ -3737,7 +3753,7 @@ class MazeBattleApp:
             compact = self.win_h < 700
             row_h = 19 if compact else 21
             header_h = 24
-            panel_w = 248
+            panel_w = 264
             panel_h = header_h + len(_GD_DEV_STAT_SPECS) * row_h + 8
             panel_rect = pygame.Rect(14, btn_rect.bottom + 4, panel_w, panel_h)
             self._last_dev_panel_rect = panel_rect
@@ -3801,7 +3817,7 @@ class MazeBattleApp:
             if not pinned:
                 return
             row_h = 16
-            box_w = 228
+            box_w = 244
             box_h = len(pinned) * row_h + 8
             box_rect = pygame.Rect(14, btn_rect.bottom + 4, box_w, box_h)
             ov = pygame.Surface((box_rect.width, box_rect.height), pygame.SRCALPHA)

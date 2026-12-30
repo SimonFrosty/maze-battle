@@ -750,7 +750,7 @@ class NetworkingIntegrationTests(unittest.TestCase):
         upd = wait_for_event(c_host, "STATE_UPDATE", timeout=2.0)
         self.assertIn("dev_stats", upd)
         self.assertIn("tick_ms", upd["dev_stats"])
-        self.assertEqual(upd["dev_stats"]["enemy_poi_cap"], 24)
+        self.assertEqual(upd["dev_stats"]["enemy_poi_cap"], 6)
         self.assertEqual(upd["dev_stats"]["stray_cap"], 50)
         self.assertEqual(upd["dev_stats"]["ally_buy_cap"], 0)
         self.assertIn("enemy_poi_levels", upd["dev_stats"])
@@ -881,7 +881,35 @@ class DnsFallbackAndTunnelHardeningTests(unittest.TestCase):
         self.assertEqual(net_client._parse_doh_ips({"Status": 3, "Answer": [{"type": 1, "data": "104.18.32.7"}]}), [])
         self.assertEqual(net_client._parse_doh_ips(b"{broken-json"), [])
 
-        # resolve_host_doh falls back from Cloudflare to Google and from A to AAAA with Accept: application/dns-json
+        # resolve_host_doh tries 1.1.1.1 -> dns.google -> dns.alidns.com for A, rescuing cached NXDOMAIN
+        seen_urls_alidns: list[str] = []
+
+        def fake_urlopen_alidns_rescues(req, timeout=None, context=None):
+            seen_urls_alidns.append(req.full_url)
+            self.assertEqual(req.get_header("Accept"), "application/dns-json")
+            self.assertIsInstance(context, ssl.SSLContext)
+            if "1.1.1.1" in req.full_url:
+                return _FakeHTTPResponse({"Status": 3})  # Cached NXDOMAIN on 1.1.1.1
+            if "dns.google" in req.full_url:
+                return _FakeHTTPResponse({"Status": 3})  # Cached NXDOMAIN on dns.google
+            if "dns.alidns.com" in req.full_url:
+                return _FakeHTTPResponse({"Status": 0, "Answer": [{"type": 1, "data": "104.18.32.7"}]})
+            return _FakeHTTPResponse({"Status": 3})
+
+        with mock.patch("net_client.urllib.request.urlopen", side_effect=fake_urlopen_alidns_rescues):
+            ips_ali = net_client.resolve_host_doh("fresh-fox.trycloudflare.com", timeout=2.0)
+
+        self.assertEqual(ips_ali, ["104.18.32.7"])
+        self.assertEqual(
+            seen_urls_alidns,
+            [
+                "https://1.1.1.1/dns-query?name=fresh-fox.trycloudflare.com&type=A",
+                "https://dns.google/resolve?name=fresh-fox.trycloudflare.com&type=A",
+                "https://dns.alidns.com/resolve?name=fresh-fox.trycloudflare.com&type=A",
+            ],
+        )
+
+        # resolve_host_doh falls back across all 3 DoH endpoints (1.1.1.1 -> dns.google -> dns.alidns.com) from A to AAAA
         seen_urls: list[str] = []
 
         def fake_urlopen(req, timeout=None, context=None):
@@ -892,6 +920,8 @@ class DnsFallbackAndTunnelHardeningTests(unittest.TestCase):
                 raise OSError("1.1.1.1 blocked")
             if "dns.google" in req.full_url and "type=A" in req.full_url and "AAAA" not in req.full_url:
                 return _FakeHTTPResponse({"Status": 0, "Answer": []})
+            if "dns.alidns.com" in req.full_url and "type=A" in req.full_url and "AAAA" not in req.full_url:
+                return _FakeHTTPResponse({"Status": 3})
             if "1.1.1.1" in req.full_url and "type=AAAA" in req.full_url:
                 return _FakeHTTPResponse({"Status": 0, "Answer": [{"type": 28, "data": "2606:4700::6812:2007"}]})
             return _FakeHTTPResponse({"Status": 3})
@@ -905,9 +935,16 @@ class DnsFallbackAndTunnelHardeningTests(unittest.TestCase):
             [
                 "https://1.1.1.1/dns-query?name=quick-fox.trycloudflare.com&type=A",
                 "https://dns.google/resolve?name=quick-fox.trycloudflare.com&type=A",
+                "https://dns.alidns.com/resolve?name=quick-fox.trycloudflare.com&type=A",
                 "https://1.1.1.1/dns-query?name=quick-fox.trycloudflare.com&type=AAAA",
             ],
         )
+
+        # Verify query_host_doh reports (ips=[], doh_reachable=True) on HTTP 200 NXDOMAIN
+        with mock.patch("net_client.urllib.request.urlopen", return_value=_FakeHTTPResponse({"Status": 3})):
+            ips_nx, reachable_nx = net_client.query_host_doh("nx-room.trycloudflare.com", timeout=1.0)
+        self.assertEqual(ips_nx, [])
+        self.assertTrue(reachable_nx)
 
     def test_client_doh_fallback_on_os_dns_failure_preserves_tls_and_host(self) -> None:
         calls: list[tuple[str, dict[str, Any]]] = []
@@ -1037,116 +1074,201 @@ class DnsFallbackAndTunnelHardeningTests(unittest.TestCase):
         self.assertIn("certificate verify failed", ctx_ssl.exception.message)
         self.assertEqual(mock_conn_ssl.call_count, 2)  # 1 OS attempt + 1 IP attempt, immediately aborted on SSLError
 
-    def test_host_dns_readiness_polling_and_fail_open(self) -> None:
-        # 1. Succeeds quickly on poll 1 when DoH resolves
-        os_called = False
+    def test_host_ignores_api_trycloudflare_and_non_tunnel_urls(self) -> None:
+        # Regex must ignore api.trycloudflare.com, www.trycloudflare.com, and suffix-spoofed hosts
+        for ignored_line in (
+            'ERR Post "https://api.trycloudflare.com/tunnel": dial tcp: lookup api.trycloudflare.com: no such host',
+            "https://API.TRYCLOUDFLARE.COM/tunnel",
+            "https://www.trycloudflare.com",
+            "https://sunny-otter.trycloudflare.com.evil.com",
+            "https://-bad.trycloudflare.com",
+        ):
+            with self.subTest(ignored_line=ignored_line):
+                self.assertIsNone(net_host._TRYCF_STDERR_RE.search(ignored_line))
 
-        def fail_if_os_called(_h: str) -> Any:
-            nonlocal os_called
-            os_called = True
-            return []
+        m_valid = net_host._TRYCF_STDERR_RE.search("INF |  https://sunny-otter-blue.trycloudflare.com  |")
+        self.assertIsNotNone(m_valid)
+        assert m_valid is not None
+        self.assertEqual(m_valid.group(0), "https://sunny-otter-blue.trycloudflare.com")
 
-        ok_fast = net_host._wait_for_tunnel_dns_ready(
-            "ready-now.trycloudflare.com",
-            max_wait_sec=1.0,
-            poll_interval_sec=0.05,
-            doh_resolver=lambda _h, _t: ["104.18.32.7"],
-            os_resolver=fail_if_os_called,
-        )
-        self.assertTrue(ok_fast)
-        self.assertFalse(os_called)
+        # Subtest 1: Offline cloudflared printing only api.trycloudflare.com error falls back to local room
+        class _OfflineProc:
+            def __init__(self) -> None:
+                self._rc: int | None = None
+                self.stderr = self._iter_lines()
 
-        # 2. Clean DoH NXDOMAIN (doh_reachable=True) must NOT call OS DNS (prevents Windows negative cache poisoning)
-        attempts = {"n": 0}
-        os_called_on_nxdomain = False
+            def _iter_lines(self):
+                yield 'ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": no such host\n'
+                self._rc = 1
 
-        def track_os_nxdomain(_h: str) -> Any:
-            nonlocal os_called_on_nxdomain
-            os_called_on_nxdomain = True
-            return []
+            def poll(self) -> int | None:
+                return self._rc
 
-        def doh_third_try(_h: str, _t: float) -> tuple[list[str], bool]:
-            attempts["n"] += 1
-            return (["104.18.32.7"], True) if attempts["n"] >= 3 else ([], True)
+            def wait(self, timeout: float | None = None) -> int:
+                self._rc = 1
+                return 1
 
-        ok_retry = net_host._wait_for_tunnel_dns_ready(
-            "slow-dns.trycloudflare.com",
-            max_wait_sec=1.0,
-            poll_interval_sec=0.05,
-            doh_resolver=doh_third_try,
-            os_resolver=track_os_nxdomain,
-        )
-        self.assertTrue(ok_retry)
-        self.assertEqual(attempts["n"], 3)
-        self.assertFalse(os_called_on_nxdomain)
+            def terminate(self) -> None:
+                self._rc = 0
 
-        # Verify query_host_doh reports (ips=[], doh_reachable=True) on HTTP 200 NXDOMAIN
-        with mock.patch("net_client.urllib.request.urlopen", return_value=_FakeHTTPResponse({"Status": 3})):
-            ips_nx, reachable_nx = net_client.query_host_doh("nx-room.trycloudflare.com", timeout=1.0)
-        self.assertEqual(ips_nx, [])
-        self.assertTrue(reachable_nx)
+            def kill(self) -> None:
+                self._rc = -9
 
-        # 3. When DoH is unreachable (doh_reachable=False), falls back to OS DNS
-        os_fallback_calls = {"n": 0}
+        with (
+            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
+            mock.patch("net_host.subprocess.Popen", return_value=_OfflineProc()),
+        ):
+            host_offline = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host_offline)
+            info_offline = host_offline.start(timeout=3.0)
 
-        def os_resolves(_h: str) -> list[Any]:
-            os_fallback_calls["n"] += 1
-            return [("af", "socktype", 0, "", ("104.18.32.7", 443))]
+        self.assertFalse(info_offline["tunnel_active"])
+        self.assertTrue(info_offline["room_code"].startswith("MBL-"))
+        self.assertNotIn("api", info_offline["room_code"].lower())
 
-        ok_os_fallback = net_host._wait_for_tunnel_dns_ready(
-            "doh-blocked.trycloudflare.com",
-            max_wait_sec=1.0,
-            poll_interval_sec=0.05,
-            doh_resolver=lambda _h, _t: ([], False),
-            os_resolver=os_resolves,
-        )
-        self.assertTrue(ok_os_fallback)
-        self.assertEqual(os_fallback_calls["n"], 1)
+        # Subtest 2: Transient api.trycloudflare.com error followed by real quick tunnel URL activates cleanly
+        release_live = threading.Event()
 
-        # 4. Fails open cleanly after short cap without hanging when DoH is unreachable and OS DNS fails
+        class _RetryStderr:
+            def __init__(self) -> None:
+                self._lines = iter(
+                    [
+                        'WRN Post "https://api.trycloudflare.com/tunnel": temporary error\n',
+                        "INF |  https://real-otter.trycloudflare.com  |\n",
+                        "INF Registered tunnel connection connIndex=0 connection=abc\n",
+                    ]
+                )
+
+            def __iter__(self):
+                return self
+
+            def __next__(self) -> str:
+                try:
+                    return next(self._lines)
+                except StopIteration:
+                    release_live.wait(timeout=5.0)
+                    raise
+
+            def close(self) -> None:
+                release_live.set()
+
+        class _RetryProc:
+            def __init__(self) -> None:
+                self.stderr = _RetryStderr()
+                self._rc: int | None = None
+
+            def poll(self) -> int | None:
+                return self._rc
+
+            def wait(self, timeout: float | None = None) -> int:
+                release_live.wait(timeout=timeout)
+                if self._rc is None:
+                    self._rc = 0
+                return self._rc
+
+            def terminate(self) -> None:
+                self._rc = 0
+                release_live.set()
+
+            def kill(self) -> None:
+                self._rc = -9
+                release_live.set()
+
+        with (
+            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
+            mock.patch("net_host.subprocess.Popen", return_value=_RetryProc()),
+        ):
+            host_retry = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host_retry)
+            info_retry = host_retry.start(timeout=3.0)
+
+        self.assertTrue(info_retry["tunnel_active"])
+        self.assertTrue(info_retry["room_code"].startswith("MB1-real-otter-"))
+
+    def test_host_waits_for_registered_connection_without_dns_and_fails_open(self) -> None:
+        # Premature host-side DNS polling must be completely removed
+        self.assertFalse(hasattr(net_host, "_wait_for_tunnel_dns_ready"))
+
+        real_getaddrinfo = socket.getaddrinfo
+        trycf_dns_queries: list[str] = []
+
+        def guard_getaddrinfo(host, *args, **kwargs):
+            if isinstance(host, str) and "trycloudflare.com" in host.lower():
+                trycf_dns_queries.append(host)
+            return real_getaddrinfo(host, *args, **kwargs)
+
+        # Subtest 1: Waits for "Registered tunnel connection" fast with ZERO DNS/DoH queries
+        release_fast = threading.Event()
+        reg_seen_at: list[float] = []
+
+        class _FastRegStderr:
+            def __init__(self) -> None:
+                self._step = 0
+
+            def __iter__(self):
+                return self
+
+            def __next__(self) -> str:
+                if self._step == 0:
+                    self._step = 1
+                    return "INF | https://fast-otter.trycloudflare.com |\n"
+                if self._step == 1:
+                    self._step = 2
+                    time.sleep(0.06)
+                    reg_seen_at.append(time.monotonic())
+                    return "INF Registered tunnel connection connIndex=0\n"
+                release_fast.wait(timeout=5.0)
+                raise StopIteration
+
+            def close(self) -> None:
+                release_fast.set()
+
+        class _LiveProc:
+            def __init__(self, stderr_obj: Any, release_evt: threading.Event) -> None:
+                self.stderr = stderr_obj
+                self._release_evt = release_evt
+                self._rc: int | None = None
+
+            def poll(self) -> int | None:
+                return self._rc
+
+            def wait(self, timeout: float | None = None) -> int:
+                self._release_evt.wait(timeout=timeout)
+                if self._rc is None:
+                    self._rc = 0
+                return self._rc
+
+            def terminate(self) -> None:
+                self._rc = 0
+                self._release_evt.set()
+
+            def kill(self) -> None:
+                self._rc = -9
+                self._release_evt.set()
+
         t0 = time.monotonic()
-        os_fail_calls = {"n": 0}
+        with (
+            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
+            mock.patch("net_host.subprocess.Popen", return_value=_LiveProc(_FastRegStderr(), release_fast)),
+            mock.patch("net_client.query_host_doh", side_effect=AssertionError("Host must never call query_host_doh")),
+            mock.patch("net_client.resolve_host_doh", side_effect=AssertionError("Host must never call resolve_host_doh")),
+            mock.patch("socket.getaddrinfo", side_effect=guard_getaddrinfo),
+        ):
+            host_fast = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host_fast)
+            info_fast = host_fast.start(timeout=5.0)
+        elapsed_fast = time.monotonic() - t0
 
-        def os_always_fails(_h: str) -> Any:
-            os_fail_calls["n"] += 1
-            raise socket.gaierror(11001, "getaddrinfo failed")
+        self.assertTrue(info_fast["tunnel_active"])
+        self.assertTrue(info_fast["room_code"].startswith("MB1-fast-otter-"))
+        self.assertEqual(len(reg_seen_at), 1)
+        self.assertLess(elapsed_fast, 1.5)
+        self.assertEqual(trycf_dns_queries, [])
 
-        ok_cap = net_host._wait_for_tunnel_dns_ready(
-            "blocked-doh.trycloudflare.com",
-            max_wait_sec=0.12,
-            poll_interval_sec=0.05,
-            doh_resolver=lambda _h, _t: ([], False),
-            os_resolver=os_always_fails,
-        )
-        elapsed = time.monotonic() - t0
-        self.assertFalse(ok_cap)
-        self.assertGreaterEqual(os_fail_calls["n"], 1)
-        self.assertLess(elapsed, 0.5)
+        # Subtest 2: Fails open cleanly when URL is captured and process stays alive without registration line
+        release_failopen = threading.Event()
 
-        # 5. Stops immediately when stop_event is already set
-        stop_evt = threading.Event()
-        stop_evt.set()
-        doh_called = False
-
-        def track_doh(_h: str, _t: float) -> list[str]:
-            nonlocal doh_called
-            doh_called = True
-            return []
-
-        self.assertFalse(
-            net_host._wait_for_tunnel_dns_ready(
-                "cancelled.trycloudflare.com",
-                max_wait_sec=2.0,
-                stop_event=stop_evt,
-                doh_resolver=track_doh,
-            )
-        )
-        self.assertFalse(doh_called)
-
-    def test_host_tunnel_waits_for_dns_and_detects_unexpected_exit(self) -> None:
-        release_exit = threading.Event()
-
-        class _FakeStderr:
+        class _UrlOnlyStderr:
             def __init__(self) -> None:
                 self._yielded = False
 
@@ -1156,9 +1278,92 @@ class DnsFallbackAndTunnelHardeningTests(unittest.TestCase):
             def __next__(self) -> str:
                 if not self._yielded:
                     self._yielded = True
-                    return "INF | https://sunny-otter.trycloudflare.com |\n"
-                release_exit.wait(timeout=5.0)
+                    return "INF | https://fail-open.trycloudflare.com |\n"
+                release_failopen.wait(timeout=5.0)
                 raise StopIteration
+
+            def close(self) -> None:
+                release_failopen.set()
+
+        t1 = time.monotonic()
+        with (
+            mock.patch.object(net_host, "_TUNNEL_REGISTER_MAX_WAIT_SEC", 0.15),
+            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
+            mock.patch("net_host.subprocess.Popen", return_value=_LiveProc(_UrlOnlyStderr(), release_failopen)),
+            mock.patch("net_client.query_host_doh", side_effect=AssertionError("Host must never call query_host_doh")),
+            mock.patch("socket.getaddrinfo", side_effect=guard_getaddrinfo),
+        ):
+            host_fo = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host_fo)
+            info_fo = host_fo.start(timeout=5.0)
+        elapsed_fo = time.monotonic() - t1
+
+        self.assertTrue(info_fo["tunnel_active"])
+        self.assertTrue(info_fo["room_code"].startswith("MB1-fail-open-"))
+        self.assertGreaterEqual(elapsed_fo, 0.12)
+        self.assertLess(elapsed_fo, 1.5)
+        self.assertEqual(trycf_dns_queries, [])
+
+        # Subtest 3: Aborts early if cloudflared exits before registration completes
+        class _CrashBeforeRegProc:
+            def __init__(self) -> None:
+                self._rc: int | None = None
+                self.stderr = self._iter_lines()
+
+            def _iter_lines(self):
+                yield "INF | https://crash-early.trycloudflare.com |\n"
+                time.sleep(0.05)
+                self._rc = 1
+
+            def poll(self) -> int | None:
+                return self._rc
+
+            def wait(self, timeout: float | None = None) -> int:
+                self._rc = 1
+                return 1
+
+            def terminate(self) -> None:
+                self._rc = 0
+
+            def kill(self) -> None:
+                self._rc = -9
+
+        t2 = time.monotonic()
+        with (
+            mock.patch.object(net_host, "_TUNNEL_REGISTER_MAX_WAIT_SEC", 3.0),
+            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
+            mock.patch("net_host.subprocess.Popen", return_value=_CrashBeforeRegProc()),
+        ):
+            host_crash = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host_crash)
+            info_crash = host_crash.start(timeout=5.0)
+        elapsed_crash = time.monotonic() - t2
+
+        self.assertFalse(info_crash["tunnel_active"])
+        self.assertTrue(info_crash["room_code"].startswith("MBL-"))
+        self.assertLess(elapsed_crash, 1.0)
+
+    def test_host_tunnel_registers_and_detects_unexpected_exit(self) -> None:
+        release_exit = threading.Event()
+
+        class _FakeStderr:
+            def __init__(self) -> None:
+                self._lines = iter(
+                    [
+                        "INF | https://sunny-otter.trycloudflare.com |\n",
+                        "INF Registered tunnel connection connIndex=0\n",
+                    ]
+                )
+
+            def __iter__(self):
+                return self
+
+            def __next__(self) -> str:
+                try:
+                    return next(self._lines)
+                except StopIteration:
+                    release_exit.wait(timeout=5.0)
+                    raise
 
             def close(self) -> None:
                 release_exit.set()
@@ -1186,16 +1391,11 @@ class DnsFallbackAndTunnelHardeningTests(unittest.TestCase):
                 release_exit.set()
 
         fake_proc = _FakeProc()
-        dns_checked_hosts: list[str] = []
-
-        def fake_wait_dns(hostname: str, **_kwargs: Any) -> bool:
-            dns_checked_hosts.append(hostname)
-            return True
 
         with (
             mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
             mock.patch("net_host.subprocess.Popen", return_value=fake_proc),
-            mock.patch("net_host._wait_for_tunnel_dns_ready", side_effect=fake_wait_dns),
+            mock.patch("net_client.query_host_doh", side_effect=AssertionError("Host must not poll DoH")),
         ):
             host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
             self._hosts.append(host)
@@ -1203,7 +1403,6 @@ class DnsFallbackAndTunnelHardeningTests(unittest.TestCase):
 
         self.assertTrue(info["tunnel_active"])
         self.assertTrue(info["room_code"].startswith("MB1-sunny-otter-"))
-        self.assertEqual(dns_checked_hosts, ["sunny-otter.trycloudflare.com"])
 
         cli = net_client.GameClient()
         self._clients.append(cli)
@@ -1239,17 +1438,22 @@ class DnsFallbackAndTunnelHardeningTests(unittest.TestCase):
 
         class _FakeStderr:
             def __init__(self) -> None:
-                self._yielded = False
+                self._lines = iter(
+                    [
+                        "INF | https://midgame-drop.trycloudflare.com |\n",
+                        "INF Registered tunnel connection connIndex=0\n",
+                    ]
+                )
 
             def __iter__(self):
                 return self
 
             def __next__(self) -> str:
-                if not self._yielded:
-                    self._yielded = True
-                    return "INF | https://midgame-drop.trycloudflare.com |\n"
-                release_exit.wait(timeout=5.0)
-                raise StopIteration
+                try:
+                    return next(self._lines)
+                except StopIteration:
+                    release_exit.wait(timeout=5.0)
+                    raise
 
             def close(self) -> None:
                 release_exit.set()
@@ -1280,7 +1484,6 @@ class DnsFallbackAndTunnelHardeningTests(unittest.TestCase):
         with (
             mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
             mock.patch("net_host.subprocess.Popen", return_value=fake_proc),
-            mock.patch("net_host._wait_for_tunnel_dns_ready", return_value=True),
         ):
             host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
             self._hosts.append(host)

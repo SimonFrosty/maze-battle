@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.3.9</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.3.10</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -1299,7 +1299,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.9</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.10</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-sfx-toggle" aria-pressed="true">[ SFX: ON ]</button>
@@ -1311,7 +1311,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.3.9 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
+        <p class="hero-sub">WEB CLIENT v1.3.10 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
       </div>
 
       <div class="panel">
@@ -1515,9 +1515,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.3.9)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.3.10)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.3.9";
+    const APP_VERSION = "v1.3.10";
     const PROTOCOL_VERSION = 1;
     const MAX_PACKET_BYTES = 4096;
     const MIN_PLAYERS = 2;
@@ -1580,7 +1580,7 @@
     const GD_DIFF_MEDIUM = "MEDIUM";
     const GD_DIFF_HARD = "HARD";
     const GD_DIFF_MAX_LIVES = { EASY: 3, MEDIUM: 2, HARD: 1 };
-    const GD_PULSE_SPEED_BY_DIFF = { EASY: 2.0, MEDIUM: 3.0, HARD: 5.0 };
+    const GD_PULSE_SPEED_BY_DIFF = { EASY: 2.5, MEDIUM: 3.5, HARD: 5.0 };
     const HOLD_MOVE_DELAY_SEC = 0.18;
     const HOLD_MOVE_INTERVAL_SEC = 1 / 7;
     const HOLD_SHOOT_INTERVAL_SEC = 1 / 3;
@@ -1648,8 +1648,15 @@
             : `${Number(d.ally_units || 0)}/${Number(d.ally_poi_cap || 0)} (UNL)`;
         },
       },
-      { key: "pulses", label: "PULSE", def: false, fmt: (s) => `${Number(s.pulse_rate ?? 0)}/s @ ${Number(s.pulse_speed ?? 0)} | ACT ${Number(s.active_pulses ?? 0)}` },
-      { key: "poi_timers", label: "SPAWN", def: false, fmt: (s) => `E ${Number(s.next_enemy_poi_spawn ?? 0).toFixed(1)}s | A ${Number(s.next_ally_poi_spawn ?? 0).toFixed(1)}s` },
+      {
+        key: "pulses",
+        label: "PULSE",
+        def: false,
+        fmt: (s) => (s.pulse_cap != null && s.pulse_cd != null
+          ? `CAP ${Number(s.pulse_cap)} · ${Number(s.pulse_cd)}s @ ${Number(s.pulse_speed ?? 0)} | ACT ${Number(s.active_pulses ?? 0)}`
+          : `${Number(s.pulse_rate ?? 0)}/s @ ${Number(s.pulse_speed ?? 0)} | ACT ${Number(s.active_pulses ?? 0)}`),
+      },
+      { key: "poi_timers", label: "SPAWN", def: false, fmt: (s) => `E ${Number(s.enemy_next_spawn ?? s.next_enemy_poi_spawn ?? 0).toFixed(1)}s | A ${Number(s.ally_next_spawn ?? s.next_ally_poi_spawn ?? 0).toFixed(1)}s` },
       { key: "coverage", label: "TILES", def: false, fmt: (s) => `E ${Number(s.enemy_tile_pct ?? 0).toFixed(1)}% | A ${Number(s.ally_tile_pct ?? 0).toFixed(1)}%` },
       { key: "economy", label: "ECON", def: false, fmt: (s) => `${Number(s.yellow_pool_rate ?? 0).toFixed(1)}Y/s | RED ${Number(s.next_red_coin_sec ?? 0).toFixed(1)}s` },
       { key: "server_perf", label: "ENG", def: false, fmt: (d) => `${Number(d.tick_ms || 0).toFixed(2)}ms | ${String(d.maze_kind || "V2").slice(0, 7)}` },
@@ -3820,7 +3827,7 @@
           for (const p of gd.pulses) {
             if (Array.isArray(p) && p.length >= 3) newPids.add(Number(p[0]));
           }
-          const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 3.0;
+          const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 3.5;
           const dtPrev = Math.max(0, now - state.gdLastStateAt);
           for (const oldP of state.gdPulses) {
             if (!Array.isArray(oldP) || oldP.length < 3) continue;
@@ -4741,7 +4748,7 @@
         // Rolling 1.12x swell + afterglow tile pulse wave (active + graceful fading tail-out, hidden inside POI zones)
         if (state.gdPulses.length > 0 || state.gdFadingPulses.length > 0) {
           const dtPulse = Math.max(0, now - state.gdLastStateAt);
-          const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 3.0;
+          const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 3.5;
           const pulseFx = new Map();
           const accumulatePulse = (flat, numPts, headF) => {
             const maxIdx = Math.min(numPts - 1, Math.ceil(headF));
@@ -4958,8 +4965,10 @@
         }
 
         const coinR = Math.max(4, Math.min(8, Math.round(cellPx * 0.34)));
+        const redCoinBlinkVisible = Math.floor(now * 10) % 2 === 0;
         for (const rc of state.gdRedCoins) {
           if (!Array.isArray(rc) || rc.length < 3) continue;
+          if (rc.length >= 4 && Number(rc[3]) === 1 && !redCoinBlinkVisible) continue;
           const rx = Number(rc[1]);
           const ry = Number(rc[2]);
           if (rx >= 0 && rx < n && ry >= 0 && ry < n) {

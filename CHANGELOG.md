@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.3.10] - 2026-12-30
+
+### Changed
+- **Dynamic Global Enemy Spawn Timer & 20s Ally POI Spawn (`ground_defense_engine.py`):**
+  - Lowered independent Ally POI unit spawn timers from `30s` → **`20s`**.
+  - Replaced per-POI `30s` Enemy unit timers with a single **global Enemy respawn timer** that spawns 1 Enemy unit at a random Enemy POI (inheriting that POI's level `L1..L5`, respecting the `2 × enemy_pois` cap). The interval scales linearly with **Enemy POIs owned** from `5+` POIs (`±2s` jitter) down to `1` POI (`±1s` jitter): **Easy `8s → 6s`**, **Medium `8s → 4s`**, **Hard `6s → 4s`**, clamping down immediately when POIs fall and re-rolling cleanly on `0 → 1` transitions.
+- **Reworked Infected Tile Spread Mechanic (`ground_defense_engine.py`, `protocol.py`, `docs/index.html`):** Replaced continuous pulse rates with a per-POI active pulse cap (**Easy `2` / Medium `2` / Hard `3`**), per-POI shot cooldown when under cap (**`0.75s` / `0.6s` / `0.5s`**, staggered at match start), updated pulse speeds (**`2.5` / `3.5` / `5.0` tiles/s**), and **infinite** travel range and spread radius across all difficulties.
+- **Enemy Stray Batch Spawn Rework (`ground_defense_engine.py`):** Stray waves now spread **50% across the overall green frontline** (Morton-stratified evenly around the infected perimeter instead of clustering near Ally POIs) and **50% uniformly random across all green tiles**, with travel speeds drawn from the **high end** of the enemy speed range (`1.10–1.50` base).
+- **Red Coin Despawn & 5-Second Blink Warning (`ground_defense_engine.py`, `ui_app.py`, `ui_gd_render.py`, `docs/index.html`):** Uncollected red coins blink at `5 Hz` after **60 seconds** alive (`60s–65s`) on both Desktop and Web, then despawn at **65 seconds** (`-1` active coin so periodic waves can spawn fresh coins elsewhere).
+
+### Fixed
+- **Fast Room Creation & Cloudflare Quick Tunnel DNS Regression (`net_host.py`, `net_client.py`):**
+  - Removed premature host-side DNS polling (`_wait_for_tunnel_dns_ready`), which had added ~7s to room creation and poisoned `1.1.1.1` / `dns.google` recursive negative DNS caches (`NXDOMAIN`) before Cloudflare finished publishing new subdomains. Host now waits briefly (up to `3.0s`) for `cloudflared`'s own `Registered tunnel connection` stderr line (zero DNS queries) and excludes `api.trycloudflare.com` / `www.trycloudflare.com` from tunnel URL parsing.
+  - Kept DoH fallback strictly client-side (triggered only on OS DNS errors) and added `https://dns.alidns.com/resolve` as a 3rd independent JSON DoH resolver after `1.1.1.1` and `dns.google`.
+- **Dev Console Parity (`ui_app.py`, `docs/index.html`):** Synced `CAP/CD` pulse telemetry formatting, `ally_next_spawn` / global `enemy_next_spawn` `SPAWN` row keys, and `3.5` tiles/s default fallback pulse speed across Desktop and Web.
+
 ## [1.3.9] - 2026-12-30
 
 ### Added
