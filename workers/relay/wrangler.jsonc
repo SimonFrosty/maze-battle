@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "maze-battle-relay",
+  "main": "src/index.js",
+  "compatibility_date": "2025-05-01",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MAZE_ROOMS",
+        "class_name": "MazeRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MazeRoom"]
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}

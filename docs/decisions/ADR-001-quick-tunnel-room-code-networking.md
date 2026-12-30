@@ -1,10 +1,18 @@
 # ADR-001: Zero-Account Overseas Multiplayer via Cloudflare Quick Tunnels and Host-Secret Separation
 
 ## Status
-Accepted
+Superseded in v1.3.11 by Cloudflare Workers + SQLite Durable Objects WebSocket Hibernation Relay (`MB2-XXXXXX`)
 
 ## Date
-2026-12-25
+2026-12-25 (Superseded 2026-12-30)
+
+## v1.3.11 Addendum — Migration from `trycloudflare.com` to Cloudflare Workers + Durable Objects Relay (`MB2-XXXXXX`)
+Live playtesting confirmed that Cloudflare Quick Tunnels (`*.trycloudflare.com`) suffer intermittent upstream authoritative DNS provisioning lag (`NXDOMAIN` / `[Errno 11001] getaddrinfo failed` even 10–30s+ after `Registered tunnel connection`), breaking both Desktop and Web joins and requiring `cloudflared.exe` on every host PC.
+
+In `v1.3.11`, Maze Battle replaced `trycloudflare.com` as the default public transport with a permanent `$0` free-tier **Cloudflare Workers + SQLite Durable Objects WebSocket Hibernation Relay** (`workers/relay/`, `wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev`):
+- **Instant short room codes (`MB2-XXXXXX`):** 6-char Crockford Base32 room IDs with zero per-room DNS provisioning (`~0.5s` room creation) and zero `cloudflared.exe` dependency for hosts or friends.
+- **Authoritative host PC + `0 ms` local fast-path:** `GameHostServer` keeps its local `ws://127.0.0.1:<port>` server for the host's own desktop window (`MBL-` offline fallback) and opens 1 outbound multiplexed WebSocket (`?role=host`, `X-Host-Secret`) to the `MazeRoom` Durable Object, bridging remote Desktop & Web guests via `_RelayPeerConnection` (`cids`-scoped `broadcast` fan-out).
+- **Security guardrails:** Origin allowlist, `X-Host-Secret` (`401`/`409` anti-spoof; relay peers can never claim `is_host=True`), guest cap (`12`, `429`), `4 KB` guest / `1 MB` host size limits, `120 msg/s` guest rate limit (`1008`), reciprocal `webSocketClose` handshake, and preserved `MB1-` client-side decode compatibility.
 
 ## Context
 Maze Battle needs 2–4 player real-time multiplayer across residential and overseas networks for at most 5 private users, packaged as a 1-click shareable zip with:

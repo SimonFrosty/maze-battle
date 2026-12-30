@@ -1378,7 +1378,7 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(stats["pulse_cap"], 3)
         self.assertAlmostEqual(stats["pulse_cd"], 0.5, places=2)
         self.assertAlmostEqual(stats["pulse_rate"], 2.0, places=2)
-        self.assertAlmostEqual(stats["pulse_speed"], 4.0, places=2)
+        self.assertAlmostEqual(stats["pulse_speed"], 5.0, places=2)
         self.assertIsNotNone(stats["enemy_next_spawn"])
         self.assertIsNotNone(stats["ally_next_spawn"])
         self.assertEqual(stats["next_enemy_poi_spawn"], stats["enemy_next_spawn"])

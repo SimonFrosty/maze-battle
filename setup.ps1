@@ -49,8 +49,7 @@ function Refresh-SessionPath {
     $machinePath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
     $userPath = [System.Environment]::GetEnvironmentVariable("Path", "User")
     $localTools = Join-Path $rootDir "tools"
-    $sharedCf = Join-Path (Split-Path $rootDir -Parent) "tools\cloudflared"
-    $env:Path = "$localTools;$sharedCf;$machinePath;$userPath"
+    $env:Path = "$localTools;$machinePath;$userPath"
 }
 
 Refresh-SessionPath
@@ -153,77 +152,7 @@ if (-not $pythonExe) {
 Write-Host "[OK] Python is ready: $pythonExe" -ForegroundColor Green
 
 # ============================================================
-# 2. Locate or Auto-Install cloudflared (For Overseas Quick Tunnels)
-# ============================================================
-function Find-Cloudflared {
-    $parentTools = Join-Path (Split-Path $rootDir -Parent) "tools\cloudflared\cloudflared.exe"
-    $candidates = @(
-        $parentTools,
-        "D:\antigravity\tools\cloudflared\cloudflared.exe",
-        (Join-Path $rootDir "tools\cloudflared.exe"),
-        (Join-Path $rootDir "cloudflared.exe"),
-        "$env:LOCALAPPDATA\Microsoft\WinGet\Links\cloudflared.exe",
-        "$env:ProgramFiles\cloudflared\cloudflared.exe",
-        "${env:ProgramFiles(x86)}\cloudflared\cloudflared.exe"
-    )
-    foreach ($cand in $candidates) {
-        if ($cand -and (Test-Path $cand)) {
-            return $cand
-        }
-    }
-    $cfCmd = Get-Command cloudflared -ErrorAction SilentlyContinue
-    if ($cfCmd) {
-        return $cfCmd.Source
-    }
-    return $null
-}
-
-$cfExe = Find-Cloudflared
-if (-not $cfExe) {
-    Write-Host "[!] cloudflared was not found (required for hosting overseas Quick Tunnel rooms)." -ForegroundColor Yellow
-    Write-Host "[*] Automatically installing Cloudflare Tunnel client (cloudflared)..." -ForegroundColor Cyan
-
-    $winget = Get-Command winget -ErrorAction SilentlyContinue
-    if ($winget) {
-        Write-Host "  -> Installing Cloudflare.cloudflared via winget..." -ForegroundColor Gray
-        Start-Process "winget" -ArgumentList "install --exact --id Cloudflare.cloudflared --silent --accept-source-agreements --accept-package-agreements" -Wait
-        Refresh-SessionPath
-        $cfExe = Find-Cloudflared
-    }
-
-    if (-not $cfExe) {
-        Write-Host "  -> Fallback: downloading pinned signed cloudflared 2026.12.2 from GitHub..." -ForegroundColor Gray
-        $toolsDir = Join-Path $rootDir "tools"
-        $targetCf = Join-Path $toolsDir "cloudflared.exe"
-        $cfUrl = "https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe"
-        try {
-            New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -Uri $cfUrl -OutFile $targetCf -UseBasicParsing
-            if (Test-Path $targetCf) {
-                $cfSig = Get-AuthenticodeSignature $targetCf
-                if ($cfSig.Status -ne 'Valid') {
-                    Remove-Item $targetCf -Force -ErrorAction SilentlyContinue
-                    throw "Downloaded cloudflared.exe failed Authenticode signature verification ($($cfSig.Status))."
-                }
-                $cfExe = Find-Cloudflared
-            }
-        } catch {
-            Write-Host "[!] Could not download cloudflared fallback: $_" -ForegroundColor Yellow
-        }
-    }
-
-    if (-not $cfExe) {
-        Write-Host "[!] Warning: cloudflared is not installed. Joining rooms and Local/LAN hosting still work." -ForegroundColor Yellow
-    }
-}
-
-if ($cfExe) {
-    Write-Host "[OK] Cloudflare Quick Tunnel client is ready: $cfExe" -ForegroundColor Green
-}
-
-# ============================================================
-# 3. Reuse Shared Env (if present) or Build Local .venv
+# 2. Reuse Shared Env (if present) or Build Local .venv
 # ============================================================
 $sharedPython = Join-Path (Split-Path $rootDir -Parent) "shared_env\Scripts\python.exe"
 $venvDir = Join-Path $rootDir ".venv"
@@ -276,7 +205,7 @@ if (-not $targetPython) {
 }
 
 # ============================================================
-# 4. Install Python Dependencies (Prebuilt Binary Wheels Only)
+# 3. Install Python Dependencies (Prebuilt Binary Wheels Only)
 # ============================================================
 & $targetPython -c "import pygame, websockets" 2>$null
 if ($LASTEXITCODE -eq 0 -and $targetPython -eq $sharedPython) {
@@ -299,7 +228,7 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "[OK] Dependencies installed and verified!" -ForegroundColor Green
 
 # ============================================================
-# 5. Register Windows Start Menu & Taskbar Search Shortcut
+# 4. Register Windows Start Menu & Taskbar Search Shortcut
 # ============================================================
 Write-Host "[*] Registering shortcut in Windows Start Menu & Taskbar Search..." -ForegroundColor Cyan
 $installShortcutScript = Join-Path $rootDir "install_shortcut.ps1"

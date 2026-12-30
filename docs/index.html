@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.3.10</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.3.11</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -1299,7 +1299,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.10</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.11</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-sfx-toggle" aria-pressed="true">[ SFX: ON ]</button>
@@ -1311,7 +1311,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.3.10 // UP TO 9 PLAYERS // CLOUDFLARE TUNNEL</p>
+        <p class="hero-sub">WEB CLIENT v1.3.11 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
       </div>
 
       <div class="panel">
@@ -1339,7 +1339,7 @@
             maxlength="96"
             autocomplete="off"
             spellcheck="false"
-            placeholder="Paste MB1-... code"
+            placeholder="MB2-XXXXXX"
           />
           <button type="button" class="btn" id="btn-paste">[PASTE]</button>
         </div>
@@ -1515,10 +1515,13 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.3.10)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.3.11)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.3.10";
+    const APP_VERSION = "v1.3.11";
     const PROTOCOL_VERSION = 1;
+    const DEFAULT_RELAY_URL = "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev";
+    const MB2_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const MB2_ROOM_ID_LEN = 6;
     const MAX_PACKET_BYTES = 4096;
     const MIN_PLAYERS = 2;
     const TILES_MAX_PLAYERS = 6;
@@ -1865,9 +1868,67 @@
       return cleaned;
     }
 
+    function getRelayBaseUrl() {
+      const fallback = DEFAULT_RELAY_URL.replace(/\/+$/, "");
+      const search = (typeof window !== "undefined" && window.location && typeof window.location.search === "string")
+        ? window.location.search
+        : "";
+      if (!search) return fallback;
+      let override;
+      try {
+        override = new URLSearchParams(search).get("relay");
+      } catch (_) {
+        return fallback;
+      }
+      if (!override) return fallback;
+      const trimmed = String(override).trim();
+      if (!trimmed) return fallback;
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+          return fallback;
+        }
+        const isSafeWss = parsed.protocol === "wss:" && Boolean(parsed.hostname);
+        const isSafeLocalWs = parsed.protocol === "ws:" && (
+          parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost"
+        );
+        if (!isSafeWss && !isSafeLocalWs) return fallback;
+        return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
+      } catch (_) {
+        return fallback;
+      }
+    }
+
+    function normalizeMb2RoomId(raw) {
+      const normalized = String(raw || "")
+        .trim()
+        .toUpperCase()
+        .replace(/[IL]/g, "1")
+        .replace(/O/g, "0");
+      if (normalized.length !== MB2_ROOM_ID_LEN) {
+        throw new Error("Room Code must be 6 valid Crockford Base32 characters (MB2-XXXXXX).");
+      }
+      for (let i = 0; i < normalized.length; i++) {
+        if (MB2_ALPHABET.indexOf(normalized[i]) === -1) {
+          throw new Error("Room Code must be 6 valid Crockford Base32 characters (MB2-XXXXXX).");
+        }
+      }
+      return normalized;
+    }
+
     function decodeRoomCode(code) {
       const raw = String(code || "").trim();
       const upper = raw.toUpperCase();
+      if (upper.startsWith("MB2-")) {
+        const roomId = normalizeMb2RoomId(raw.slice(4));
+        return {
+          kind: "relay",
+          roomCode: `MB2-${roomId}`,
+          roomId,
+          wsUrl: `${getRelayBaseUrl()}/room/${roomId}`,
+          token: roomId,
+        };
+      }
       if (upper.startsWith("MB1-")) {
         const body = raw.slice(4);
         const idx = body.lastIndexOf("-");
@@ -1898,7 +1959,7 @@
         }
         return { kind: "local", host, port, wsUrl: `ws://${host}:${port}`, token };
       }
-      throw new Error("Room Code must start with MB1- or MBL-.");
+      throw new Error("Room Code must start with MB2-, MB1-, or MBL-.");
     }
 
     function defaultSettings() {
@@ -2921,7 +2982,7 @@
       if (isHttpsPage && isLocalWs && !isLoopback) {
         setTitleStatus(
           "error",
-          "Browser blocks ws:// (MBL-) connections from HTTPS pages. Ask the host for an MB1- Cloudflare Tunnel code for online play."
+          "Browser blocks ws:// (MBL-) connections from HTTPS pages. Ask the host for an MB2- Cloudflare Relay code for online play."
         );
         return;
       }
@@ -2940,15 +3001,15 @@
       } catch (err) {
         cleanupConnection();
         const hint = isHttpsPage && isLocalWs
-          ? "Browser blocked ws:// mixed content from HTTPS. Use an MB1- tunnel code instead."
+          ? "Browser blocked ws:// mixed content from HTTPS. Use an MB2- relay code instead."
           : (err.message || "Unable to open WebSocket connection.");
         setTitleStatus("error", hint);
         return;
       }
 
       state.ws = ws;
-      state.roomCode = rawCode;
-      state.tunnelActive = decoded.kind === "tunnel";
+      state.roomCode = decoded.roomCode || rawCode;
+      state.tunnelActive = decoded.kind === "tunnel" || decoded.kind === "relay";
 
       state.handshakeTimer = setTimeout(() => {
         if (!state.connected && state.ws === ws) {
@@ -2988,7 +3049,7 @@
         if (state.ws !== ws) return;
         if (!state.connected) {
           const hint = isHttpsPage && isLocalWs
-            ? "Connection blocked or failed (HTTPS pages cannot reach ws:// MBL- rooms; use an MB1- tunnel code)."
+            ? "Connection blocked or failed (HTTPS pages cannot reach ws:// MBL- rooms; use an MB2- relay code)."
             : "Unable to connect to room host. Check that the Room Code is active.";
           leaveRoom(hint);
         }

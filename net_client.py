@@ -21,7 +21,7 @@ import urllib.request
 from typing import Any
 
 from websockets.asyncio.client import ClientConnection, connect, get_proxy
-from websockets.exceptions import ConnectionClosed, WebSocketException
+from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 from websockets.uri import parse_uri
 
 import protocol
@@ -570,6 +570,32 @@ class GameClient:
                 handshake_evt.set()
             elif not self._closed:
                 self._push_disconnected(str(exc) or "Connection timed out.")
+        except InvalidStatus as exc:
+            if not handshake_evt.is_set():
+                status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                if status_code == 404:
+                    handshake_box["error"] = protocol.ProtocolError(
+                        "ROOM_NOT_FOUND",
+                        "Room not found or host is offline. Check your MB2 room code.",
+                    )
+                elif status_code == 429:
+                    handshake_box["error"] = protocol.ProtocolError(
+                        "ROOM_FULL",
+                        "Room relay is full. Please try again later.",
+                    )
+                elif status_code == 403:
+                    handshake_box["error"] = protocol.ProtocolError(
+                        "ORIGIN_REJECTED",
+                        "Connection rejected by relay server.",
+                    )
+                else:
+                    handshake_box["error"] = protocol.ProtocolError(
+                        "CONNECTION_FAILED",
+                        f"Unable to connect to room host: {exc}",
+                    )
+                handshake_evt.set()
+            elif not self._closed:
+                self._push_disconnected(str(exc) or "Connection closed by host.")
         except (ConnectionClosed, WebSocketException, OSError) as exc:
             if not handshake_evt.is_set():
                 if _is_dns_error(exc):

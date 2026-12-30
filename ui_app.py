@@ -945,7 +945,7 @@ class MazeBattleApp:
         self.connected_username = clean_user
         self.error_text = ""
         self.busy = True
-        self.busy_text = "Creating encrypted tunnel..."
+        self.busy_text = "Connecting to Cloudflare relay..."
         self._op_seq += 1
         op_id = self._op_seq
         dev_flag = self.dev_mode
@@ -1085,7 +1085,7 @@ class MazeBattleApp:
                 self.is_host = False
                 self.room_code = raw_code
                 self.local_room_code = ""
-                self.tunnel_active = raw_code.upper().startswith("MB1-")
+                self.tunnel_active = raw_code.upper().startswith(("MB2-", "MB1-"))
                 self._extract_welcome_identity(welcome, client_obj)
                 self.screen = "LOBBY"
                 self.focused_id = "btn_copy_code"
@@ -1928,7 +1928,7 @@ class MazeBattleApp:
 
         if self.screen == "LOBBY" and ctrl_held and event.key == pygame.K_c:
             self.sfx.play("button")
-            self._copy_code(self.room_code, "MAIN")
+            self._copy_code(self.room_code or self.local_room_code, "MAIN")
             return
 
         if self._is_text_input_focused():
@@ -2326,7 +2326,7 @@ class MazeBattleApp:
         left_x = cx - content_w // 2
 
         self._draw_text("MAZE BATTLE", cx, 68, size=30, color=TEXT_PRIMARY, bold=True, align="center", display=True)
-        self._draw_text("2-9 PLAYER TACTICAL MAZE ARENA // TLS 1.3 TUNNEL", cx, 112, size=15, color=TEXT_ACCENT, align="center", max_width=content_w)
+        self._draw_text("2-9 PLAYER TACTICAL MAZE ARENA // CLOUDFLARE RELAY", cx, 112, size=15, color=TEXT_ACCENT, align="center", max_width=content_w)
 
         # Username Panel
         id_panel = pygame.Rect(left_x, 150, content_w, 104)
@@ -2350,7 +2350,8 @@ class MazeBattleApp:
         host_panel = pygame.Rect(left_x, cards_y, col_w, cards_h)
         self._draw_panel(host_panel, "2A. HOST NEW ROOM")
         self._draw_text("Spawns local server +", host_panel.x + 20, host_panel.y + 38, size=14, color=TEXT_MUTED, max_width=col_w - 40)
-        self._draw_text("Cloudflare Quick Tunnel code.", host_panel.x + 20, host_panel.y + 62, size=14, color=TEXT_MUTED, max_width=col_w - 40)
+        self._draw_text("short MB2 room code", host_panel.x + 20, host_panel.y + 62, size=14, color=TEXT_MUTED, max_width=col_w - 40)
+        self._draw_text("(Cloudflare Relay).", host_panel.x + 20, host_panel.y + 86, size=14, color=TEXT_MUTED, max_width=col_w - 40)
         self._add_button(
             "btn_host",
             pygame.Rect(host_panel.x + 20, host_panel.bottom - 64, host_panel.width - 40, 44),
@@ -2370,7 +2371,7 @@ class MazeBattleApp:
             "input_room_code",
             pygame.Rect(join_panel.x + 20, join_panel.y + 58, code_w, 40),
             self.room_code_input,
-            "Paste MB1-... code",
+            "MB2-XXXXXX",
             enabled=not self.busy,
             now=now,
         )
@@ -2458,13 +2459,12 @@ class MazeBattleApp:
         self._draw_panel(code_panel, "SHAREABLE ROOM CODE")
 
         display_code = self.room_code or self.local_room_code or "Waiting for code..."
-        is_loopback_only = not self.tunnel_active and display_code.upper().startswith(("MBL-127.", "MBL-LOCALHOST:"))
-        pill_text = "[ ENCRYPTED TUNNEL READY ]" if self.tunnel_active else ("[ LOCAL / SAME-PC MODE ]" if is_loopback_only else "[ LOCAL / LAN MODE ]")
+        pill_text = "[ PUBLIC RELAY ACTIVE ]" if self.tunnel_active else "[ LOCAL LAN ONLY (RELAY OFFLINE) ]"
         pill_col = TEXT_SUCCESS if self.tunnel_active else TEXT_WARN
-        self._draw_text(pill_text, code_panel.right - 16, code_panel.y + 14, size=13, color=pill_col, bold=True, align="right")
+        pill_rect = self._draw_text(pill_text, code_panel.right - 16, code_panel.y + 14, size=13, color=pill_col, bold=True, align="right")
 
         self._draw_text("ROOM CODE:", code_panel.x + 18, code_panel.y + 22, size=13, color=TEXT_MUTED, bold=True)
-        code_max_w = code_panel.width - 420
+        code_max_w = max(140, min(code_panel.width - 420, pill_rect.left - (code_panel.x + 144) - 16))
         self._draw_text(display_code, code_panel.x + 144, code_panel.y + 20, size=18, color=TEXT_PRIMARY, bold=True, max_width=code_max_w)
 
         copied_main = self.copy_feedback_kind == "MAIN" and now < self.copy_feedback_until

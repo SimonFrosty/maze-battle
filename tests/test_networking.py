@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import http
 import importlib.util
 import json
+import os
 import socket
 import ssl
 import threading
@@ -10,9 +12,12 @@ import time
 import unittest
 from typing import Any
 from unittest import mock
+from urllib.parse import parse_qs, urlparse
 
 from websockets.asyncio.client import connect as ws_connect
-from websockets.exceptions import InvalidStatus
+from websockets.asyncio.server import ServerConnection, serve as ws_serve
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.http11 import Request, Response
 
 import net_client
 import net_host
@@ -175,8 +180,12 @@ class NetworkingIntegrationTests(unittest.TestCase):
         return cli
 
     def test_host_start_local_fallback_and_idempotent_stop(self) -> None:
-        self.assertIsInstance(net_host.find_cloudflared_exe(), str)
-        with mock.patch("net_host.find_cloudflared_exe", return_value=""):
+        self.assertFalse(hasattr(net_host, "find_cloudflared_exe"))
+        # Bind and immediately close an ephemeral port so the relay URL is guaranteed unreachable.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_sock:
+            probe_sock.bind(("127.0.0.1", 0))
+            dead_port = probe_sock.getsockname()[1]
+        with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": f"ws://127.0.0.1:{dead_port}"}):
             host = self._make_host("Alice", use_tunnel=True)
             info = host.start(timeout=2.0)
         self.assertFalse(info["tunnel_active"])
@@ -1074,474 +1083,562 @@ class DnsFallbackAndTunnelHardeningTests(unittest.TestCase):
         self.assertIn("certificate verify failed", ctx_ssl.exception.message)
         self.assertEqual(mock_conn_ssl.call_count, 2)  # 1 OS attempt + 1 IP attempt, immediately aborted on SSLError
 
-    def test_host_ignores_api_trycloudflare_and_non_tunnel_urls(self) -> None:
-        # Regex must ignore api.trycloudflare.com, www.trycloudflare.com, and suffix-spoofed hosts
-        for ignored_line in (
-            'ERR Post "https://api.trycloudflare.com/tunnel": dial tcp: lookup api.trycloudflare.com: no such host',
-            "https://API.TRYCLOUDFLARE.COM/tunnel",
-            "https://www.trycloudflare.com",
-            "https://sunny-otter.trycloudflare.com.evil.com",
-            "https://-bad.trycloudflare.com",
-        ):
-            with self.subTest(ignored_line=ignored_line):
-                self.assertIsNone(net_host._TRYCF_STDERR_RE.search(ignored_line))
-
-        m_valid = net_host._TRYCF_STDERR_RE.search("INF |  https://sunny-otter-blue.trycloudflare.com  |")
-        self.assertIsNotNone(m_valid)
-        assert m_valid is not None
-        self.assertEqual(m_valid.group(0), "https://sunny-otter-blue.trycloudflare.com")
-
-        # Subtest 1: Offline cloudflared printing only api.trycloudflare.com error falls back to local room
-        class _OfflineProc:
-            def __init__(self) -> None:
-                self._rc: int | None = None
-                self.stderr = self._iter_lines()
-
-            def _iter_lines(self):
-                yield 'ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": no such host\n'
-                self._rc = 1
-
-            def poll(self) -> int | None:
-                return self._rc
-
-            def wait(self, timeout: float | None = None) -> int:
-                self._rc = 1
-                return 1
-
-            def terminate(self) -> None:
-                self._rc = 0
-
-            def kill(self) -> None:
-                self._rc = -9
-
-        with (
-            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
-            mock.patch("net_host.subprocess.Popen", return_value=_OfflineProc()),
-        ):
-            host_offline = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
-            self._hosts.append(host_offline)
-            info_offline = host_offline.start(timeout=3.0)
-
-        self.assertFalse(info_offline["tunnel_active"])
-        self.assertTrue(info_offline["room_code"].startswith("MBL-"))
-        self.assertNotIn("api", info_offline["room_code"].lower())
-
-        # Subtest 2: Transient api.trycloudflare.com error followed by real quick tunnel URL activates cleanly
-        release_live = threading.Event()
-
-        class _RetryStderr:
-            def __init__(self) -> None:
-                self._lines = iter(
-                    [
-                        'WRN Post "https://api.trycloudflare.com/tunnel": temporary error\n',
-                        "INF |  https://real-otter.trycloudflare.com  |\n",
-                        "INF Registered tunnel connection connIndex=0 connection=abc\n",
-                    ]
-                )
-
-            def __iter__(self):
-                return self
-
-            def __next__(self) -> str:
-                try:
-                    return next(self._lines)
-                except StopIteration:
-                    release_live.wait(timeout=5.0)
-                    raise
-
-            def close(self) -> None:
-                release_live.set()
-
-        class _RetryProc:
-            def __init__(self) -> None:
-                self.stderr = _RetryStderr()
-                self._rc: int | None = None
-
-            def poll(self) -> int | None:
-                return self._rc
-
-            def wait(self, timeout: float | None = None) -> int:
-                release_live.wait(timeout=timeout)
-                if self._rc is None:
-                    self._rc = 0
-                return self._rc
-
-            def terminate(self) -> None:
-                self._rc = 0
-                release_live.set()
-
-            def kill(self) -> None:
-                self._rc = -9
-                release_live.set()
-
-        with (
-            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
-            mock.patch("net_host.subprocess.Popen", return_value=_RetryProc()),
-        ):
-            host_retry = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
-            self._hosts.append(host_retry)
-            info_retry = host_retry.start(timeout=3.0)
-
-        self.assertTrue(info_retry["tunnel_active"])
-        self.assertTrue(info_retry["room_code"].startswith("MB1-real-otter-"))
-
-    def test_host_waits_for_registered_connection_without_dns_and_fails_open(self) -> None:
-        # Premature host-side DNS polling must be completely removed
-        self.assertFalse(hasattr(net_host, "_wait_for_tunnel_dns_ready"))
-
-        real_getaddrinfo = socket.getaddrinfo
-        trycf_dns_queries: list[str] = []
-
-        def guard_getaddrinfo(host, *args, **kwargs):
-            if isinstance(host, str) and "trycloudflare.com" in host.lower():
-                trycf_dns_queries.append(host)
-            return real_getaddrinfo(host, *args, **kwargs)
-
-        # Subtest 1: Waits for "Registered tunnel connection" fast with ZERO DNS/DoH queries
-        release_fast = threading.Event()
-        reg_seen_at: list[float] = []
-
-        class _FastRegStderr:
-            def __init__(self) -> None:
-                self._step = 0
-
-            def __iter__(self):
-                return self
-
-            def __next__(self) -> str:
-                if self._step == 0:
-                    self._step = 1
-                    return "INF | https://fast-otter.trycloudflare.com |\n"
-                if self._step == 1:
-                    self._step = 2
-                    time.sleep(0.06)
-                    reg_seen_at.append(time.monotonic())
-                    return "INF Registered tunnel connection connIndex=0\n"
-                release_fast.wait(timeout=5.0)
-                raise StopIteration
-
-            def close(self) -> None:
-                release_fast.set()
-
-        class _LiveProc:
-            def __init__(self, stderr_obj: Any, release_evt: threading.Event) -> None:
-                self.stderr = stderr_obj
-                self._release_evt = release_evt
-                self._rc: int | None = None
-
-            def poll(self) -> int | None:
-                return self._rc
-
-            def wait(self, timeout: float | None = None) -> int:
-                self._release_evt.wait(timeout=timeout)
-                if self._rc is None:
-                    self._rc = 0
-                return self._rc
-
-            def terminate(self) -> None:
-                self._rc = 0
-                self._release_evt.set()
-
-            def kill(self) -> None:
-                self._rc = -9
-                self._release_evt.set()
-
-        t0 = time.monotonic()
-        with (
-            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
-            mock.patch("net_host.subprocess.Popen", return_value=_LiveProc(_FastRegStderr(), release_fast)),
-            mock.patch("net_client.query_host_doh", side_effect=AssertionError("Host must never call query_host_doh")),
-            mock.patch("net_client.resolve_host_doh", side_effect=AssertionError("Host must never call resolve_host_doh")),
-            mock.patch("socket.getaddrinfo", side_effect=guard_getaddrinfo),
-        ):
-            host_fast = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
-            self._hosts.append(host_fast)
-            info_fast = host_fast.start(timeout=5.0)
-        elapsed_fast = time.monotonic() - t0
-
-        self.assertTrue(info_fast["tunnel_active"])
-        self.assertTrue(info_fast["room_code"].startswith("MB1-fast-otter-"))
-        self.assertEqual(len(reg_seen_at), 1)
-        self.assertLess(elapsed_fast, 1.5)
-        self.assertEqual(trycf_dns_queries, [])
-
-        # Subtest 2: Fails open cleanly when URL is captured and process stays alive without registration line
-        release_failopen = threading.Event()
-
-        class _UrlOnlyStderr:
-            def __init__(self) -> None:
-                self._yielded = False
-
-            def __iter__(self):
-                return self
-
-            def __next__(self) -> str:
-                if not self._yielded:
-                    self._yielded = True
-                    return "INF | https://fail-open.trycloudflare.com |\n"
-                release_failopen.wait(timeout=5.0)
-                raise StopIteration
-
-            def close(self) -> None:
-                release_failopen.set()
-
-        t1 = time.monotonic()
-        with (
-            mock.patch.object(net_host, "_TUNNEL_REGISTER_MAX_WAIT_SEC", 0.15),
-            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
-            mock.patch("net_host.subprocess.Popen", return_value=_LiveProc(_UrlOnlyStderr(), release_failopen)),
-            mock.patch("net_client.query_host_doh", side_effect=AssertionError("Host must never call query_host_doh")),
-            mock.patch("socket.getaddrinfo", side_effect=guard_getaddrinfo),
-        ):
-            host_fo = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
-            self._hosts.append(host_fo)
-            info_fo = host_fo.start(timeout=5.0)
-        elapsed_fo = time.monotonic() - t1
-
-        self.assertTrue(info_fo["tunnel_active"])
-        self.assertTrue(info_fo["room_code"].startswith("MB1-fail-open-"))
-        self.assertGreaterEqual(elapsed_fo, 0.12)
-        self.assertLess(elapsed_fo, 1.5)
-        self.assertEqual(trycf_dns_queries, [])
-
-        # Subtest 3: Aborts early if cloudflared exits before registration completes
-        class _CrashBeforeRegProc:
-            def __init__(self) -> None:
-                self._rc: int | None = None
-                self.stderr = self._iter_lines()
-
-            def _iter_lines(self):
-                yield "INF | https://crash-early.trycloudflare.com |\n"
-                time.sleep(0.05)
-                self._rc = 1
-
-            def poll(self) -> int | None:
-                return self._rc
-
-            def wait(self, timeout: float | None = None) -> int:
-                self._rc = 1
-                return 1
-
-            def terminate(self) -> None:
-                self._rc = 0
-
-            def kill(self) -> None:
-                self._rc = -9
-
-        t2 = time.monotonic()
-        with (
-            mock.patch.object(net_host, "_TUNNEL_REGISTER_MAX_WAIT_SEC", 3.0),
-            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
-            mock.patch("net_host.subprocess.Popen", return_value=_CrashBeforeRegProc()),
-        ):
-            host_crash = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
-            self._hosts.append(host_crash)
-            info_crash = host_crash.start(timeout=5.0)
-        elapsed_crash = time.monotonic() - t2
-
-        self.assertFalse(info_crash["tunnel_active"])
-        self.assertTrue(info_crash["room_code"].startswith("MBL-"))
-        self.assertLess(elapsed_crash, 1.0)
-
-    def test_host_tunnel_registers_and_detects_unexpected_exit(self) -> None:
-        release_exit = threading.Event()
-
-        class _FakeStderr:
-            def __init__(self) -> None:
-                self._lines = iter(
-                    [
-                        "INF | https://sunny-otter.trycloudflare.com |\n",
-                        "INF Registered tunnel connection connIndex=0\n",
-                    ]
-                )
-
-            def __iter__(self):
-                return self
-
-            def __next__(self) -> str:
-                try:
-                    return next(self._lines)
-                except StopIteration:
-                    release_exit.wait(timeout=5.0)
-                    raise
-
-            def close(self) -> None:
-                release_exit.set()
-
-        class _FakeProc:
-            def __init__(self) -> None:
-                self.stderr = _FakeStderr()
-                self._rc: int | None = None
-
-            def poll(self) -> int | None:
-                return self._rc
-
-            def wait(self, timeout: float | None = None) -> int:
-                release_exit.wait(timeout=timeout)
-                if self._rc is None:
-                    self._rc = 1
-                return self._rc
-
-            def terminate(self) -> None:
-                self._rc = 0
-                release_exit.set()
-
-            def kill(self) -> None:
-                self._rc = -9
-                release_exit.set()
-
-        fake_proc = _FakeProc()
-
-        with (
-            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
-            mock.patch("net_host.subprocess.Popen", return_value=fake_proc),
-            mock.patch("net_client.query_host_doh", side_effect=AssertionError("Host must not poll DoH")),
-        ):
-            host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
-            self._hosts.append(host)
-            info = host.start(timeout=5.0)
-
-        self.assertTrue(info["tunnel_active"])
-        self.assertTrue(info["room_code"].startswith("MB1-sunny-otter-"))
-
-        cli = net_client.GameClient()
-        self._clients.append(cli)
-        cli.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
-        wait_for_event(cli, "LOBBY_STATE", predicate=lambda e: e.get("tunnel_active") is True)
-
-        # Simulate cloudflared crashing mid-session (e.g., after a 5-10 min match)
-        fake_proc._rc = 1
-        release_exit.set()
-
-        lobby_after: dict[str, Any] | None = None
-        err_after: dict[str, Any] | None = None
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and (lobby_after is None or err_after is None):
-            for evt in cli.poll_events():
-                if evt.get("type") == "LOBBY_STATE" and evt.get("tunnel_active") is False:
-                    lobby_after = evt
-                elif evt.get("type") == "ERROR" and evt.get("error", {}).get("code") == "TUNNEL_CLOSED":
-                    err_after = evt
-            if lobby_after is None or err_after is None:
-                time.sleep(0.01)
-
-        self.assertIsNotNone(lobby_after)
-        self.assertIsNotNone(err_after)
-        assert lobby_after is not None and err_after is not None
-        self.assertFalse(host.tunnel_active)
-        self.assertEqual(host.room_code, host.local_room_code)
-        self.assertEqual(lobby_after["room_code"], host.local_room_code)
-        self.assertIn("tunnel closed", err_after["error"]["message"].lower())
-
-    def test_host_mid_game_tunnel_exit_delivers_pending_notice_on_return_lobby(self) -> None:
-        release_exit = threading.Event()
-
-        class _FakeStderr:
-            def __init__(self) -> None:
-                self._lines = iter(
-                    [
-                        "INF | https://midgame-drop.trycloudflare.com |\n",
-                        "INF Registered tunnel connection connIndex=0\n",
-                    ]
-                )
-
-            def __iter__(self):
-                return self
-
-            def __next__(self) -> str:
-                try:
-                    return next(self._lines)
-                except StopIteration:
-                    release_exit.wait(timeout=5.0)
-                    raise
-
-            def close(self) -> None:
-                release_exit.set()
-
-        class _FakeProc:
-            def __init__(self) -> None:
-                self.stderr = _FakeStderr()
-                self._rc: int | None = None
-
-            def poll(self) -> int | None:
-                return self._rc
-
-            def wait(self, timeout: float | None = None) -> int:
-                release_exit.wait(timeout=timeout)
-                if self._rc is None:
-                    self._rc = 1
-                return self._rc
-
-            def terminate(self) -> None:
-                self._rc = 0
-                release_exit.set()
-
-            def kill(self) -> None:
-                self._rc = -9
-                release_exit.set()
-
-        fake_proc = _FakeProc()
-        with (
-            mock.patch("net_host.find_cloudflared_exe", return_value="fake-cloudflared.exe"),
-            mock.patch("net_host.subprocess.Popen", return_value=fake_proc),
-        ):
-            host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
-            self._hosts.append(host)
-            info = host.start(timeout=5.0)
-
-        c_host = net_client.GameClient()
-        c_guest = net_client.GameClient()
-        self._clients.extend([c_host, c_guest])
-        c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
-        c_guest.connect(info["local_ws_url"], "Bob", token=info["token"])
-        wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: len(e["players"]) == 2)
-
-        c_host.send_start_game()
-        wait_for_event(c_host, "GAME_START")
-        self.assertEqual(host.state, "IN_GAME")
-        c_host.poll_events()
-
-        # Crash cloudflared mid-match -> tunnel flips inactive & pending notice is queued until return to LOBBY
-        fake_proc._rc = 1
-        release_exit.set()
-
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and (host.tunnel_active or not host._tunnel_lost_notice_pending):
-            time.sleep(0.01)
-
-        self.assertFalse(host.tunnel_active)
-        self.assertEqual(host.room_code, host.local_room_code)
-        self.assertTrue(host._tunnel_lost_notice_pending)
-
-        # Returning to lobby (via ABORT_GAME or RETURN_LOBBY) delivers updated LOBBY_STATE + TUNNEL_CLOSED toast once
-        c_host.poll_events()
-        c_host.send_abort_game()
-
-        lobby_after: dict[str, Any] | None = None
-        err_after: dict[str, Any] | None = None
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and (lobby_after is None or err_after is None):
-            for evt in c_host.poll_events():
-                if evt.get("type") == "LOBBY_STATE" and evt.get("tunnel_active") is False:
-                    lobby_after = evt
-                elif evt.get("type") == "ERROR" and evt.get("error", {}).get("code") == "TUNNEL_CLOSED":
-                    err_after = evt
-            if lobby_after is None or err_after is None:
-                time.sleep(0.01)
-
-        self.assertIsNotNone(lobby_after)
-        self.assertIsNotNone(err_after)
-        assert lobby_after is not None and err_after is not None
-        self.assertEqual(lobby_after["room_code"], host.local_room_code)
-        self.assertFalse(host._tunnel_lost_notice_pending)
-
-        # Subsequent RETURN_LOBBY does not re-send duplicate TUNNEL_CLOSED notice
-        c_host.send_return_lobby()
-        wait_for_event(c_host, "LOBBY_STATE")
-        time.sleep(0.05)
-        self.assertFalse(
-            any(e.get("type") == "ERROR" and e.get("error", {}).get("code") == "TUNNEL_CLOSED" for e in c_host.poll_events())
+class _MockRelayServer:
+    """In-process asyncio Mock Relay WebSocket Server speaking the exact Cloudflare Worker Relay protocol."""
+
+    def __init__(self, max_guests: int = 12) -> None:
+        self.max_guests = max_guests
+        self.force_guest_status: int | None = None
+        self.port: int = 0
+        self.base_url: str = ""
+        self.host_envelopes: list[dict[str, Any]] = []
+
+        self._rooms_host: dict[str, ServerConnection] = {}
+        self._rooms_guests: dict[str, dict[str, ServerConnection]] = {}
+        self._cid_seq: int = 0
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> str:
+        ready = threading.Event()
+        err_box: list[BaseException] = []
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            args=(ready, err_box),
+            name="MockRelayServerLoop",
+            daemon=True,
         )
+        self._thread.start()
+        if not ready.wait(timeout=5.0):
+            raise RuntimeError("Timed out starting MockRelayServer")
+        if err_box:
+            raise RuntimeError(f"MockRelayServer failed to start: {err_box[0]}") from err_box[0]
+        self.base_url = f"ws://127.0.0.1:{self.port}"
+        return self.base_url
+
+    def stop(self) -> None:
+        loop = self._loop
+        if loop is not None and loop.is_running() and self._stop_event is not None:
+            try:
+                loop.call_soon_threadsafe(self._stop_event.set)
+            except RuntimeError:
+                pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+
+    def drop_host(self, room_id: str) -> None:
+        """Forcefully close the host's relay WebSocket to simulate an unexpected relay disconnect."""
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            return
+
+        async def _close_host() -> None:
+            ws = self._rooms_host.get(room_id)
+            if ws is not None:
+                await ws.close(1011, "Simulated relay drop")
+
+        fut = asyncio.run_coroutine_threadsafe(_close_host(), loop)
+        fut.result(timeout=3.0)
+
+    def _run_loop(self, ready: threading.Event, err_box: list[BaseException]) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        try:
+            loop.run_until_complete(self._serve(ready, err_box))
+        finally:
+            pending = asyncio.all_tasks(loop)
+            for t in pending:
+                t.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.close()
+
+    def _process_request(self, connection: ServerConnection, request: Request) -> Response | None:
+        parsed = urlparse(request.path)
+        if not parsed.path.startswith("/room/"):
+            return connection.respond(http.HTTPStatus.NOT_FOUND, "Not Found\n")
+        room_id = parsed.path[len("/room/"):]
+        qs = parse_qs(parsed.query)
+        role = (qs.get("role") or [""])[0]
+
+        if role == "host":
+            secret = request.headers.get("X-Host-Secret") or ""
+            if len(secret) < 16 or len(secret) > 128:
+                return connection.respond(http.HTTPStatus.UNAUTHORIZED, "Unauthorized\n")
+            if room_id in self._rooms_host:
+                return connection.respond(http.HTTPStatus.CONFLICT, "Host already connected\n")
+            return None
+
+        if self.force_guest_status is not None:
+            return connection.respond(http.HTTPStatus(self.force_guest_status), "Forced status\n")
+        if room_id not in self._rooms_host:
+            return connection.respond(http.HTTPStatus.NOT_FOUND, "Room not found or host offline\n")
+        guests = self._rooms_guests.get(room_id, {})
+        if len(guests) >= self.max_guests:
+            return connection.respond(http.HTTPStatus.TOO_MANY_REQUESTS, "Room relay is full\n")
+        return None
+
+    async def _serve(self, ready: threading.Event, err_box: list[BaseException]) -> None:
+        self._stop_event = asyncio.Event()
+        try:
+            async with ws_serve(
+                self._handle_ws,
+                "127.0.0.1",
+                0,
+                max_size=1_048_576,
+                process_request=self._process_request,
+            ) as server:
+                self.port = int(server.sockets[0].getsockname()[1])
+                ready.set()
+                await self._stop_event.wait()
+                # Close all active sockets on stop
+                all_ws = list(self._rooms_host.values())
+                for gmap in self._rooms_guests.values():
+                    all_ws.extend(gmap.values())
+                if all_ws:
+                    await asyncio.gather(*(w.close() for w in all_ws), return_exceptions=True)
+        except BaseException as exc:
+            if not ready.is_set():
+                err_box.append(exc)
+                ready.set()
+
+    async def _handle_ws(self, ws: ServerConnection) -> None:
+        req = ws.request
+        parsed = urlparse(req.path if req is not None else "/")
+        room_id = parsed.path[len("/room/"):]
+        qs = parse_qs(parsed.query)
+        role = (qs.get("role") or [""])[0]
+
+        if role == "host":
+            await self._handle_host_ws(ws, room_id)
+        else:
+            await self._handle_guest_ws(ws, room_id)
+
+    async def _handle_host_ws(self, ws: ServerConnection, room_id: str) -> None:
+        self._rooms_host[room_id] = ws
+        self._rooms_guests.setdefault(room_id, {})
+        try:
+            async for raw in ws:
+                if not isinstance(raw, str):
+                    continue
+                msg = json.loads(raw)
+                self.host_envelopes.append(msg)
+                kind = msg.get("relay")
+                guests = self._rooms_guests.get(room_id, {})
+                if kind == "send":
+                    gws = guests.get(msg.get("cid", ""))
+                    if gws is not None:
+                        try:
+                            await gws.send(msg["data"])
+                        except (ConnectionClosed, OSError):
+                            pass
+                elif kind == "broadcast":
+                    data = msg["data"]
+                    cids = msg.get("cids")
+                    if isinstance(cids, list):
+                        targets = [guests[cid] for cid in cids if isinstance(cid, str) and cid in guests]
+                    else:
+                        targets = list(guests.values())
+                    for gws in targets:
+                        try:
+                            await gws.send(data)
+                        except (ConnectionClosed, OSError):
+                            pass
+                elif kind == "kick":
+                    gws = guests.get(msg.get("cid", ""))
+                    if gws is not None:
+                        try:
+                            await gws.close(int(msg.get("code", 4000)), str(msg.get("reason", "")))
+                        except Exception:
+                            pass
+                elif kind == "ping":
+                    await ws.send(json.dumps({"relay": "pong"}))
+        except (ConnectionClosed, OSError):
+            pass
+        finally:
+            if self._rooms_host.get(room_id) is ws:
+                self._rooms_host.pop(room_id, None)
+            guests = self._rooms_guests.pop(room_id, {})
+            for gws in list(guests.values()):
+                try:
+                    await gws.close(1001, "Host closed room")
+                except Exception:
+                    pass
+
+    async def _handle_guest_ws(self, ws: ServerConnection, room_id: str) -> None:
+        self._cid_seq += 1
+        cid = f"c{self._cid_seq:07d}"
+        guests = self._rooms_guests.setdefault(room_id, {})
+        guests[cid] = ws
+        host_ws = self._rooms_host.get(room_id)
+        if host_ws is not None:
+            try:
+                await host_ws.send(json.dumps({"relay": "peer_open", "cid": cid}))
+            except (ConnectionClosed, OSError):
+                pass
+        try:
+            async for raw in ws:
+                if not isinstance(raw, str):
+                    continue
+                host_ws = self._rooms_host.get(room_id)
+                if host_ws is None:
+                    break
+                try:
+                    await host_ws.send(json.dumps({"relay": "peer_msg", "cid": cid, "data": raw}))
+                except (ConnectionClosed, OSError):
+                    break
+        except (ConnectionClosed, OSError):
+            pass
+        finally:
+            guests.pop(cid, None)
+            host_ws = self._rooms_host.get(room_id)
+            if host_ws is not None:
+                try:
+                    await host_ws.send(json.dumps({"relay": "peer_close", "cid": cid}))
+                except (ConnectionClosed, OSError):
+                    pass
+
+
+class RelayBridgeIntegrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._hosts: list[net_host.GameHostServer] = []
+        self._clients: list[net_client.GameClient] = []
+        self._relays: list[_MockRelayServer] = []
+
+    def tearDown(self) -> None:
+        for cli in reversed(self._clients):
+            cli.close()
+        for host in reversed(self._hosts):
+            host.stop()
+        for relay in reversed(self._relays):
+            relay.stop()
+
+    def _start_relay(self, max_guests: int = 12) -> _MockRelayServer:
+        relay = _MockRelayServer(max_guests=max_guests)
+        relay.start()
+        self._relays.append(relay)
+        return relay
+
+    def test_relay_end_to_end_host_and_guests_broadcast_move_and_disconnect(self) -> None:
+        relay = self._start_relay()
+        with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": relay.base_url}):
+            host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host)
+            info = host.start(timeout=5.0)
+
+            self.assertTrue(info["tunnel_active"])
+            self.assertTrue(info["room_code"].startswith("MB2-"))
+            self.assertEqual(info["token"], host.relay_room_id)
+            self.assertEqual(info["ws_url"], f"{relay.base_url}/room/{host.relay_room_id}")
+
+            # Host's own desktop window connects locally at 0 ms latency
+            c_host = net_client.GameClient()
+            self._clients.append(c_host)
+            w_host = c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+            self.assertTrue(w_host["is_host"])
+            self.assertEqual(w_host["room_code"], info["room_code"])
+            self.assertTrue(w_host["local_room_code"].startswith("MBL-"))
+
+            # Two remote guests join via MB2-XXXXXX room code
+            c_g1 = net_client.GameClient()
+            c_g2 = net_client.GameClient()
+            self._clients.extend([c_g1, c_g2])
+            w_g1 = c_g1.connect(info["room_code"], "Bob", timeout=4.0)
+            w_g2 = c_g2.connect(info["room_code"], "Cara", timeout=4.0)
+
+            self.assertFalse(w_g1["is_host"])
+            self.assertFalse(w_g2["is_host"])
+            self.assertEqual(w_g1.get("local_room_code", ""), "")
+            self.assertEqual(w_g2.get("local_room_code", ""), "")
+
+            lobby_h = wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: len(e["players"]) == 3)
+            lobby_g1 = wait_for_event(c_g1, "LOBBY_STATE", predicate=lambda e: len(e["players"]) == 3)
+            self.assertTrue(lobby_h["tunnel_active"])
+            self.assertEqual(len(lobby_g1["players"]), 3)
+
+            # Verify broadcast fan-out optimization: relay received broadcast envelopes (not N unicast sends for LOBBY_STATE)
+            bcast_envelopes = [env for env in relay.host_envelopes if env.get("relay") == "broadcast"]
+            self.assertGreaterEqual(len(bcast_envelopes), 1)
+
+            # Start game + move + broadcast across local host and relay guests
+            relay.host_envelopes.clear()
+            c_host.send_start_game()
+            for cli in (c_host, c_g1, c_g2):
+                gs = wait_for_event(cli, "GAME_START", timeout=4.0)
+                self.assertEqual(len(gs["state"]["players"]), 3)
+
+            game_start_bcasts = [
+                env
+                for env in relay.host_envelopes
+                if env.get("relay") == "broadcast" and json.loads(env["data"]).get("type") == "GAME_START"
+            ]
+            game_start_sends = [
+                env
+                for env in relay.host_envelopes
+                if env.get("relay") == "send" and json.loads(env["data"]).get("type") == "GAME_START"
+            ]
+            self.assertEqual(len(game_start_bcasts), 1)
+            self.assertEqual(len(game_start_sends), 0)
+
+            c_g1.send_move("RIGHT")
+            upd = wait_for_event(
+                c_host,
+                "STATE_UPDATE",
+                predicate=lambda e: any(p["player_id"] == w_g1["player_id"] and p["x"] == 1 for p in e.get("players", [])),
+            )
+            self.assertEqual(next(p for p in upd["players"] if p["player_id"] == w_g1["player_id"])["x"], 1)
+
+            # Guest disconnects -> peer_close removes player cleanly
+            c_g2.close()
+            upd_after_drop = wait_for_event(
+                c_host,
+                "STATE_UPDATE",
+                predicate=lambda e: len(e.get("players", [])) == 2,
+                timeout=3.0,
+            )
+            remaining_ids = {p["player_id"] for p in upd_after_drop["players"]}
+            self.assertNotIn(w_g2["player_id"], remaining_ids)
+
+    def test_relay_guest_cannot_spoof_is_host_even_with_host_secret(self) -> None:
+        relay = self._start_relay()
+        with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": relay.base_url}):
+            host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host)
+            info = host.start(timeout=5.0)
+
+            # Relay guest connects BEFORE real host and even supplies the exact host_secret -> MUST NOT get is_host=True
+            spoof_guest = net_client.GameClient()
+            self._clients.append(spoof_guest)
+            w_spoof = spoof_guest.connect(
+                info["room_code"],
+                "Alice",
+                host_secret=info["host_secret"],
+                timeout=4.0,
+            )
+            self.assertFalse(w_spoof["is_host"])
+            self.assertEqual(w_spoof.get("local_room_code", ""), "")
+
+            spoof_guest.send_start_game()
+            err = wait_for_event(spoof_guest, "ERROR", timeout=3.0)
+            self.assertEqual(err["error"]["code"], "FORBIDDEN")
+
+            # Real host connects on 127.0.0.1 with host_secret -> gets is_host=True
+            c_host = net_client.GameClient()
+            self._clients.append(c_host)
+            w_host = c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+            self.assertTrue(w_host["is_host"])
+
+    def test_relay_broadcast_targets_only_authenticated_cids(self) -> None:
+        """Regression test: unauthenticated relay guests must never receive broadcasts before WELCOME."""
+        relay = self._start_relay()
+        with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": relay.base_url}):
+            host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host)
+            info = host.start(timeout=5.0)
+
+            c_host = net_client.GameClient()
+            c_g1 = net_client.GameClient()
+            self._clients.extend([c_host, c_g1])
+            c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+            c_g1.connect(info["room_code"], "Bob", timeout=4.0)
+            wait_for_event(c_g1, "LOBBY_STATE", predicate=lambda e: len(e["players"]) == 2)
+
+            async def connect_unauth_during_broadcast() -> dict[str, Any]:
+                async with ws_connect(info["ws_url"], proxy=None) as unauth_ws:
+                    # Wait briefly so peer_open reaches host while unauth_ws has NOT sent JOIN yet
+                    await asyncio.sleep(0.08)
+                    relay.host_envelopes.clear()
+
+                    # Trigger a LOBBY_STATE broadcast while unauth_ws is unauthenticated
+                    c_host.send_update_settings(
+                        {
+                            "gamemode": protocol.MODE_TILES,
+                            "grid_size": 30,
+                            "density_mode": protocol.DENSITY_SPARSE,
+                            "duration_sec": 120,
+                        }
+                    )
+                    await asyncio.to_thread(
+                        wait_for_event,
+                        c_g1,
+                        "LOBBY_STATE",
+                        3.0,
+                        lambda e: e["settings"]["grid_size"] == 30,
+                    )
+
+                    # Verify the broadcast envelope explicitly listed only the 1 authenticated relay cid
+                    bcasts = [
+                        env
+                        for env in relay.host_envelopes
+                        if env.get("relay") == "broadcast"
+                        and json.loads(env["data"]).get("type") == "LOBBY_STATE"
+                        and json.loads(env["data"])["settings"]["grid_size"] == 30
+                    ]
+                    self.assertEqual(len(bcasts), 1)
+                    self.assertIsInstance(bcasts[0].get("cids"), list)
+                    self.assertEqual(len(bcasts[0]["cids"]), 1)
+
+                    # Now send JOIN on unauth_ws; its very first frame MUST be WELCOME (not LOBBY_STATE)
+                    await unauth_ws.send(
+                        protocol.encode_packet({"type": "JOIN", "username": "Cara", "token": info["token"]})
+                    )
+                    first_raw = await asyncio.wait_for(unauth_ws.recv(), timeout=3.0)
+                    return protocol.parse_packet(first_raw, protocol.ALLOWED_SERVER_TYPES)
+
+            first_pkt = asyncio.run(connect_unauth_during_broadcast())
+            self.assertEqual(first_pkt["type"], "WELCOME")
+            self.assertFalse(first_pkt["is_host"])
+
+    def test_relay_unexpected_drop_in_lobby_notifies_host_and_cleans_up_peers(self) -> None:
+        relay = self._start_relay()
+        with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": relay.base_url}):
+            host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host)
+            info = host.start(timeout=5.0)
+
+            c_host = net_client.GameClient()
+            c_guest = net_client.GameClient()
+            self._clients.extend([c_host, c_guest])
+            c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+            c_guest.connect(info["room_code"], "Bob", timeout=4.0)
+            wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: len(e["players"]) == 2 and e.get("tunnel_active") is True)
+
+            # Drop host's relay WS unexpectedly
+            relay.drop_host(host.relay_room_id)
+
+            lobby_after: dict[str, Any] | None = None
+            err_after: dict[str, Any] | None = None
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and (lobby_after is None or err_after is None):
+                for evt in c_host.poll_events():
+                    if evt.get("type") == "LOBBY_STATE" and evt.get("tunnel_active") is False:
+                        lobby_after = evt
+                    elif evt.get("type") == "ERROR" and evt.get("error", {}).get("code") == "TUNNEL_CLOSED":
+                        err_after = evt
+                if lobby_after is None or err_after is None:
+                    time.sleep(0.01)
+
+            self.assertIsNotNone(lobby_after)
+            self.assertIsNotNone(err_after)
+            assert lobby_after is not None and err_after is not None
+            self.assertFalse(host.tunnel_active)
+            self.assertEqual(host.room_code, host.local_room_code)
+            self.assertEqual(lobby_after["room_code"], host.local_room_code)
+            self.assertEqual(len(lobby_after["players"]), 1)
+            self.assertIn("relay", err_after["error"]["message"].lower())
+
+    def test_relay_mid_game_drop_queues_tunnel_closed_for_return_lobby(self) -> None:
+        relay = self._start_relay()
+        with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": relay.base_url}):
+            host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host)
+            info = host.start(timeout=5.0)
+
+            c_host = net_client.GameClient()
+            c_local_guest = net_client.GameClient()
+            c_relay_guest = net_client.GameClient()
+            self._clients.extend([c_host, c_local_guest, c_relay_guest])
+            c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+            c_local_guest.connect(info["local_ws_url"], "Bob", token=info["token"])
+            c_relay_guest.connect(info["room_code"], "Cara", timeout=4.0)
+            wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: len(e["players"]) == 3)
+
+            c_host.send_start_game()
+            wait_for_event(c_host, "GAME_START")
+            self.assertEqual(host.state, "IN_GAME")
+            c_host.poll_events()
+
+            # Drop relay mid-match -> tunnel_active flips False and notice is deferred until RETURN_LOBBY
+            relay.drop_host(host.relay_room_id)
+
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and (host.tunnel_active or not host._tunnel_lost_notice_pending):
+                time.sleep(0.01)
+
+            self.assertFalse(host.tunnel_active)
+            self.assertEqual(host.room_code, host.local_room_code)
+            self.assertTrue(host._tunnel_lost_notice_pending)
+
+            # Returning to lobby delivers updated LOBBY_STATE + TUNNEL_CLOSED notice once
+            c_host.poll_events()
+            c_host.send_return_lobby()
+
+            lobby_after: dict[str, Any] | None = None
+            err_after: dict[str, Any] | None = None
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and (lobby_after is None or err_after is None):
+                for evt in c_host.poll_events():
+                    if evt.get("type") == "LOBBY_STATE" and evt.get("tunnel_active") is False:
+                        lobby_after = evt
+                    elif evt.get("type") == "ERROR" and evt.get("error", {}).get("code") == "TUNNEL_CLOSED":
+                        err_after = evt
+                if lobby_after is None or err_after is None:
+                    time.sleep(0.01)
+
+            self.assertIsNotNone(lobby_after)
+            self.assertIsNotNone(err_after)
+            assert lobby_after is not None and err_after is not None
+            self.assertEqual(lobby_after["room_code"], host.local_room_code)
+            self.assertFalse(host._tunnel_lost_notice_pending)
+
+            # Subsequent RETURN_LOBBY does not re-send duplicate TUNNEL_CLOSED notice
+            c_host.send_return_lobby()
+            wait_for_event(c_host, "LOBBY_STATE")
+            time.sleep(0.05)
+            self.assertFalse(
+                any(e.get("type") == "ERROR" and e.get("error", {}).get("code") == "TUNNEL_CLOSED" for e in c_host.poll_events())
+            )
+
+    def test_client_relay_http_error_mapping_404_429_403(self) -> None:
+        relay = self._start_relay(max_guests=1)
+        with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": relay.base_url}):
+            # 404: Room not found / host offline
+            c_404 = net_client.GameClient()
+            self._clients.append(c_404)
+            with self.assertRaises(protocol.ProtocolError) as ctx_404:
+                c_404.connect("MB2-234567", "Bob", timeout=3.0)
+            self.assertEqual(ctx_404.exception.code, "ROOM_NOT_FOUND")
+            self.assertIn("not found", ctx_404.exception.message.lower())
+
+            # Start host and fill the 1-guest mock relay to trigger HTTP 429
+            host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host)
+            info = host.start(timeout=5.0)
+
+            c_ok = net_client.GameClient()
+            self._clients.append(c_ok)
+            c_ok.connect(info["room_code"], "Bob", timeout=3.0)
+
+            c_429 = net_client.GameClient()
+            self._clients.append(c_429)
+            with self.assertRaises(protocol.ProtocolError) as ctx_429:
+                c_429.connect(info["room_code"], "Cara", timeout=3.0)
+            self.assertEqual(ctx_429.exception.code, "ROOM_FULL")
+            self.assertIn("full", ctx_429.exception.message.lower())
+
+            # 403: Origin rejected by relay
+            relay.force_guest_status = 403
+            c_403 = net_client.GameClient()
+            self._clients.append(c_403)
+            with self.assertRaises(protocol.ProtocolError) as ctx_403:
+                c_403.connect(info["room_code"], "Dan", timeout=3.0)
+            self.assertEqual(ctx_403.exception.code, "ORIGIN_REJECTED")
+            self.assertIn("rejected", ctx_403.exception.message.lower())
+
+    def test_host_relay_unreachable_fails_open_to_local_mbl(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_sock:
+            probe_sock.bind(("127.0.0.1", 0))
+            dead_port = probe_sock.getsockname()[1]
+        with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": f"ws://127.0.0.1:{dead_port}"}):
+            host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
+            self._hosts.append(host)
+            info = host.start(timeout=2.0)
+
+        self.assertFalse(info["tunnel_active"])
+        self.assertTrue(info["room_code"].startswith("MBL-"))
+        self.assertEqual(info["room_code"], info["local_room_code"])
 
 
 if __name__ == "__main__":

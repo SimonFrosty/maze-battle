@@ -1,0 +1,343 @@
+import { DurableObject } from "cloudflare:workers";
+
+const SERVICE_NAME = "maze-battle-relay";
+const VERSION = "1.3.11";
+
+// Uppercase 6-char Crockford Base32 (excludes I, L, O, U)
+const ROOM_ID_RE = /^[0-9A-HJKMNP-TV-Z]{6}$/;
+
+// Allowed browser Origin values (absent Origin header is allowed for desktop clients)
+const ALLOWED_ORIGIN_RE =
+  /^(?:https:\/\/simonfrosty\.github\.io|http:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?|null)$/;
+
+const MIN_HOST_SECRET_LEN = 16;
+const MAX_HOST_SECRET_LEN = 128;
+const MAX_GUESTS = 12;
+const MAX_GUEST_BYTES = 4096;
+const MAX_HOST_BYTES = 1048576; // 1 MB
+const GUEST_RATE_LIMIT_MAX = 120;
+const GUEST_RATE_LIMIT_WINDOW_MS = 1000;
+const MAX_CLOSE_REASON_BYTES = 123;
+
+const textEncoder = new TextEncoder();
+
+function isAllowedOrigin(origin) {
+  return ALLOWED_ORIGIN_RE.test(origin);
+}
+
+function isValidKickCloseCode(code) {
+  return Number.isInteger(code) && (code === 1000 || (code >= 4000 && code <= 4999));
+}
+
+function truncateUtf8(str, maxBytes) {
+  if (typeof str !== "string" || str.length === 0) return "";
+  if (textEncoder.encode(str).byteLength <= maxBytes) return str;
+
+  let out = "";
+  let bytes = 0;
+  for (const ch of str) {
+    const chBytes = textEncoder.encode(ch).byteLength;
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
+export class MazeRoom extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    /** @type {Map<string, number[]>} */
+    this.guestRateWindows = new Map();
+    /** @type {Set<string>} */
+    this.closedGuestCids = new Set();
+  }
+
+  async fetch(request) {
+    const upgrade = request.headers.get("Upgrade");
+    if (!upgrade || upgrade.toLowerCase() !== "websocket") {
+      return new Response("Expected Upgrade: websocket", { status: 426 });
+    }
+
+    const url = new URL(request.url);
+    const role = url.searchParams.get("role");
+
+    if (role === "host") {
+      return this.#handleHostUpgrade(request);
+    }
+    return this.#handleGuestUpgrade();
+  }
+
+  #handleHostUpgrade(request) {
+    const secret = request.headers.get("X-Host-Secret") ?? "";
+    if (secret.length < MIN_HOST_SECRET_LEN || secret.length > MAX_HOST_SECRET_LEN) {
+      return new Response("Unauthorized: invalid X-Host-Secret", { status: 401 });
+    }
+
+    if (this.ctx.getWebSockets("host").length > 0) {
+      return new Response("Conflict: host already connected", { status: 409 });
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+
+    this.ctx.acceptWebSocket(server, ["host"]);
+    server.serializeAttachment({ role: "host" });
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  #handleGuestUpgrade() {
+    const hosts = this.ctx.getWebSockets("host");
+    if (hosts.length !== 1) {
+      return new Response("Room not found or host offline", { status: 404 });
+    }
+
+    if (this.ctx.getWebSockets("guest").length >= MAX_GUESTS) {
+      return new Response("Room relay is full", { status: 429 });
+    }
+
+    let cid = crypto.randomUUID().slice(0, 8);
+    while (this.ctx.getWebSockets(`cid:${cid}`).length > 0) {
+      cid = crypto.randomUUID().slice(0, 8);
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+
+    this.ctx.acceptWebSocket(server, ["guest", `cid:${cid}`]);
+    server.serializeAttachment({ role: "guest", cid });
+
+    try {
+      hosts[0].send(JSON.stringify({ relay: "peer_open", cid }));
+    } catch {
+      this.#safeClose(server, 1001, "Host offline");
+      return new Response("Room not found or host offline", { status: 404 });
+    }
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, message) {
+    const meta = ws.deserializeAttachment?.();
+    if (!meta || !meta.role) return;
+
+    if (typeof message !== "string") {
+      if (meta.role === "guest" && typeof meta.cid === "string") {
+        this.#safeClose(ws, 1003, "Text frames only");
+        this.#notifyGuestClosed(meta.cid);
+      }
+      return;
+    }
+
+    if (meta.role === "guest") {
+      this.#handleGuestMessage(ws, meta.cid, message);
+    } else if (meta.role === "host") {
+      this.#handleHostMessage(ws, message);
+    }
+  }
+
+  async webSocketClose(ws, code, reason) {
+    const closeCode =
+      Number.isInteger(code) && code !== 1005 && code !== 1006 && code !== 1015
+        ? code
+        : 1000;
+    this.#safeClose(ws, closeCode, truncateUtf8(reason, MAX_CLOSE_REASON_BYTES));
+    this.#handleDisconnect(ws);
+  }
+
+  async webSocketError(ws) {
+    this.#safeClose(ws, 1011, "WebSocket error");
+    this.#handleDisconnect(ws);
+  }
+
+  #handleGuestMessage(ws, cid, message) {
+    if (typeof cid !== "string" || cid.length === 0) return;
+
+    const byteLength = textEncoder.encode(message).byteLength;
+    if (byteLength > MAX_GUEST_BYTES) {
+      this.#safeClose(ws, 1009, "Message too large");
+      this.#notifyGuestClosed(cid);
+      return;
+    }
+
+    const now = Date.now();
+    let timestamps = this.guestRateWindows.get(cid);
+    if (!timestamps) {
+      timestamps = [];
+      this.guestRateWindows.set(cid, timestamps);
+    }
+
+    const cutoff = now - GUEST_RATE_LIMIT_WINDOW_MS;
+    while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+      timestamps.shift();
+    }
+
+    if (timestamps.length >= GUEST_RATE_LIMIT_MAX) {
+      this.#safeClose(ws, 1008, "Rate limit exceeded");
+      this.#notifyGuestClosed(cid);
+      return;
+    }
+    timestamps.push(now);
+
+    const hostWs = this.ctx.getWebSockets("host")[0];
+    if (!hostWs) {
+      this.#safeClose(ws, 1001, "Host closed room");
+      return;
+    }
+
+    try {
+      hostWs.send(JSON.stringify({ relay: "peer_msg", cid, data: message }));
+    } catch {
+      // Ignore send errors if host is closing
+    }
+  }
+
+  #handleHostMessage(ws, message) {
+    const byteLength = textEncoder.encode(message).byteLength;
+    if (byteLength > MAX_HOST_BYTES) return;
+
+    let payload;
+    try {
+      payload = JSON.parse(message);
+    } catch {
+      return;
+    }
+    if (!payload || typeof payload !== "object") return;
+
+    switch (payload.relay) {
+      case "send": {
+        if (typeof payload.cid !== "string" || payload.cid.length === 0) return;
+        if (typeof payload.data !== "string") return;
+        for (const guestWs of this.ctx.getWebSockets(`cid:${payload.cid}`)) {
+          try {
+            guestWs.send(payload.data);
+          } catch {
+            // Ignore per-socket errors
+          }
+        }
+        break;
+      }
+
+      case "broadcast": {
+        if (typeof payload.data !== "string") return;
+        const allowedCids = Array.isArray(payload.cids) ? new Set(payload.cids) : null;
+        for (const guestWs of this.ctx.getWebSockets("guest")) {
+          if (allowedCids) {
+            const guestMeta = guestWs.deserializeAttachment?.();
+            if (!guestMeta || !allowedCids.has(guestMeta.cid)) continue;
+          }
+          try {
+            guestWs.send(payload.data);
+          } catch {
+            // One broken guest must never block others
+          }
+        }
+        break;
+      }
+
+      case "kick": {
+        if (typeof payload.cid !== "string" || payload.cid.length === 0) return;
+        const code = isValidKickCloseCode(payload.code) ? payload.code : 4000;
+        const reason = truncateUtf8(payload.reason, MAX_CLOSE_REASON_BYTES);
+        for (const guestWs of this.ctx.getWebSockets(`cid:${payload.cid}`)) {
+          this.#safeClose(guestWs, code, reason);
+        }
+        break;
+      }
+
+      case "ping": {
+        try {
+          ws.send(JSON.stringify({ relay: "pong" }));
+        } catch {
+          // Ignore if host socket already closed
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  #handleDisconnect(ws) {
+    const meta = ws.deserializeAttachment?.();
+    if (!meta || !meta.role) return;
+
+    if (meta.role === "guest" && typeof meta.cid === "string") {
+      this.#notifyGuestClosed(meta.cid);
+    } else if (meta.role === "host") {
+      for (const guestWs of this.ctx.getWebSockets("guest")) {
+        this.#safeClose(guestWs, 1001, "Host closed room");
+      }
+      this.guestRateWindows.clear();
+      this.closedGuestCids.clear();
+    }
+  }
+
+  #notifyGuestClosed(cid) {
+    if (this.closedGuestCids.has(cid)) return;
+    if (this.closedGuestCids.size >= 512) {
+      const oldest = this.closedGuestCids.values().next().value;
+      this.closedGuestCids.delete(oldest);
+    }
+    this.closedGuestCids.add(cid);
+    this.guestRateWindows.delete(cid);
+
+    const hostWs = this.ctx.getWebSockets("host")[0];
+    if (hostWs) {
+      try {
+        hostWs.send(JSON.stringify({ relay: "peer_close", cid }));
+      } catch {
+        // Ignore if host is already closing
+      }
+    }
+  }
+
+  #safeClose(ws, code, reason) {
+    try {
+      ws.close(code, reason);
+    } catch {
+      // Ignore close errors on already-closed sockets
+    }
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+
+    if (request.method === "GET" && url.pathname === "/health") {
+      return Response.json(
+        { ok: true, service: SERVICE_NAME, version: VERSION },
+        { status: 200 }
+      );
+    }
+
+    if (url.pathname.startsWith("/room/")) {
+      if (request.method !== "GET") {
+        return new Response("Method Not Allowed", { status: 405 });
+      }
+
+      const roomId = url.pathname.slice("/room/".length);
+      if (!ROOM_ID_RE.test(roomId)) {
+        return new Response("Invalid room ID", { status: 400 });
+      }
+
+      const origin = request.headers.get("Origin");
+      if (origin !== null && !isAllowedOrigin(origin)) {
+        return new Response("Forbidden origin", { status: 403 });
+      }
+
+      const upgrade = request.headers.get("Upgrade");
+      if (!upgrade || upgrade.toLowerCase() !== "websocket") {
+        return new Response("Expected Upgrade: websocket", { status: 426 });
+      }
+
+      const id = env.MAZE_ROOMS.idFromName(roomId);
+      return env.MAZE_ROOMS.get(id).fetch(request);
+    }
+
+    return new Response("Not Found", { status: 404 });
+  },
+};

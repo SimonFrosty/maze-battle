@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.11] - 2026-12-30
+
+### Added
+- **Permanent Cloudflare Workers + SQLite Durable Objects WebSocket Relay (`workers/relay/`, `protocol.py`, `net_host.py`, `net_client.py`, `ui_app.py`, `docs/index.html`):**
+  - Replaced ephemeral `trycloudflare.com` Quick Tunnels (`cloudflared.exe`) as the default public transport with a permanent `$0` free-tier Cloudflare Worker + SQLite-backed `MazeRoom` Durable Object using the WebSocket Hibernation API (`wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev`).
+  - Added short 6-character Crockford Base32 room codes (**`MB2-XXXXXX`**) with lookalike normalization (`I`/`L` → `1`, `O` → `0`) across Desktop and Web, reducing room creation to **`~0.5s`** with zero per-room DNS provisioning and zero `cloudflared.exe` required for hosts or friends.
+  - Host PC remains 100% authoritative (`maze_engine.py` and `ground_defense_engine.py` untouched) with a `0 ms` localhost fast-path (`127.0.0.1`) for the host's own window, single-envelope authenticated `cids`-scoped `broadcast` fan-out, and automatic `MBL-` local LAN fallback when offline (preserving `MB1-` client-side decode compatibility).
+  - Security guardrails on the relay: Origin allowlist (`https://simonfrosty.github.io`, `localhost`, `127.0.0.1`, `null`, desktop clients), `X-Host-Secret` host ownership (`401`/`409` anti-spoof, relay peers can never claim `is_host=True`), guest capacity cap (`12`, `429`), `4 KB` guest / `1 MB` host size limits, `120 msg/s` guest rate limit (`1008`), reciprocal WebSocket close handshake, and clean `404`/`429`/`403` client error messages.
+
+### Changed
+- **Zero-`cloudflared` Setup (`setup.ps1`, `ui_app.py`, `docs/index.html`):** Removed `cloudflared.exe` download/install from `setup.ps1`, updated Desktop and Web Title/Lobby copy and `MB2-XXXXXX` placeholders, and updated HTTPS mixed-content hints to reference `MB2-` relay codes.
+
 ## [1.3.10] - 2026-12-30
 
 ### Changed

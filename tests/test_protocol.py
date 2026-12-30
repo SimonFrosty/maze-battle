@@ -1,5 +1,7 @@
 import json
+import os
 import unittest
+from unittest import mock
 
 import protocol
 
@@ -28,6 +30,89 @@ class ProtocolContractTests(unittest.TestCase):
                 with self.assertRaises(protocol.ProtocolError) as ctx:
                     protocol.decode_room_code(bad)
                 self.assertEqual(ctx.exception.code, "INVALID_ROOM_CODE")
+        with self.assertRaises(protocol.ProtocolError) as ctx:
+            protocol.decode_room_code("UNKNOWN-123456")
+        self.assertIn("MB2-", ctx.exception.message)
+        self.assertIn("MB1-", ctx.exception.message)
+        self.assertIn("MBL-", ctx.exception.message)
+
+    def test_generate_mb2_room_id_format_and_alphabet(self):
+        self.assertEqual(len(protocol.MB2_ALPHABET), 32)
+        self.assertEqual(protocol.MB2_ROOM_ID_LEN, 6)
+        forbidden = set("ILOU")
+        self.assertTrue(forbidden.isdisjoint(protocol.MB2_ALPHABET))
+        for _ in range(200):
+            room_id = protocol.generate_mb2_room_id()
+            self.assertEqual(len(room_id), 6)
+            self.assertTrue(all(ch in protocol.MB2_ALPHABET for ch in room_id))
+            self.assertTrue(forbidden.isdisjoint(room_id))
+
+    def test_relay_room_code_roundtrip_and_lookalike_normalization(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MAZE_BATTLE_RELAY_URL", None)
+            room_id = protocol.generate_mb2_room_id()
+            code = protocol.encode_relay_room_code(room_id)
+            self.assertEqual(code, f"MB2-{room_id}")
+
+            parsed = protocol.decode_room_code(code)
+            self.assertEqual(parsed["kind"], "relay")
+            self.assertEqual(parsed["room_code"], f"MB2-{room_id}")
+            self.assertEqual(parsed["room_id"], room_id)
+            self.assertEqual(parsed["ws_url"], f"{protocol.DEFAULT_RELAY_URL}/room/{room_id}")
+            self.assertEqual(parsed["token"], room_id)
+
+            # Lowercase prefix + Crockford lookalikes I/L -> 1, O -> 0 + whitespace
+            norm = protocol.decode_room_code("  mb2-i1lo23  ")
+            self.assertEqual(norm["kind"], "relay")
+            self.assertEqual(norm["room_code"], "MB2-111023")
+            self.assertEqual(norm["room_id"], "111023")
+            self.assertEqual(norm["token"], "111023")
+            self.assertEqual(norm["ws_url"], f"{protocol.DEFAULT_RELAY_URL}/room/111023")
+
+            # encode_relay_room_code also normalizes lookalikes
+            self.assertEqual(protocol.encode_relay_room_code("i1lo23"), "MB2-111023")
+
+        # Invalid lengths and disallowed characters (including 'U') rejected
+        for bad in ("MB2-", "MB2-12345", "MB2-1234567", "MB2-12345U", "MB2-12345!", "MB2-123 45"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(protocol.ProtocolError) as ctx:
+                    protocol.decode_room_code(bad)
+                self.assertEqual(ctx.exception.code, "INVALID_ROOM_CODE")
+
+    def test_relay_url_env_override_and_validation(self):
+        with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": "ws://127.0.0.1:8787/"}):
+            self.assertEqual(protocol.get_relay_base_url(), "ws://127.0.0.1:8787")
+            parsed = protocol.decode_room_code("MB2-7K9P2M")
+            self.assertEqual(parsed["ws_url"], "ws://127.0.0.1:8787/room/7K9P2M")
+
+        for bad_url in ("http://127.0.0.1:8787", "https://relay.example.com", "wss://", "not-a-url"):
+            with self.subTest(bad_url=bad_url):
+                with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": bad_url}):
+                    with self.assertRaises(protocol.ProtocolError) as ctx:
+                        protocol.get_relay_base_url()
+                    self.assertEqual(ctx.exception.code, "INVALID_RELAY_URL")
+
+    def test_join_packet_accepts_mb2_and_hex_tokens(self):
+        mb2_token = protocol.generate_mb2_room_id()
+        pkt_mb2 = protocol.parse_packet(
+            json.dumps({"type": "JOIN", "username": "Alice", "token": mb2_token}),
+            protocol.ALLOWED_CLIENT_TYPES,
+        )
+        self.assertEqual(pkt_mb2["token"], mb2_token)
+
+        hex_token = protocol.generate_room_token()
+        pkt_hex = protocol.parse_packet(
+            json.dumps({"type": "JOIN", "username": "Bob", "token": hex_token}),
+            protocol.ALLOWED_CLIENT_TYPES,
+        )
+        self.assertEqual(pkt_hex["token"], hex_token)
+
+        with self.assertRaises(protocol.ProtocolError) as ctx:
+            protocol.parse_packet(
+                json.dumps({"type": "JOIN", "username": "Eve", "token": "SHORT"}),
+                protocol.ALLOWED_CLIENT_TYPES,
+            )
+        self.assertEqual(ctx.exception.code, "AUTH_FAILED")
 
     def test_sanitize_username_enforces_bounds(self):
         self.assertEqual(protocol.sanitize_username("  Alice_01  "), "Alice_01")

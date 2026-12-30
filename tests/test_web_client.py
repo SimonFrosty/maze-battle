@@ -894,7 +894,8 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_3_10_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_3_11_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.3.10", self.html, "Stale v1.3.10 string still present in docs/index.html")
         self.assertNotIn("v1.3.9", self.html, "Stale v1.3.9 string still present in docs/index.html")
         self.assertNotIn("v1.3.8", self.html, "Stale v1.3.8 string still present in docs/index.html")
         self.assertNotIn("v1.3.7", self.html, "Stale v1.3.7 string still present in docs/index.html")
@@ -902,8 +903,10 @@ class WebClientTests(unittest.TestCase):
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.10</title>", self.html)
-        self.assertIn("WEB CLIENT v1.3.10", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.11</title>", self.html)
+        self.assertIn("WEB CLIENT v1.3.11", self.html)
+        self.assertIn("WEB CLIENT v1.3.11 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
+        self.assertIn('placeholder="MB2-XXXXXX"', self.html)
 
         res = _run_node_eval(
             self.html,
@@ -1001,7 +1004,7 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.3.10")
+        self.assertEqual(res["appVersion"], "v1.3.11")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 2.5, "MEDIUM": 3.5, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
@@ -2472,6 +2475,109 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["pulsesLegacyFmt"], "2/s @ 3 | ACT 4")
         self.assertEqual(res["spawnGlobalFmt"], "E 4.2s | A 1.8s")
         self.assertEqual(res["spawnLegacyFmt"], "E 3.5s | A 1.3s")
+
+    def test_mb2_relay_room_code_decode_normalization_and_legacy_compat(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const tryDecode = (raw) => {
+              try {
+                return { ok: true, value: decodeRoomCode(raw) };
+              } catch (err) {
+                return { ok: false, error: err.message };
+              }
+            };
+
+            const mb2Clean = tryDecode("MB2-K7P9QM");
+            const mb2Lookalike = tryDecode("  mb2-i1lo23  ");
+            const mb2Short = tryDecode("MB2-K7P9");
+            const mb2Long = tryDecode("MB2-K7P9QMA");
+            const mb2InvalidU = tryDecode("MB2-K7P9QU");
+            const badPrefix = tryDecode("XYZ-123456");
+
+            const mb1 = tryDecode("MB1-fast-cat-ABCDEF123456");
+            const mbl = tryDecode("MBL-127.0.0.1:8765-ABCDEF123456");
+
+            // Safe ?relay= override tests
+            window.location.search = "?relay=ws://127.0.0.1:8787/";
+            const relayLocalOverride = decodeRoomCode("MB2-K7P9QM").wsUrl;
+
+            window.location.search = "?relay=wss://custom-relay.example.com/v1/";
+            const relayWssOverride = decodeRoomCode("MB2-K7P9QM").wsUrl;
+
+            window.location.search = "?relay=ws://evil.example.com:8787";
+            const relayUnsafeWsRejected = decodeRoomCode("MB2-K7P9QM").wsUrl;
+
+            window.location.search = "?relay=wss://user:pass@relay.example.com";
+            const relayCredsRejected = decodeRoomCode("MB2-K7P9QM").wsUrl;
+
+            window.location.search = "";
+
+            return {
+              defaultRelayUrl: DEFAULT_RELAY_URL,
+              mb2Alphabet: MB2_ALPHABET,
+              mb2RoomIdLen: MB2_ROOM_ID_LEN,
+              mb2Clean,
+              mb2Lookalike,
+              mb2Short,
+              mb2Long,
+              mb2InvalidU,
+              badPrefix,
+              mb1,
+              mbl,
+              relayLocalOverride,
+              relayWssOverride,
+              relayUnsafeWsRejected,
+              relayCredsRejected,
+            };
+            """,
+        )
+        self.assertEqual(res["defaultRelayUrl"], "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev")
+        self.assertEqual(res["mb2Alphabet"], "0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+        self.assertEqual(res["mb2RoomIdLen"], 6)
+
+        self.assertTrue(res["mb2Clean"]["ok"])
+        self.assertEqual(
+            res["mb2Clean"]["value"],
+            {
+                "kind": "relay",
+                "roomCode": "MB2-K7P9QM",
+                "roomId": "K7P9QM",
+                "wsUrl": "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev/room/K7P9QM",
+                "token": "K7P9QM",
+            },
+        )
+
+        self.assertTrue(res["mb2Lookalike"]["ok"])
+        self.assertEqual(res["mb2Lookalike"]["value"]["kind"], "relay")
+        self.assertEqual(res["mb2Lookalike"]["value"]["roomCode"], "MB2-111023")
+        self.assertEqual(res["mb2Lookalike"]["value"]["roomId"], "111023")
+        self.assertEqual(res["mb2Lookalike"]["value"]["token"], "111023")
+        self.assertEqual(res["mb2Lookalike"]["value"]["wsUrl"], "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev/room/111023")
+
+        for bad_key in ("mb2Short", "mb2Long", "mb2InvalidU"):
+            self.assertFalse(res[bad_key]["ok"], f"{bad_key} should fail decode")
+            self.assertIn("Crockford Base32", res[bad_key]["error"])
+
+        self.assertFalse(res["badPrefix"]["ok"])
+        self.assertIn("MB2-", res["badPrefix"]["error"])
+        self.assertIn("MB1-", res["badPrefix"]["error"])
+        self.assertIn("MBL-", res["badPrefix"]["error"])
+
+        self.assertTrue(res["mb1"]["ok"])
+        self.assertEqual(res["mb1"]["value"]["kind"], "tunnel")
+        self.assertEqual(res["mb1"]["value"]["wsUrl"], "wss://fast-cat.trycloudflare.com")
+        self.assertEqual(res["mb1"]["value"]["token"], "ABCDEF123456")
+
+        self.assertTrue(res["mbl"]["ok"])
+        self.assertEqual(res["mbl"]["value"]["kind"], "local")
+        self.assertEqual(res["mbl"]["value"]["wsUrl"], "ws://127.0.0.1:8765")
+        self.assertEqual(res["mbl"]["value"]["token"], "ABCDEF123456")
+
+        self.assertEqual(res["relayLocalOverride"], "ws://127.0.0.1:8787/room/K7P9QM")
+        self.assertEqual(res["relayWssOverride"], "wss://custom-relay.example.com/v1/room/K7P9QM")
+        self.assertEqual(res["relayUnsafeWsRejected"], "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev/room/K7P9QM")
+        self.assertEqual(res["relayCredsRejected"], "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev/room/K7P9QM")
 
 
 if __name__ == "__main__":

@@ -4,10 +4,12 @@ from __future__ import annotations
 import hmac
 import json
 import math
+import os
 from pathlib import Path
 import re
 import secrets
 from typing import Any
+from urllib.parse import urlparse
 
 PROTOCOL_VERSION = 1
 MAX_PACKET_BYTES = 4096
@@ -179,6 +181,12 @@ _TOKEN_RE = re.compile(r"^[A-Z0-9]{6,32}$")
 _HOST_RE = re.compile(r"^[A-Za-z0-9.\-]+$")
 _TRYCF_URL_RE = re.compile(r"(?:https?|wss?)://([a-z0-9\-]+)\.trycloudflare\.com", re.IGNORECASE)
 
+DEFAULT_RELAY_URL = "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev"
+MB2_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+MB2_ROOM_ID_LEN = 6
+_MB2_ALPHABET_SET = frozenset(MB2_ALPHABET)
+_MB2_LOOKALIKE_TABLE = str.maketrans({"I": "1", "L": "1", "O": "0"})
+
 
 class ProtocolError(ValueError):
     """Consistent structured error raised at protocol and input boundaries."""
@@ -203,6 +211,37 @@ def verify_room_token(expected: str, provided: str) -> bool:
     return hmac.compare_digest(expected.strip().upper().encode("utf-8"), provided.strip().upper().encode("utf-8"))
 
 
+def get_relay_base_url() -> str:
+    raw = os.environ.get("MAZE_BATTLE_RELAY_URL", "").strip() or DEFAULT_RELAY_URL
+    url = raw.rstrip("/")
+    parsed = urlparse(url)
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ProtocolError("INVALID_RELAY_URL", f"Invalid relay URL port: {url!r}") from exc
+    if parsed.scheme.lower() not in ("ws", "wss") or not parsed.hostname:
+        raise ProtocolError("INVALID_RELAY_URL", "Relay URL must use ws:// or wss:// with a valid hostname.")
+    return url
+
+
+def generate_mb2_room_id() -> str:
+    return "".join(secrets.choice(MB2_ALPHABET) for _ in range(MB2_ROOM_ID_LEN))
+
+
+def normalize_mb2_room_id(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise ProtocolError("INVALID_ROOM_CODE", "Relay room ID must be text.")
+    cleaned = raw.strip().upper().translate(_MB2_LOOKALIKE_TABLE)
+    if len(cleaned) != MB2_ROOM_ID_LEN or any(ch not in _MB2_ALPHABET_SET for ch in cleaned):
+        raise ProtocolError("INVALID_ROOM_CODE", "Relay room ID must be 6 Crockford Base32 characters.")
+    return cleaned
+
+
+def encode_relay_room_code(room_id: str) -> str:
+    norm = normalize_mb2_room_id(room_id)
+    return f"MB2-{norm}"
+
+
 def encode_tunnel_room_code(tunnel_url_or_slug: str, token: str) -> str:
     raw = (tunnel_url_or_slug or "").strip()
     m = _TRYCF_URL_RE.search(raw)
@@ -223,6 +262,16 @@ def encode_local_room_code(host: str, port: int, token: str) -> str:
 
 def decode_room_code(code: str) -> dict[str, Any]:
     raw = (code or "").strip()
+    if raw.upper().startswith("MB2-"):
+        room_id = normalize_mb2_room_id(raw[4:])
+        return {
+            "kind": "relay",
+            "room_code": f"MB2-{room_id}",
+            "room_id": room_id,
+            "ws_url": f"{get_relay_base_url()}/room/{room_id}",
+            "token": room_id,
+        }
+
     if raw.upper().startswith("MB1-"):
         body = raw[4:]
         if "-" not in body:
@@ -262,7 +311,7 @@ def decode_room_code(code: str) -> dict[str, Any]:
             "token": token,
         }
 
-    raise ProtocolError("INVALID_ROOM_CODE", "Room Code must start with MB1- or MBL-.")
+    raise ProtocolError("INVALID_ROOM_CODE", "Room Code must start with MB2-, MB1-, or MBL-.")
 
 
 def sanitize_username(name: str) -> str:

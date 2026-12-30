@@ -2867,7 +2867,7 @@ class HeadlessUIAppTests(unittest.TestCase):
         # 3. Long toast at 840x640 is clamped within window width and passes max_width
         self.app.win_w, self.app.win_h = 840, 640
         self.app.surface = pygame.display.set_mode((840, 640), pygame.RESIZABLE)
-        self.app.status_toast = "TUNNEL_CLOSED: Cloudflare Quick Tunnel unexpectedly disconnected — switch to LOCAL / LAN code or restart host room immediately"
+        self.app.status_toast = "TUNNEL_CLOSED: Cloudflare Relay unexpectedly disconnected — switch to LOCAL / LAN code or restart host room immediately"
         self.app.status_toast_until = 10.0
 
         toast_rects: list[pygame.Rect] = []
@@ -3093,6 +3093,119 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app.render_frame(1.1)
         self.assertIn("CAP 2 \u00b7 0.75s @ 2.5 | ACT 1", drawn_texts)
         self.assertIn("E 7.4s | A 12.0s", drawn_texts)
+
+    def test_mb2_relay_title_lobby_badges_copy_join_and_840x640_bounds(self) -> None:
+        import pygame
+
+        # 1. Title screen at 840x640: Host card copy, MB2-XXXXXX placeholder, error banners, no overflow
+        self.app.win_w, self.app.win_h = 840, 640
+        self.app.surface = pygame.display.set_mode((840, 640), pygame.RESIZABLE)
+        self.app.focused_id = "input_username"  # keep input_room_code unfocused so placeholder renders
+        self.app.room_code_input = ""
+        self.app.error_text = "ROOM_NOT_FOUND: Room MB2-7K9P2Q was not found on relay."
+
+        drawn: list[tuple[str, pygame.Rect]] = []
+        orig_draw_text = self.app._draw_text
+
+        def _spy(text: str, *args, **kwargs):
+            r = orig_draw_text(text, *args, **kwargs)
+            drawn.append((text, r))
+            return r
+
+        self.app._draw_text = _spy  # type: ignore[method-assign]
+        self.app.render_frame(1.0)
+
+        texts = [t for t, _ in drawn]
+        joined_lower = "\n".join(texts).lower()
+        self.assertNotIn("cloudflared", joined_lower)
+        self.assertNotIn("quick tunnel", joined_lower)
+        self.assertIn("Spawns local server +", texts)
+        self.assertIn("short MB2 room code", texts)
+        self.assertIn("(Cloudflare Relay).", texts)
+        self.assertIn("MB2-XXXXXX", texts)
+        self.assertTrue(any("ROOM_NOT_FOUND" in t for t in texts))
+
+        # Verify Host card copy fits inside 840x640 host panel and never overlaps btn_host
+        host_btn = next(c for c in self.app.controls if c.cid == "btn_host")
+        for label in ("Spawns local server +", "short MB2 room code", "(Cloudflare Relay)."):
+            rect = next(r for t, r in drawn if t == label)
+            self.assertGreaterEqual(rect.left, host_btn.rect.left)
+            self.assertLessEqual(rect.right, host_btn.rect.right)
+            self.assertLess(rect.bottom, host_btn.rect.top)
+
+        # Verify error banner text stays inside 840x640 window
+        err_rect = next(r for t, r in drawn if "ROOM_NOT_FOUND" in t)
+        self.assertGreaterEqual(err_rect.left, 24)
+        self.assertLessEqual(err_rect.right, 816)
+
+        # 2. Joining with MB2-, MB1-, and MBL- sets tunnel_active accurately via worker queue
+        for code, expected_tunnel in (
+            ("MB2-7K9P2Q", True),
+            ("MB1-calm-fox-ABCDEF1234567890", True),
+            ("MBL-127.0.0.1:8765-ABCDEF1234567890", False),
+        ):
+            self.app._op_seq += 1
+            self.app._worker_queue.put((self.app._op_seq, "JOIN_OK", (None, code, {})))
+            self.app._drain_worker_queue()
+            self.assertEqual(self.app.room_code, code)
+            self.assertEqual(self.app.tunnel_active, expected_tunnel)
+            self.assertEqual(self.app.screen, "LOBBY")
+
+        # 3. Lobby screen at 840x640: relay active (MB2-7K9P2Q) + copy button
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        self.app._handle_lobby_state(
+            {
+                "type": "LOBBY_STATE",
+                "room_code": "MB2-7K9P2Q",
+                "local_room_code": "MBL-127.0.0.1:8765-ABCDEF1234567890",
+                "tunnel_active": True,
+                "players": [{"player_id": "p1", "username": "Host", "slot": 0, "is_host": True}],
+                "settings": protocol.default_lobby_settings(),
+                "dev_mode": False,
+            }
+        )
+        drawn.clear()
+        self.app.render_frame(2.0)
+        texts = [t for t, _ in drawn]
+        self.assertIn("MB2-7K9P2Q", texts)
+        self.assertIn("[ PUBLIC RELAY ACTIVE ]", texts)
+        self.assertNotIn("cloudflared", "\n".join(texts).lower())
+
+        code_rect = next(r for t, r in drawn if t == "MB2-7K9P2Q")
+        pill_rect = next(r for t, r in drawn if t == "[ PUBLIC RELAY ACTIVE ]")
+        copy_btn = next(c for c in self.app.controls if c.cid == "btn_copy_code")
+        self.assertLess(code_rect.right, pill_rect.left)
+        self.assertFalse(code_rect.colliderect(copy_btn.rect))
+
+        # Clicking copy button copies MB2-7K9P2Q to clipboard
+        self.app._handle_mouse_click(copy_btn.rect.center)
+        self.assertEqual(ui_app.clipboard_get(), "MB2-7K9P2Q")
+
+        # 4. Lobby screen at 840x640: relay offline fallback (MBL-...) badge + no overlap
+        fallback_code = "MBL-192.168.1.42:8765-ABCDEF1234567890"
+        self.app._handle_lobby_state(
+            {
+                "type": "LOBBY_STATE",
+                "room_code": fallback_code,
+                "local_room_code": fallback_code,
+                "tunnel_active": False,
+                "players": [{"player_id": "p1", "username": "Host", "slot": 0, "is_host": True}],
+                "settings": protocol.default_lobby_settings(),
+                "dev_mode": False,
+            }
+        )
+        drawn.clear()
+        self.app.render_frame(3.0)
+        texts = [t for t, _ in drawn]
+        self.assertIn("[ LOCAL LAN ONLY (RELAY OFFLINE) ]", texts)
+        self.assertNotIn("cloudflared", "\n".join(texts).lower())
+
+        fb_code_rect = next(r for t, r in drawn if t.startswith("MBL-192.168."))
+        fb_pill_rect = next(r for t, r in drawn if t == "[ LOCAL LAN ONLY (RELAY OFFLINE) ]")
+        fb_copy_btn = next(c for c in self.app.controls if c.cid == "btn_copy_code")
+        self.assertLess(fb_code_rect.right, fb_pill_rect.left)
+        self.assertFalse(fb_code_rect.colliderect(fb_copy_btn.rect))
 
 
 if __name__ == "__main__":

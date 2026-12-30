@@ -1,4 +1,4 @@
-# Maze Battle (v1.3.10)
+# Maze Battle (v1.3.11)
 
 A stateless top-down 2D multiplayer maze game (**2–6 players** in **Tiles Coloring**, **2–9 players** in **Escape Master**, **1–9 players** co-op in **Ground Defense**, plus upcoming **Bullet Attack** and **Hide and Seek** lobby previews) built with Python 3.12, `pygame-ce`, and `websockets`, plus a zero-install browser edition. Styled with bundled **8-bit pixel fonts** and minimalist retro CLI aesthetics (connected white-line walls, 9 distinct colored player shapes, softer painted trails with standing-tile highlights, an osu!-style animated right-hand live leaderboard, host mid-match `[ ABORT GAME ]`, 3-second animated countdown, red `YOU` spawn callout, DaVinci-style AI/pulse animations, and cascading tile-rip destruction). Supports zero-account overseas play over TLS-encrypted Cloudflare Quick Tunnels (`wss://`) as well as instant Local/LAN rooms.
 
@@ -77,13 +77,14 @@ Type **`DEVELOPER`** while on the Title or Lobby screen (outside active text typ
 |---|---|
 | Run game | `cmd /c "D:\antigravity\maze battle\run.bat"` |
 | Check for updates manually | `cmd /c "D:\antigravity\maze battle\update.bat"` |
-| Run full test suite (158 tests) | `D:\antigravity\shared_env\Scripts\python.exe -m unittest discover -s "D:\antigravity\maze battle\tests" -t "D:\antigravity\maze battle" -p "test_*.py" -v` |
+| Run full test suite (167 Python + 11 Worker tests) | `D:\antigravity\shared_env\Scripts\python.exe -m unittest discover -s "D:\antigravity\maze battle\tests" -t "D:\antigravity\maze battle" -p "test_*.py" -v` & `node --test "D:\antigravity\maze battle\workers\relay\test\relay.test.mjs"` |
 
 ## Architecture
-- `protocol.py` — Room Code (`MB1-` / `MBL-`) codec, 64-bit HMAC token auth, strict `4 KB` finite-JSON packet validator, gamemode catalog, and `VERSION` reader.
+- `protocol.py` — Room Code (`MB2-XXXXXX` Crockford Base32 relay / `MBL-` local / legacy `MB1-`) codec, token auth, strict `4 KB` finite-JSON packet validator, gamemode catalog, and `VERSION` reader.
+- `workers/relay/` — Permanent `$0` Cloudflare Workers + SQLite Durable Objects (`MazeRoom`) WebSocket Hibernation relay (`wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev`) with Origin allowlist, host-secret anti-spoof, capacity/size/rate caps, and `cids`-scoped broadcast fan-out.
 - `maze_engine.py` — Edge-wall maze generators (`V1` planar dual-tree + `V2 (EXP)` low-crossroad pure-DFS recursive backtracker, 100% BFS reachability) and Tiles Coloring / Escape Master engines.
 - `ground_defense_engine.py` — Co-op Ground Defense engine (non-mirrored `35×35+` balanced mazes, O(1) flow fields, per-POI timed leveling, neoplasm pulses, supply-line pruning, combat, and shop economy).
-- `net_host.py` / `net_client.py` — Authoritative 20 Hz `websockets.asyncio` localhost host, `host_secret` privilege separation, Origin allowlist, rate caps, and `cloudflared` Quick Tunnel manager.
+- `net_host.py` / `net_client.py` — Authoritative 20 Hz `websockets.asyncio` localhost host (`0 ms` host fast-path + outbound Cloudflare Worker Relay bridge with `_RelayPeerConnection` adapter and `MBL-` offline fallback), `host_secret` privilege separation, Origin allowlist, and rate caps.
 - `auto_updater.py` / `update.ps1` / `update.bat` — Hardened GitHub release checker & ZipSlip-safe updater with `2.5s` offline fallback, transactional rollback, and dirty-repo guard.
 - `ui_app.py` / `ui_gd_render.py` / `main.py` — 60 FPS CLI/8-bit-styled `pygame` desktop client with cached wall & painted-tile surfaces, Ground Defense renderer, and pre-launch update check.
 - `docs/index.html` — Zero-build HTML5 Canvas + WebSocket browser client served via GitHub Pages with full desktop gameplay, animation, and audio parity.

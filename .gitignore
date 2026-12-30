@@ -12,3 +12,5 @@ cookies.txt
 *.lnk
 tasks/
 SPEC.md
+workers/relay/.wrangler/
+workers/relay/node_modules/
