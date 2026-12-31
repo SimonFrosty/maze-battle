@@ -692,9 +692,9 @@ class NetworkingIntegrationTests(unittest.TestCase):
         )
         self.assertTrue(any(ev.get("kind") == "LASER_FIRED" for ev in upd_shoot["events"]))
 
-        # Grant coins on host match and verify USE_MEDKIT (50Y + 1R) & BUY_ALLY_UNIT (120Y -> 6 Allies) round-trips
+        # Grant coins on host match and verify USE_MEDKIT (100Y + 1R) & BUY_ALLY_UNIT (200Y -> 6 Allies) round-trips
         p1_obj = host.match._players_by_id["p1"]
-        p1_obj.yellow_coins = 200.0
+        p1_obj.yellow_coins = 300.0
         p1_obj.red_coins = 1
         c_host.send_use_medkit()
         upd_mk = wait_for_event(

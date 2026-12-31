@@ -1168,7 +1168,7 @@ class HeadlessUIAppTests(unittest.TestCase):
         init_pkt = match.get_initial_payload()
         self.app._handle_game_start(init_pkt, now=10.0)
 
-        # Give p1 coins to enable BOTH Medkit (250Y + 1R) and Ally Buy (100Y), make p2 KO
+        # Give p1 coins to enable BOTH Medkit (100Y + 1R) and Ally Buy (200Y), make p2 KO
         self.app.game_players[0]["yellow_coins"] = 260
         self.app.game_players[0]["red_coins"] = 3
         self.app.game_players[0]["hp"] = 75.0
@@ -1316,7 +1316,7 @@ class HeadlessUIAppTests(unittest.TestCase):
                         {
                             "player_id": "p1", "username": "Simon", "slot": 0, "x": 6, "y": 5, "score": 0,
                             "escaped": False, "escape_ms": None, "hp": 100.0, "lives": 2, "knocked_out": False,
-                            "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 80, "red_coins": 1,
+                            "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 120, "red_coins": 1,
                             "medkit_cd": 0.0, "ally_buy_cd": 0.0, "can_paint": True,
                             "kills": 0, "tiles_cleansed": 0, "pois_captured": 0, "revives": 0,
                         }
@@ -1381,28 +1381,28 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertGreater(trail_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 20)
         self.assertLess(base_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 45)
 
-        # 3. Dual Shop gating: 80Y + 1R -> Medkit (needs 50Y) ENABLED, Buy Ally (needs 120Y) DISABLED
+        # 3. Dual Shop gating: 120Y + 1R -> Medkit (needs 100Y) ENABLED, Buy Ally (needs 200Y) DISABLED
         med_btn = next(c for c in self.app.controls if c.cid == "btn_medkit")
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
-        self.assertTrue(med_btn.enabled, "Medkit requires 50 Yellow + 1 Red")
-        self.assertFalse(ally_btn.enabled, "Buy Ally requires 120 Yellow")
+        self.assertTrue(med_btn.enabled, "Medkit requires 100 Yellow + 1 Red")
+        self.assertFalse(ally_btn.enabled, "Buy Ally requires 200 Yellow")
 
-        # At 120Y + 0 cooldown: Buy Ally ENABLED (even with >=10*ally_pois Ally units — unlimited cap!)
-        self.app.game_players[0]["yellow_coins"] = 120
+        # At 200Y + 0 cooldown: Buy Ally ENABLED (even with >=10*ally_pois Ally units — unlimited cap!)
+        self.app.game_players[0]["yellow_coins"] = 200
         self.app.gd_units = [[200 + i, 0, 1, 1, 5, 1, 5, 0.0] for i in range(15)]
         self.app.render_frame(20.70)
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
-        self.assertTrue(ally_btn.enabled, "Buy Ally has no unit cap when >= 120Y and blue tiles exist")
+        self.assertTrue(ally_btn.enabled, "Buy Ally has no unit cap when >= 200Y and blue tiles exist")
         self.app._handle_mouse_click(ally_btn.rect.center)
         self.assertEqual(bought_ally, [True])
 
-        # Buy Ally disabled on 10s cooldown, at < 120Y, or when 0 blue tiles & 0 Ally POIs exist
+        # Buy Ally disabled on 10s cooldown, at < 200Y, or when 0 blue tiles & 0 Ally POIs exist
         self.app.game_players[0]["ally_buy_cd"] = 9.5
         self.app.render_frame(20.75)
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
         self.assertFalse(ally_btn.enabled)
         self.app.game_players[0]["ally_buy_cd"] = 0.0
-        self.app.game_players[0]["yellow_coins"] = 119
+        self.app.game_players[0]["yellow_coins"] = 199
         self.app.render_frame(20.80)
         ally_btn = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
         self.assertFalse(ally_btn.enabled)
@@ -1757,7 +1757,7 @@ class HeadlessUIAppTests(unittest.TestCase):
                     "type": "STATE_UPDATE",
                     "remaining_sec": 0.0,
                     "elapsed_ms": 0,
-                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 5, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 120, "red_coins": 1, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 5, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 200, "red_coins": 1, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
                     "fruits": [],
                     "waves_left": 0,
                     "unpainted_left": 0,
@@ -1858,7 +1858,7 @@ class HeadlessUIAppTests(unittest.TestCase):
                     "type": "STATE_UPDATE",
                     "remaining_sec": 0.0,
                     "elapsed_ms": 0,
-                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 120, "red_coins": 1, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "x": 1, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 200, "red_coins": 1, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
                     "fruits": [],
                     "waves_left": 0,
                     "unpainted_left": 0,
@@ -1870,7 +1870,7 @@ class HeadlessUIAppTests(unittest.TestCase):
         )
         played.clear()
 
-        # Eligible at 120Y + 1R: K_1 and K_KP1 trigger Medkit; K_2 and K_KP2 trigger Buy Ally (even with 15 Ally units)
+        # Eligible at 200Y + 1R: K_1 and K_KP1 trigger Medkit; K_2 and K_KP2 trigger Buy Ally (even with 15 Ally units)
         self.app.gd_units = [[300 + i, 0, 1, 1, 5, 1, 5, 0.0] for i in range(15)]
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, mod=0, unicode="1"), now=2.0)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_KP1, mod=0, unicode="1"), now=2.1)
@@ -1880,15 +1880,15 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(len(allies), 2)
         self.assertEqual(played.count("button"), 4)
 
-        # Ineligible states: <50Y for medkit, <120Y for buy ally
+        # Ineligible states: <100Y for medkit, <200Y for buy ally
         medkits.clear()
         allies.clear()
         played.clear()
-        self.app.game_players[0]["yellow_coins"] = 49  # <50 for medkit
+        self.app.game_players[0]["yellow_coins"] = 99  # <100 for medkit
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, mod=0, unicode="1"), now=2.4)
         self.assertEqual(medkits, [])
 
-        self.app.game_players[0]["yellow_coins"] = 119  # <120 for buy ally
+        self.app.game_players[0]["yellow_coins"] = 199  # <200 for buy ally
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, mod=0, unicode="2"), now=2.6)
         self.assertEqual(allies, [])
         self.assertEqual(played, [])
@@ -2965,7 +2965,7 @@ class HeadlessUIAppTests(unittest.TestCase):
                         "ally_tiles": [],
                         "enemy_tiles": [],
                         "red_coins": [
-                            [1, 3, 5, 1],  # blinking warning coin (60s-65s)
+                            [1, 3, 5, 1],  # blinking warning coin (60s-63s)
                             [2, 7, 5, 0],  # solid non-blinking coin
                             [3, 11, 5],    # legacy 3-element coin
                         ],
@@ -4386,6 +4386,145 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app.render_frame(1.2)
         self.assertIn("NET", drawn_texts)
         self.assertIn("42MS [P2P]", drawn_texts)
+
+    def test_v145_gd_shop_costs_and_dynamic_stray_cap_dev_hud(self) -> None:
+        # 1. Dynamic stray_cap formatting in [ DEV ] HUD (live player-scaled caps + 50 fallback)
+        self.assertEqual(
+            ui_app._format_gd_dev_stat(
+                "enemy_units",
+                {"enemy_poi_units": 5, "enemy_poi_cap": 16, "stray_units": 12, "stray_cap": 30},
+            ),
+            "POI 5/16 | STR 12/30",
+        )
+        self.assertEqual(
+            ui_app._format_gd_dev_stat(
+                "enemy_units",
+                {"enemy_poi_units": 8, "enemy_poi_cap": 24, "stray_units": 41, "stray_cap": 80},
+            ),
+            "POI 8/24 | STR 41/80",
+        )
+        self.assertEqual(
+            ui_app._format_gd_dev_stat(
+                "enemy_units",
+                {"enemy_poi_units": 2, "enemy_poi_cap": 8, "stray_units": 7},
+            ),
+            "POI 2/8 | STR 7/50",
+        )
+        self.assertEqual(
+            ui_app._format_gd_dev_stat(
+                "enemy_units",
+                {"enemy_poi_units": 2, "enemy_poi_cap": 8, "stray_units": 7, "stray_cap": None},
+            ),
+            "POI 2/8 | STR 7/50",
+        )
+
+        # 2. Shop cards display 100 (+1 red) and 200 and highlight affordability at exact thresholds
+        self.app.dev_mode = True
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 15,
+                "walls": [[0] * 15 for _ in range(15)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "gd_difficulty": protocol.GD_DIFF_MEDIUM,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [
+                        {
+                            "id": 0,
+                            "x": 2,
+                            "y": 7,
+                            "span": 3,
+                            "is_center": False,
+                            "owner": "ALLY",
+                            "hp": 100.0,
+                            "capture_progress": 0.0,
+                            "capturing_team": None,
+                        },
+                    ],
+                    "ally_tiles": [[2, 7]],
+                    "enemy_tiles": [],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 1000,
+                    "players": [
+                        {
+                            "player_id": "p1",
+                            "username": "Host",
+                            "slot": 0,
+                            "x": 2,
+                            "y": 7,
+                            "hp": 100,
+                            "lives": 2,
+                            "yellow_coins": 99,
+                            "red_coins": 1,
+                            "knocked_out": False,
+                            "aim_dir": "RIGHT",
+                            "medkit_cd": 0.0,
+                            "ally_buy_cd": 0.0,
+                        },
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                    "dev_stats": {
+                        "enemy_poi_units": 3,
+                        "enemy_poi_cap": 16,
+                        "stray_units": 9,
+                        "stray_cap": 30,
+                    },
+                },
+            },
+            now=1.0,
+        )
+
+        drawn: list[tuple[str, tuple[int, int, int]]] = []
+        orig_draw_text = self.app._draw_text
+
+        def _cap(text: str, *args, **kwargs):
+            col = kwargs.get("color", ui_app.TEXT_PRIMARY)
+            drawn.append((text, col))
+            return orig_draw_text(text, *args, **kwargs)
+
+        setattr(self.app, "_draw_text", _cap)
+
+        # At 99Y + 1R: Medkit ("100") and Reinforcement ("200") are dimmed and disabled
+        self.app.render_frame(1.1)
+        self.assertIn(("100", ui_app.BORDER_DIM), drawn)
+        self.assertIn(("200", ui_app.BORDER_DIM), drawn)
+        self.assertIn(("POI 3/16 | STR 9/30", ui_app.TEXT_PRIMARY), drawn)
+        self.assertFalse(self.app._can_buy_gd_medkit())
+        self.assertFalse(self.app._can_buy_gd_ally())
+
+        # At 100Y + 1R: Medkit highlights TEXT_WARN and enables; Reinforcement stays dimmed/disabled
+        drawn.clear()
+        self.app.game_players[0]["yellow_coins"] = 100
+        self.app.render_frame(1.2)
+        self.assertIn(("100", ui_app.TEXT_WARN), drawn)
+        self.assertIn(("200", ui_app.BORDER_DIM), drawn)
+        self.assertTrue(self.app._can_buy_gd_medkit())
+        self.assertFalse(self.app._can_buy_gd_ally())
+
+        # At 200Y + 1R: Both highlight TEXT_WARN and enable
+        drawn.clear()
+        self.app.game_players[0]["yellow_coins"] = 200
+        self.app.render_frame(1.3)
+        self.assertIn(("100", ui_app.TEXT_WARN), drawn)
+        self.assertIn(("200", ui_app.TEXT_WARN), drawn)
+        self.assertTrue(self.app._can_buy_gd_medkit())
+        self.assertTrue(self.app._can_buy_gd_ally())
 
 
 if __name__ == "__main__":

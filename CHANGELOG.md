@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.4.5] - 2027-01-01
+
+### Fixed
+- **Ground Defense Assassin Per-Spawner Cooldown (`ground_defense_engine.py`):**
+  - Moved `assassin_cooldown` (`20s` Easy / `15s` Medium / `10s` Hard) check & reset from the target POI being neutralized onto each of the 3 closest other Enemy POIs (`src_poi`, distance order tie-broken by `poi.id`), skipping on-cooldown spawners without substituting a 4th farther base, starting cooldown even on failed `50%/50%/75%` rolls, and resetting `target_poi.neutralize_timer = 0` on trigger.
+
+### Changed
+- **Ground Defense Connected-Player & Maze-Size Scaling (`ground_defense_engine.py`, `protocol.py`, `ui_app.py`, `docs/index.html`):**
+  - Scales dynamically with connected player count `P_eff = clamp(connected_players, 1, 5)` (KO'd teammates still count; `P = 5..9` stays constant, `P = 1` keeps current baseline):
+    - **Stray batches (linear `+50%`/player, max `60`):** Easy `5–10 → 15–30`, Med `8–15 → 24–45`, Hard `10–25 → 30–60`; **global stray cap** = `2 × max_batch` (`50` at Hard `P=1` → `120` at Hard `P=5..9`, displayed live in `[ DEV ]` HUD).
+    - **Stray unit role:** All stray batch enemies now spawn as **`CAPTURER`** (POI-spawned enemies keep `attacker_probability()`).
+    - **Enemy POI spawn interval (non-linear):** Easy `8→4s` → `4.8→2.0s`, Med `7→3s` → `4.2→1.5s`, Hard `5→2s` → **`3.0→1.0s`** at `P=5..9`.
+    - **Pulse cap per POI (non-linear):** Easy `3 → 6`, Med `4 → 7`, Hard `4 → 7` at `P=5..9`.
+    - **Red coins:** Flat **`60s`** lifetime + **`3s`** blink (despawns at `63s`), **`5s`** delayed respawn at a new random tile on timeout despawn; cap scales with maze size + `P_eff` (`35×35`: `4` at `P=1` → `7` at `P=5..9`; `100×100`: `15 → 26`) with periodic spawn interval `240s / cap`.
+- **Ground Defense Shop Costs (`ground_defense_engine.py`, `ui_app.py`, `ui_gd_render.py`, `docs/index.html`):** Raised Medkit to **`100Y + 1R`** (was `50Y + 1R`) and Reinforcement to **`200Y`** (was `120Y`).
+
 ## [1.4.4] - 2026-12-31
 
 ### Added

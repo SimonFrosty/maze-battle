@@ -116,7 +116,9 @@ def _format_gd_dev_stat(key: str, stats: dict[str, Any] | None, client: Any = No
     if key == "stray_wave":
         return f"LAST {int(stats.get('last_stray_batch', 0))} | NEXT {float(stats.get('next_stray_sec', 0.0)):.1f}s"
     if key == "enemy_units":
-        return f"POI {int(stats.get('enemy_poi_units', 0))}/{int(stats.get('enemy_poi_cap', 0))} | STR {int(stats.get('stray_units', 0))}/{int(stats.get('stray_cap', 0))}"
+        raw_stray_cap = stats.get("stray_cap")
+        stray_cap = 50 if raw_stray_cap is None else int(raw_stray_cap)
+        return f"POI {int(stats.get('enemy_poi_units', 0))}/{int(stats.get('enemy_poi_cap', 0))} | STR {int(stats.get('stray_units', 0))}/{stray_cap}"
     if key == "ally_units":
         buy_cap = int(stats.get("ally_buy_cap", 0))
         cap_tag = "UNL" if buy_cap <= 0 else f"BUY {buy_cap}"
@@ -4992,7 +4994,7 @@ class MazeBattleApp:
             for poi in visible_pois:
                 gd_gfx.draw_poi_flag_and_bar(self.surface, draw_bx, draw_by, edges, n, poi)
 
-            # 8. Red Coins on Map (blinking at ~5 Hz when in final 5s despawn warning window)
+            # 8. Red Coins on Map (blinking at ~5 Hz when in final 3s despawn warning window)
             coin_r = max(4, min(8, int(round(cell_px * 0.34))))
             blink_on = gd_gfx.red_coin_blink_visible(now)
             for rc in self.gd_red_coins:

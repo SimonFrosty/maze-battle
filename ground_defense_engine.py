@@ -30,12 +30,14 @@ _POI_LEVEL_STEPS_BY_DIFF = {
     protocol.GD_DIFF_MEDIUM: (10.0, 20.0, 30.0, 40.0),
     protocol.GD_DIFF_HARD: (10.0, 15.0, 20.0, 20.0),
 }
-_STRAY_UNIT_CAP = 50
+_STRAY_BATCH_MAX = 60
 _STRAY_BATCH_BOUNDS_BY_DIFF = {
     protocol.GD_DIFF_EASY: (5, 10),
     protocol.GD_DIFF_MEDIUM: (8, 15),
     protocol.GD_DIFF_HARD: (10, 25),
 }
+_MEDKIT_YELLOW_COST = 100.0
+_ALLY_REINFORCE_YELLOW_COST = 200.0
 _CAPTURER_ALLY_POI_DMG_BY_DIFF = {
     protocol.GD_DIFF_EASY: 40.0,
     protocol.GD_DIFF_MEDIUM: 50.0,
@@ -75,7 +77,9 @@ _ASSASSIN_COOLDOWN_BY_DIFF = {
     protocol.GD_DIFF_HARD: 10.0,
 }
 _RED_COIN_BLINK_SEC = 60.0
-_RED_COIN_DESPAWN_SEC = 65.0
+_RED_COIN_DESPAWN_SEC = 63.0
+_RED_COIN_RESPAWN_DELAY_SEC = 5.0
+_RED_COIN_FILL_SEC = 240.0
 
 
 def _morton_key(pos: tuple[int, int]) -> int:
@@ -568,6 +572,7 @@ class GroundDefenseMatch:
         self._sent_pulse_ids: set[int] = set()
         self.red_coins: dict[tuple[int, int], int] = {}
         self.red_coin_spawned_at: dict[int, float] = {}
+        self._red_coin_respawn_timers: list[float] = []
         self._next_coin_id = 1
         self._red_coin_timer = 0.0
         self.heal_bubbles: list[HealBubble] = []
@@ -644,8 +649,24 @@ class GroundDefenseMatch:
             return 0
         return max(0, int((self._last_now - self.play_start_time) * 1000 + 1e-6))
 
+    def _effective_players(self) -> int:
+        return max(1, min(5, len(self.players)))
+
+    def _stray_batch_bounds(self) -> tuple[int, int]:
+        base_lo, base_hi = _STRAY_BATCH_BOUNDS_BY_DIFF[self.difficulty]
+        mult = 1.0 + 0.5 * (self._effective_players() - 1)
+        lo = min(_STRAY_BATCH_MAX, int(round(base_lo * mult)))
+        hi = min(_STRAY_BATCH_MAX, int(round(base_hi * mult)))
+        return lo, hi
+
+    def _stray_unit_cap(self) -> int:
+        _, hi = self._stray_batch_bounds()
+        return 2 * hi
+
     def _neoplasm_pulse_cap(self) -> int:
-        return _PULSE_CAP_BY_DIFF[self.difficulty]
+        base = _PULSE_CAP_BY_DIFF[self.difficulty]
+        p_eff = self._effective_players()
+        return base + int(round(3.0 * math.log2(p_eff) / math.log2(5.0)))
 
     def _neoplasm_pulse_cooldown(self) -> float:
         return _PULSE_COOLDOWN_BY_DIFF[self.difficulty]
@@ -662,13 +683,16 @@ class GroundDefenseMatch:
         return 5.0 * (6.0 ** u)
 
     def _red_coin_cap(self) -> int:
-        cap_fn = getattr(protocol, "gd_red_coin_cap", None)
-        if callable(cap_fn):
-            return int(cap_fn(self.width))
-        return max(4, int(round(4.0 * ((max(35, self.width) / 35.0) ** 1.26))))
+        return int(protocol.gd_red_coin_cap(self.width, self._effective_players()))
+
+    def _red_coin_spawn_interval(self) -> float:
+        return _RED_COIN_FILL_SEC / max(1, self._red_coin_cap())
 
     def _enemy_spawn_window(self, enemy_poi_count: int) -> tuple[float, float]:
-        slow, fast = _ENEMY_SPAWN_BOUNDS_BY_DIFF[self.difficulty]
+        base_slow, base_fast = _ENEMY_SPAWN_BOUNDS_BY_DIFF[self.difficulty]
+        t = ((self._effective_players() - 1) / 4.0) ** 0.7
+        slow = base_slow * (1.0 - 0.40 * t)
+        fast = base_fast * (1.0 - 0.50 * t)
         u = min(1.0, max(0.0, (enemy_poi_count - 1) / 5.0))
         lam = 2.0
         factor = (1.0 - math.exp(-lam * u)) / (1.0 - math.exp(-lam))
@@ -1457,7 +1481,7 @@ class GroundDefenseMatch:
             player is None
             or player.knocked_out
             or player.medkit_cd > 0.0
-            or player.yellow_coins < 50.0
+            or player.yellow_coins < _MEDKIT_YELLOW_COST
             or player.red_coins < 1
         ):
             return []
@@ -1466,7 +1490,7 @@ class GroundDefenseMatch:
             return []
 
         nearest = min(ally_pois, key=lambda p: (abs(p.x - player.x) + abs(p.y - player.y), p.id))
-        player.yellow_coins -= 50.0
+        player.yellow_coins -= _MEDKIT_YELLOW_COST
         player.red_coins -= 1
         player.medkit_cd = 30.0
         self.heal_bubbles.append(
@@ -1485,7 +1509,7 @@ class GroundDefenseMatch:
             player is None
             or player.knocked_out
             or player.ally_buy_cd > 0.0
-            or player.yellow_coins < 120.0
+            or player.yellow_coins < _ALLY_REINFORCE_YELLOW_COST
         ):
             return []
 
@@ -1502,7 +1526,7 @@ class GroundDefenseMatch:
         )
         spawn_spots = [ordered_blue[i % len(ordered_blue)] for i in range(6)]
 
-        player.yellow_coins -= 120.0
+        player.yellow_coins -= _ALLY_REINFORCE_YELLOW_COST
         player.ally_buy_cd = 10.0
         events: list[dict[str, Any]] = [
             {
@@ -1618,7 +1642,9 @@ class GroundDefenseMatch:
         for poi in self.pois:
             if poi.assassin_cooldown > 0.0:
                 poi.assassin_cooldown = max(0.0, poi.assassin_cooldown - dt)
-            capturers = living_by_poi.get(poi.id, [])
+
+        for poi in self.pois:
+            capturers = [p for p in living_by_poi.get(poi.id, []) if not p.knocked_out]
             if poi.owner == "NEUTRAL":
                 if capturers:
                     poi.capturing_team = "ALLY"
@@ -1637,17 +1663,20 @@ class GroundDefenseMatch:
                         enemy_poi_count -= 1
                         continue
                     poi.neutralize_timer += dt
-                    if poi.neutralize_timer >= _ASSASSIN_TRIGGER_SEC - 1e-9 and poi.assassin_cooldown <= 0.0:
-                        poi.assassin_cooldown = _ASSASSIN_COOLDOWN_BY_DIFF[self.difficulty]
+                    if poi.neutralize_timer >= _ASSASSIN_TRIGGER_SEC - 1e-9:
                         poi.neutralize_timer = 0.0
                         other_enemy_pois = [p for p in self.pois if p.owner == "ENEMY" and p.id != poi.id]
                         other_enemy_pois.sort(key=lambda p: ((p.x - poi.x) ** 2 + (p.y - poi.y) ** 2, p.id))
+                        cd = _ASSASSIN_COOLDOWN_BY_DIFF[self.difficulty]
                         chance = _ASSASSIN_CHANCE_BY_DIFF[self.difficulty]
                         assassin_speed = 2.0 * (1.50 * _SPEED_MULT_BY_DIFF[self.difficulty] * 1.5)
                         target_pid = capturers[0].player_id
                         for src_poi in other_enemy_pois[:3]:
                             if self.finished:
                                 break
+                            if src_poi.assassin_cooldown > 0.0:
+                                continue
+                            src_poi.assassin_cooldown = cd
                             if self.rng.random() < chance:
                                 unit = self._spawn_unit(
                                     team="ENEMY",
@@ -1777,16 +1806,17 @@ class GroundDefenseMatch:
                     active_by_poi[poi.id] = active_for_poi + 1
                 poi.pulse_cooldown = pulse_cd
 
-        # 4. Stray infected-tile batch spawn (Level 1 only, Ally-POI scaled, 50% stratified frontline / 50% random, cap 50, every 45..60s)
+        # 4. Stray infected-tile batch spawn (Level 1 CAPTURER only, Ally-POI & player scaled, 50% stratified frontline / 50% random, every 45..60s)
         self._stray_spawn_timer -= dt
         if self._stray_spawn_timer <= 0.0:
             self._stray_spawn_timer = self.rng.uniform(45.0, 60.0)
-            if self.enemy_tiles and stray_enemy_count < _STRAY_UNIT_CAP:
-                min_b, max_b = _STRAY_BATCH_BOUNDS_BY_DIFF[self.difficulty]
+            stray_cap = self._stray_unit_cap()
+            if self.enemy_tiles and stray_enemy_count < stray_cap:
+                min_b, max_b = self._stray_batch_bounds()
                 cur_ally_pois = sum(1 for p in self.pois if p.owner == "ALLY")
                 frac = min(1.0, cur_ally_pois / max(1, len(self.pois) - 1))
                 batch = max(min_b, min(max_b, round(min_b + (max_b - min_b) * frac)))
-                to_spawn = min(batch, _STRAY_UNIT_CAP - stray_enemy_count)
+                to_spawn = min(batch, stray_cap - stray_enemy_count)
 
                 n = self.width
                 neighbors = self._neighbors
@@ -1819,13 +1849,11 @@ class GroundDefenseMatch:
                 else:
                     rand_spots = [self.rng.choice(all_enemy_tiles) for _ in range(rand_count)]
 
-                atk_prob = self.attacker_probability()
                 spawned_count = 0
                 for sx, sy in front_spots + rand_spots:
                     if self.finished:
                         break
-                    role = "ATTACKER" if self.rng.random() < atk_prob else "CAPTURER"
-                    unit = self._spawn_unit(team="ENEMY", x=sx, y=sy, level=1, role=role, source="stray")
+                    unit = self._spawn_unit(team="ENEMY", x=sx, y=sy, level=1, role="CAPTURER", source="stray")
                     self._resolve_unit_interactions(unit, events)
                     stray_enemy_count += 1
                     spawned_count += 1
@@ -1833,7 +1861,18 @@ class GroundDefenseMatch:
                     self._last_stray_batch_count = spawned_count
                     events.append({"kind": "STRAY_BATCH_SPAWN", "count": spawned_count})
 
-        # 5. Red coin despawn (60s + 5s blink = 65s lifetime) & periodic spawns (every 20s up to cap)
+        # 5. Red coin despawn (60s + 3s blink = 63s lifetime), 5s delayed respawn on timeout, & periodic spawns (240s / cap)
+        red_coin_cap = self._red_coin_cap()
+        remaining_respawns: list[float] = []
+        for rem in self._red_coin_respawn_timers:
+            rem -= dt
+            if rem <= 1e-9:
+                if len(self.red_coins) < red_coin_cap:
+                    self._spawn_red_coin()
+            else:
+                remaining_respawns.append(rem)
+        self._red_coin_respawn_timers = remaining_respawns
+
         expired_coin_positions = [
             pos
             for pos, cid in self.red_coins.items()
@@ -1843,11 +1882,13 @@ class GroundDefenseMatch:
             cid = self.red_coins.pop(pos, None)
             if cid is not None:
                 self.red_coin_spawned_at.pop(cid, None)
+                self._red_coin_respawn_timers.append(_RED_COIN_RESPAWN_DELAY_SEC)
 
+        red_coin_interval = self._red_coin_spawn_interval()
         self._red_coin_timer += dt
-        if self._red_coin_timer >= 20.0:
-            self._red_coin_timer -= 20.0
-            if len(self.red_coins) < self._red_coin_cap():
+        if self._red_coin_timer >= red_coin_interval:
+            self._red_coin_timer = max(0.0, self._red_coin_timer - red_coin_interval)
+            if len(self.red_coins) < red_coin_cap:
                 self._spawn_red_coin()
 
         # 6. Refresh multi-source BFS flow fields & step active AI units in O(1) each
@@ -1908,7 +1949,7 @@ class GroundDefenseMatch:
             "enemy_poi_units": sum(1 for u in self.units if u.team == "ENEMY" and u.source == "poi"),
             "enemy_poi_cap": _ENEMY_POI_UNIT_CAP_PER_POI * enemy_poi_count,
             "stray_units": sum(1 for u in self.units if u.team == "ENEMY" and u.source == "stray"),
-            "stray_cap": _STRAY_UNIT_CAP,
+            "stray_cap": self._stray_unit_cap(),
             "ally_units": sum(1 for u in self.units if u.team == "ALLY"),
             "ally_poi_cap": 5 * ally_poi_count,
             "ally_buy_cap": 0,
@@ -1924,7 +1965,7 @@ class GroundDefenseMatch:
             "enemy_tile_pct": round(100.0 * len(self.enemy_tiles) / max(1, self.total_floor_tiles), 1),
             "ally_tile_pct": round(100.0 * len(self.ally_tiles) / max(1, self.total_floor_tiles), 1),
             "yellow_pool_rate": round(sum(2.0 if p.is_center else 1.0 for p in self.pois if p.owner == "ALLY"), 1),
-            "next_red_coin_sec": round(max(0.0, 20.0 - self._red_coin_timer), 1),
+            "next_red_coin_sec": round(max(0.0, self._red_coin_spawn_interval() - self._red_coin_timer), 1),
             "tick_ms": round(self._last_tick_ms, 2),
             "maze_kind": self.maze_kind,
         }

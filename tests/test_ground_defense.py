@@ -5,6 +5,7 @@ from collections import deque
 import math
 import time
 import unittest
+from unittest import mock
 
 import ground_defense_engine as gd
 import protocol
@@ -685,12 +686,12 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(p1.red_coins, 1)
         self.assertTrue(any(e["kind"] == "RED_COIN_COLLECTED" for e in coin_evts))
 
-        # Insufficient yellow coins (< 50) -> medkit rejected
-        p1.yellow_coins = 49.0
+        # Insufficient yellow coins (< 100) -> medkit rejected
+        p1.yellow_coins = 99.0
         self.assertEqual(match.apply_use_medkit("p1", now=t0 + 1.5), [])
 
-        # Grant 50 yellow coins, put wall between player and POI center, stay inside 5x5 Chebyshev radius 2
-        p1.yellow_coins = 50.0
+        # Grant 100 yellow coins, put wall between player and POI center, stay inside 5x5 Chebyshev radius 2
+        p1.yellow_coins = 100.0
         p1.hp = 40.0
         in_dx = 1 if ally_poi.x < match.width // 2 else -1
         p1.x, p1.y = ally_poi.x + 2 * in_dx, ally_poi.y
@@ -714,14 +715,14 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(ally_poi.hp, 60.0)
 
         # Medkit cooldown blocks immediate reuse even with coins
-        p1.yellow_coins = 100.0
+        p1.yellow_coins = 200.0
         p1.red_coins = 2
         self.assertEqual(match.apply_use_medkit("p1", now=t0 + 5.0), [])
 
-        # Buy Ally Reinforcement: 120Y, 10.0s cooldown, spawns 6 Lvl-1 Ally AI on nearest blue tiles, NO unit cap!
-        p1.yellow_coins = 119.0
+        # Buy Ally Reinforcement: 200Y, 10.0s cooldown, spawns 6 Lvl-1 Ally AI on nearest blue tiles, NO unit cap!
+        p1.yellow_coins = 199.0
         self.assertEqual(match.apply_buy_ally_unit("p1", now=t0 + 5.0), [])
-        p1.yellow_coins = 120.0
+        p1.yellow_coins = 200.0
         match.units.clear()
         buy_evts = match.apply_buy_ally_unit("p1", now=t0 + 5.0)
         self.assertEqual(len(buy_evts), 1)
@@ -759,7 +760,7 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         for pos in trail:
             match._add_ally_tile(pos)
         p1.x, p1.y = trail[-1]
-        p1.yellow_coins = 240.0
+        p1.yellow_coins = 400.0
         evts1 = match.apply_buy_ally_unit("p1", now=match.start_time + 1.0)
         self.assertEqual(evts1[0]["count"], 6)
         self.assertEqual((evts1[0]["x"], evts1[0]["y"]), trail[-1])
@@ -840,7 +841,7 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertGreaterEqual(len(ally_units), 1)
         self.assertEqual(len(poi_enemies), 1)
 
-        # Stray infected-tile batch spawns Level-1-only units, scales with Ally POIs (8..15 Med), and respects cap 50
+        # Stray infected-tile batch spawns Level-1 CAPTURER-only units, scales with Ally POIs (8..15 Med P=1), and respects dynamic cap 2*15=30
         match.units.clear()
         for poi in match.pois:
             if poi.owner == "ENEMY":
@@ -852,13 +853,14 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         stray_enemies = [u for u in match.units if u.team == "ENEMY" and u.source == "stray"]
         self.assertTrue(8 <= len(stray_enemies) <= 15, f"Medium stray batch {len(stray_enemies)} outside [8, 15]")
         self.assertTrue(all(u.level == 1 for u in stray_enemies))
+        self.assertTrue(all(u.role == "CAPTURER" for u in stray_enemies))
 
-        # Fill stray units up to 48, trigger another batch -> capped at exactly 50
-        while len([u for u in match.units if u.team == "ENEMY" and u.source == "stray"]) < 48:
-            match._spawn_unit("ENEMY", 20, 20, 1, "ATTACKER", "stray", speed=0.0)
+        # Fill stray units up to 28, trigger another batch -> capped at exactly 30 (2 * hi_batch=15 at Med P=1)
+        while len([u for u in match.units if u.team == "ENEMY" and u.source == "stray"]) < 28:
+            match._spawn_unit("ENEMY", 20, 20, 1, "CAPTURER", "stray", speed=0.0)
         match._stray_spawn_timer = 0.01
         match.tick(now=t0 + 5.25)
-        self.assertEqual(len([u for u in match.units if u.team == "ENEMY" and u.source == "stray"]), 50)
+        self.assertEqual(len([u for u in match.units if u.team == "ENEMY" and u.source == "stray"]), 30)
 
     def test_stray_batch_ally_scaling_and_frontier_biased_spawns(self) -> None:
         bounds = {
@@ -1416,12 +1418,12 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(stats["max_enemy_level"], 5)
         self.assertEqual(stats["enemy_level_min"], 1)
         self.assertEqual(stats["enemy_poi_levels"], [1, 1, 1])
-        self.assertEqual(stats["stray_cap"], 50)
+        self.assertEqual(stats["stray_cap"], 76)      # Hard P=2: hi_batch=round(25*1.5)=38 -> 2*38=76
         self.assertEqual(stats["enemy_poi_cap"], 6)   # 3 Enemy POIs * 2
         self.assertEqual(stats["ally_poi_cap"], 10)   # 2 Ally POIs * 5
         self.assertEqual(stats["ally_buy_cap"], 0)    # Unlimited Reinforcement buy
-        self.assertGreaterEqual(stats["last_stray_batch"], 10)
-        self.assertEqual(stats["pulse_cap"], 4)
+        self.assertGreaterEqual(stats["last_stray_batch"], 15)
+        self.assertEqual(stats["pulse_cap"], 5)       # Hard P=2: 4 + round(3*log2(2)/log2(5)) = 5
         self.assertAlmostEqual(stats["pulse_cd"], 0.1, places=2)
         self.assertAlmostEqual(stats["pulse_rate"], 10.0, places=2)
         self.assertAlmostEqual(stats["pulse_speed"], protocol.GD_PULSE_SPEED_BY_DIFF[protocol.GD_DIFF_HARD], places=2)
@@ -1827,13 +1829,14 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         m_cap.tick(now=t)
         self.assertEqual(sum(1 for u in m_cap.units if u.team == "ALLY"), sum(1 for p in m_cap.pois if p.owner == "ALLY"))
 
-    def test_red_coin_60s_blink_and_65s_despawn_frees_spawn_slot(self) -> None:
+    def test_red_coin_60s_blink_63s_despawn_5s_respawn_and_dual_scaled_cap(self) -> None:
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY, seed=33)
         match.players[0].x, match.players[0].y = 0, 0
         t0 = match.start_time
         # Replace initial red coins with 1 known coin spawned at t0
         match.red_coins.clear()
         match.red_coin_spawned_at.clear()
+        match._red_coin_respawn_timers.clear()
         match._red_coin_timer = 0.0
         match._spawn_red_coin()
         self.assertEqual(len(match.red_coins), 1)
@@ -1841,38 +1844,53 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertIn(cid0, match.red_coin_spawned_at)
 
         # At t0 + 59.0s: coin is NOT blinking (flag == 0)
-        match._red_coin_timer = -999.0  # suppress periodic spawns during blink check
+        match._red_coin_timer = -999.0  # suppress periodic spawns during blink/despawn check
         match.tick(now=t0 + 59.0)
         rc_59 = [rc for rc in match.get_state_payload()["gd"]["red_coins"] if rc[0] == cid0]
         self.assertEqual(len(rc_59), 1)
         self.assertEqual(rc_59[0], [cid0, pos0[0], pos0[1], 0])
 
-        # At t0 + 60.5s: coin IS blinking (flag == 1) and still present
+        # At t0 + 60.5s: coin IS blinking (flag == 1) and still present (60s + 3s blink = 63s)
         match.tick(now=t0 + 60.5)
         rc_60 = [rc for rc in match.get_state_payload()["gd"]["red_coins"] if rc[0] == cid0]
         self.assertEqual(len(rc_60), 1)
         self.assertEqual(rc_60[0], [cid0, pos0[0], pos0[1], 1])
 
-        # Fill red coins to cap (4 for 1 player), then expire cid0 at t0 + 65.1s -> frees slot for periodic spawn!
+        # At t0 + 62.9s: still present and blinking
+        match.tick(now=t0 + 62.9)
+        self.assertIn(cid0, match.red_coins.values())
+
+        # Fill red coins to cap (4 for 35x35 P=1), then expire cid0 at t0 + 63.1s -> queues 5.0s delayed respawn!
         while len(match.red_coins) < 4:
             match._spawn_red_coin()
         self.assertEqual(len(match.red_coins), 4)
-        match._red_coin_timer = 19.9
-        match.tick(now=t0 + 65.1)
+        match.tick(now=t0 + 63.1)
         self.assertNotIn(cid0, match.red_coins.values())
         self.assertNotIn(cid0, match.red_coin_spawned_at)
-        # Periodic spawn immediately replaced the freed slot with a brand-new coin ID!
+        self.assertEqual(len(match.red_coins), 3)
+        self.assertEqual(len(match._red_coin_respawn_timers), 1)
+        self.assertAlmostEqual(match._red_coin_respawn_timers[0], 5.0, places=5)
+
+        # At +4.9s after despawn (t0 + 68.0s): replacement has NOT spawned yet
+        match.tick(now=t0 + 68.0)
+        self.assertEqual(len(match.red_coins), 3)
+        self.assertEqual(len(match._red_coin_respawn_timers), 1)
+
+        # At +5.05s after despawn (t0 + 68.15s): replacement coin spawns and fills cap back to 4!
+        match.tick(now=t0 + 68.15)
         self.assertEqual(len(match.red_coins), 4)
+        self.assertEqual(match._red_coin_respawn_timers, [])
         self.assertTrue(any(cid > cid0 for cid in match.red_coins.values()))
 
-        # Picking up a red coin cleans up red_coin_spawned_at as well
+        # Picking up a red coin cleans up red_coin_spawned_at and does NOT queue a 5s despawn respawn
         pick_pos, pick_cid = next(iter(match.red_coins.items()))
         p1 = match.players[0]
         p1.x, p1.y = (pick_pos[0] - 1, pick_pos[1]) if pick_pos[0] > 0 else (pick_pos[0] + 1, pick_pos[1])
         move_dir = "RIGHT" if pick_pos[0] > 0 else "LEFT"
-        match.apply_move("p1", move_dir, now=t0 + 65.2)
+        match.apply_move("p1", move_dir, now=t0 + 68.2)
         self.assertNotIn(pick_pos, match.red_coins)
         self.assertNotIn(pick_cid, match.red_coin_spawned_at)
+        self.assertEqual(match._red_coin_respawn_timers, [])
 
         # With countdown_sec=3.0, initial red coins measure age from play_start_time (not start_time):
         # they must NOT blink at start_time + 60.5s, and MUST blink at play_start_time + 60.1s!
@@ -1895,35 +1913,60 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(len(rc_blink), len(init_cids))
         self.assertTrue(all(rc[3] == 1 for rc in rc_blink), f"Coins failed to blink at play_start+60s: {rc_blink}")
 
-        # Non-linear maze-size red coin cap: 4 on 35x35 (even with 4 players!), 15 on 100x100!
-        m_35 = gd.GroundDefenseMatch(
-            _gd_settings(35, protocol.GD_DIFF_EASY, protocol.DENSITY_SPARSE, 3),
-            _make_players(4),
-            seed=71,
-            countdown_sec=0.0,
-        )
-        self.assertEqual(m_35._red_coin_cap(), 4)
-        self.assertLessEqual(len(m_35.red_coins), 4)
-        t35 = m_35.start_time
-        for _ in range(6):
-            m_35._red_coin_timer = 19.95
-            t35 += 0.1
-            m_35.tick(now=t35)
-        self.assertEqual(len(m_35.red_coins), 4)
+        # Dual-scaled maze-size & player-count red coin cap + 240s / cap periodic spawn interval:
+        # 35x35: 4 at P=1, 7 at P=5..9; 100x100: 15 at P=1, 26 at P=5..9 (and flat 60s+3s lifetime on 100x100!)
+        for grid_size, p_cnt, expected_cap in (
+            (35, 1, 4),
+            (35, 5, 7),
+            (35, 9, 7),
+            (100, 1, 15),
+            (100, 5, 26),
+            (100, 9, 26),
+        ):
+            with self.subTest(grid_size=grid_size, players=p_cnt):
+                m_cap = gd.GroundDefenseMatch(
+                    _gd_settings(grid_size, protocol.GD_DIFF_EASY, protocol.DENSITY_SPARSE, 3),
+                    _make_players(p_cnt),
+                    seed=71 + grid_size + p_cnt,
+                    countdown_sec=0.0,
+                )
+                self.assertEqual(m_cap._red_coin_cap(), expected_cap)
+                self.assertEqual(protocol.gd_red_coin_cap(grid_size, p_cnt), expected_cap)
+                self.assertAlmostEqual(m_cap._red_coin_spawn_interval(), 240.0 / expected_cap, places=5)
+                self.assertLessEqual(len(m_cap.red_coins), expected_cap)
 
+        # Verify 240/cap periodic interval actually spawns coins and respects cap on 35x35 P=1 (interval=60s, cap=4)
+        m_iv = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY, seed=73)
+        m_iv.red_coins.clear()
+        m_iv.red_coin_spawned_at.clear()
+        m_iv._red_coin_respawn_timers.clear()
+        m_iv._red_coin_timer = 0.0
+        t_iv = m_iv.start_time
+        m_iv.tick(now=t_iv + 59.9)
+        self.assertEqual(len(m_iv.red_coins), 0)
+        self.assertAlmostEqual(m_iv.get_dev_stats_payload()["next_red_coin_sec"], 0.1, places=1)
+        m_iv.tick(now=t_iv + 60.05)
+        self.assertEqual(len(m_iv.red_coins), 1)
+
+        # Verify 100x100 still uses flat 60s blink / 63s despawn (no maze-size scaling of lifetime)
         m_100 = gd.GroundDefenseMatch(
             _gd_settings(100, protocol.GD_DIFF_EASY, protocol.DENSITY_SPARSE, 3),
             _make_players(1),
             seed=72,
             countdown_sec=0.0,
         )
-        self.assertEqual(m_100._red_coin_cap(), 15)
-        t100 = m_100.start_time
-        for _ in range(18):
-            m_100._red_coin_timer = 19.95
-            t100 += 0.1
-            m_100.tick(now=t100)
-        self.assertEqual(len(m_100.red_coins), 15)
+        m_100.red_coins.clear()
+        m_100.red_coin_spawned_at.clear()
+        m_100._red_coin_respawn_timers.clear()
+        m_100._red_coin_timer = -999.0
+        m_100._spawn_red_coin()
+        _, c100 = next(iter(m_100.red_coins.items()))
+        m_100.tick(now=m_100.start_time + 60.2)
+        rc100 = [rc for rc in m_100.get_state_payload()["gd"]["red_coins"] if rc[0] == c100]
+        self.assertEqual(rc100[0][3], 1)
+        m_100.tick(now=m_100.start_time + 63.1)
+        self.assertNotIn(c100, m_100.red_coins.values())
+        self.assertEqual(len(m_100._red_coin_respawn_timers), 1)
 
     def test_adjacent_open_passage_paints_and_reenables_can_paint_after_leaving_territory(self) -> None:
         match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_MEDIUM)
@@ -2073,7 +2116,7 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 self.assertEqual(target_poi.neutralize_timer, 0.0)
 
                 # Run 40 seeded trigger cycles to verify independent per-POI probability, 3-nearest restriction,
-                # per-difficulty cooldown (20/15/10s), speed, 1 HP, event payload, and wire tuple 9th element == 1
+                # per-SPAWNER cooldown (20/15/10s), speed, 1 HP, event payload, and wire tuple 9th element == 1
                 total_rolls = 0
                 total_spawns = 0
                 counts_seen: set[int] = set()
@@ -2084,6 +2127,8 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                     target_poi.hp = 100.0
                     target_poi.neutralize_timer = 0.0
                     target_poi.assassin_cooldown = 0.0
+                    for sp in (near1, near2, near3, far4):
+                        sp.assassin_cooldown = 0.0
                     m.units = [u for u in m.units if not u.is_assassin]
                     p1.x, p1.y = target_poi.x, target_poi.y
                     p1.hp = 100.0
@@ -2096,8 +2141,13 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                     counts_seen.add(len(spawn_evts))
                     total_rolls += 3
                     total_spawns += len(spawn_evts)
-                    self.assertAlmostEqual(target_poi.assassin_cooldown, expected_cd, places=5)
+                    # Cooldown is placed on each of the 3 closest SPAWNING POIs (even if their roll failed!),
+                    # NOT on target_poi and NEVER on far4.
+                    self.assertEqual(target_poi.assassin_cooldown, 0.0)
                     self.assertEqual(target_poi.neutralize_timer, 0.0)
+                    for sp in (near1, near2, near3):
+                        self.assertAlmostEqual(sp.assassin_cooldown, expected_cd, places=5)
+                    self.assertEqual(far4.assassin_cooldown, 0.0)
                     for e in spawn_evts:
                         self.assertIn(e["poi_id"], near_ids)
                         self.assertNotEqual(e["poi_id"], far4.id)
@@ -2124,12 +2174,15 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                             else:
                                 self.assertEqual(u_arr[8], 0)
 
-                    # Cooldown check: 2.0s later while assassin_cooldown is > 0 -> must NOT trigger!
+                    # Cooldown check: 2.0s later while near1..3 are on cooldown -> 0 spawns, far4 NOT substituted!
                     target_poi.hp = 100.0
                     cur_t += 2.0
                     evts_cd = m.tick(now=cur_t)
                     self.assertFalse(any(e["kind"] == "ASSASSIN_SPAWNED" for e in evts_cd))
-                    self.assertAlmostEqual(target_poi.assassin_cooldown, expected_cd - 2.0, places=5)
+                    self.assertEqual(target_poi.neutralize_timer, 0.0)
+                    for sp in (near1, near2, near3):
+                        self.assertAlmostEqual(sp.assassin_cooldown, expected_cd - 2.0, places=5)
+                    self.assertEqual(far4.assassin_cooldown, 0.0)
 
                 empirical = total_spawns / total_rolls
                 self.assertTrue(
@@ -2139,14 +2192,15 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 self.assertGreaterEqual(len(counts_seen), 2, f"Expected variable 0..3 spawns, saw {counts_seen}")
 
                 # Verify neutralize/flip resets both neutralize_timer and assassin_cooldown
-                target_poi.neutralize_timer = 1.7
-                target_poi.assassin_cooldown = 12.0
-                m._flip_poi_to_neutral(target_poi, [])
-                self.assertEqual(target_poi.neutralize_timer, 0.0)
-                self.assertEqual(target_poi.assassin_cooldown, 0.0)
+                near1.neutralize_timer = 1.7
+                near1.assassin_cooldown = 12.0
+                m._flip_poi_to_neutral(near1, [])
+                self.assertEqual(near1.neutralize_timer, 0.0)
+                self.assertEqual(near1.assassin_cooldown, 0.0)
 
         # 2. Simultaneous 2-player capture of 2 different Enemy POIs on opposite map sides ->
-        #    BOTH POIs trigger independently with local cooldowns and target their respective player!
+        #    Each target's 3 closest distinct spawners enter cooldown independently and target their respective player,
+        #    while a shared spawner cannot double-spawn in the same tick!
         m_dual = self._open_match(num_players=2, difficulty=protocol.GD_DIFF_HARD, seed=777)
         t_d = m_dual.start_time
         m_dual.units.clear()
@@ -2157,33 +2211,37 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         for poi in m_dual.pois:
             poi.owner = "NEUTRAL"
             poi.spawn_timer = -9999.0
-        ep_west, ep_east, ep_src1, ep_src2, ep_src3 = m_dual.pois[:5]
+        ep_west, ep_east, w_s1, w_s2, w_s3, e_s1, e_s2, e_s3 = m_dual.pois[:8]
         for p, coords in (
             (ep_west, (4, 4)),
+            (w_s1, (9, 4)),
+            (w_s2, (4, 9)),
+            (w_s3, (9, 9)),
             (ep_east, (30, 30)),
-            (ep_src1, (17, 17)),
-            (ep_src2, (4, 30)),
-            (ep_src3, (30, 4)),
+            (e_s1, (25, 30)),
+            (e_s2, (30, 25)),
+            (e_s3, (25, 25)),
         ):
             p.owner = "ENEMY"
             p.hp = 100.0
             p.x, p.y = coords
-        m_dual.pois[5].owner = "ALLY"
-        m_dual.pois[5].x, m_dual.pois[5].y = 17, 4
+        m_dual.pois[8].owner = "ALLY"
+        m_dual.pois[8].x, m_dual.pois[8].y = 17, 4
         m_dual._rebuild_poi_caches()
 
-        # Run until both POIs spawn on the same tick (with 75% x 3 rolls = 98.4% chance per POI per trial!)
         dp1, dp2 = m_dual.players[0], m_dual.players[1]
         dp1.x, dp1.y = ep_west.x, ep_west.y
         dp2.x, dp2.y = ep_east.x, ep_east.y
         m_dual.tick(now=t_d + 1.95)
-        self.assertEqual(ep_west.assassin_cooldown, 0.0)
-        self.assertEqual(ep_east.assassin_cooldown, 0.0)
+        for sp in (w_s1, w_s2, w_s3, e_s1, e_s2, e_s3):
+            self.assertEqual(sp.assassin_cooldown, 0.0)
         m_dual.rng.seed(42)
         dual_evts = m_dual.tick(now=t_d + 2.01)
-        # Both POIs independently entered HARD 10.0s cooldown on the exact same tick!
-        self.assertAlmostEqual(ep_west.assassin_cooldown, 10.0, places=5)
-        self.assertAlmostEqual(ep_east.assassin_cooldown, 10.0, places=5)
+        # All 6 spawners entered HARD 10.0s cooldown on the exact same tick; targets themselves stay at 0.0!
+        self.assertEqual(ep_west.assassin_cooldown, 0.0)
+        self.assertEqual(ep_east.assassin_cooldown, 0.0)
+        for sp in (w_s1, w_s2, w_s3, e_s1, e_s2, e_s3):
+            self.assertAlmostEqual(sp.assassin_cooldown, 10.0, places=5)
         west_spawns = [e for e in dual_evts if e["kind"] == "ASSASSIN_SPAWNED" and e["target_poi_id"] == ep_west.id]
         east_spawns = [e for e in dual_evts if e["kind"] == "ASSASSIN_SPAWNED" and e["target_poi_id"] == ep_east.id]
         self.assertGreaterEqual(len(west_spawns), 1)
@@ -2375,6 +2433,206 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         # GAME_START (get_initial_payload) always sends full 3-element tuples for any active pulses
         init_p = match.get_initial_payload()
         self.assertTrue(all(len(p) == 3 for p in init_p["state"]["gd"]["pulses"]))
+
+    def test_assassin_per_spawner_cooldown_failed_roll_no_fourth_substitute_and_shared_spawner(self) -> None:
+        m = self._open_match(num_players=2, difficulty=protocol.GD_DIFF_MEDIUM, seed=505)
+        t0 = m.start_time
+        m.units.clear()
+        m.pulses.clear()
+        m.enemy_tiles.clear()
+        m._enemy_spawn_timer = 9999.0
+        m._stray_spawn_timer = 9999.0
+        for poi in m.pois:
+            poi.owner = "NEUTRAL"
+            poi.spawn_timer = -9999.0
+
+        target_a, target_b, near1, near2, near3, far4 = m.pois[:6]
+        for p, coords in (
+            (target_a, (5, 5)),
+            (near1, (10, 5)),   # dist 5
+            (near2, (5, 11)),   # dist 6
+            (near3, (12, 12)),  # dist ~9.9
+            (far4, (28, 28)),   # dist ~32.5 (4th farthest from target_a)
+            (target_b, (16, 5)),
+        ):
+            p.owner = "ENEMY"
+            p.hp = 100.0
+            p.x, p.y = coords
+        target_b.owner = "NEUTRAL"  # enabled in step 4 for shared-spawner check
+        m.pois[6].owner = "ALLY"
+        m.pois[6].x, m.pois[6].y = 32, 3
+        m._rebuild_poi_caches()
+
+        # 1. Forced failed roll (rng.random -> 0.99 >= 0.50): all 3 closest spawners STILL get 15.0s cooldown!
+        p1, p2 = m.players[0], m.players[1]
+        p1.x, p1.y = target_a.x, target_a.y
+        p2.x, p2.y = 32, 3
+        with mock.patch.object(m.rng, "random", return_value=0.99):
+            evts_fail = m.tick(now=t0 + 2.05)
+        self.assertEqual([e for e in evts_fail if e["kind"] == "ASSASSIN_SPAWNED"], [])
+        self.assertEqual(target_a.neutralize_timer, 0.0)
+        self.assertEqual(target_a.assassin_cooldown, 0.0)
+        for sp in (near1, near2, near3):
+            self.assertAlmostEqual(sp.assassin_cooldown, 15.0, places=5)
+        self.assertEqual(far4.assassin_cooldown, 0.0)
+
+        # 2. Partial readiness: near1 & near2 on cooldown, near3 ready, far4 ready ->
+        #    ONLY near3 rolls & spawns; far4 is NOT substituted and remains at cooldown 0.0!
+        near1.assassin_cooldown = 8.0
+        near2.assassin_cooldown = 8.0
+        near3.assassin_cooldown = 0.0
+        far4.assassin_cooldown = 0.0
+        target_a.hp = 100.0
+        target_a.neutralize_timer = 0.0
+        with mock.patch.object(m.rng, "random", return_value=0.01):
+            evts_partial = m.tick(now=t0 + 4.10)
+        spawned = [e for e in evts_partial if e["kind"] == "ASSASSIN_SPAWNED"]
+        self.assertEqual(len(spawned), 1)
+        self.assertEqual(spawned[0]["poi_id"], near3.id)
+        self.assertAlmostEqual(near3.assassin_cooldown, 15.0, places=5)
+        self.assertEqual(far4.assassin_cooldown, 0.0)
+        self.assertAlmostEqual(near1.assassin_cooldown, 8.0 - 2.05, places=5)
+        self.assertAlmostEqual(near2.assassin_cooldown, 8.0 - 2.05, places=5)
+
+        # 3. Single player neutralizing a full 100 HP flag continuously (5.0s):
+        #    Triggers at 2.0s (spawns from near1..3, resets neutralize_timer=0),
+        #    then at 4.0s spawners are still on cooldown so NO second wave spawns!
+        m.units.clear()
+        p1.x, p1.y = 0, 0
+        p1.hp = 100.0
+        p1.knocked_out = False
+        cur_t = t0 + 10.0
+        m.tick(now=cur_t)  # sync clock with p1 away from target_a
+        for sp in (near1, near2, near3, far4, target_a):
+            sp.owner = "ENEMY"
+            sp.assassin_cooldown = 0.0
+            sp.neutralize_timer = 0.0
+            sp.hp = 100.0
+        p1.x, p1.y = target_a.x, target_a.y
+        total_wave_events: list[dict] = []
+        with mock.patch.object(m.rng, "random", return_value=0.01):
+            for _ in range(52):  # 5.2s in 0.1s steps -> neutralizes 100 HP flag at 5.0s
+                cur_t += 0.1
+                total_wave_events.extend(m.tick(now=cur_t))
+        self.assertEqual(target_a.owner, "NEUTRAL")
+        wave_spawns = [e for e in total_wave_events if e["kind"] == "ASSASSIN_SPAWNED"]
+        self.assertEqual(len(wave_spawns), 3, "Single 5s neutralization must only trigger each of the 3 spawners once")
+        self.assertEqual({e["poi_id"] for e in wave_spawns}, {near1.id, near2.id, near3.id})
+
+        # 4. Shared spawner across two simultaneously neutralized Enemy POIs:
+        #    near1/near2/near3 are shared top-3 for both target_a and target_b -> each spawner fires AT MOST ONCE!
+        m.units.clear()
+        p1.hp = 100.0
+        p1.knocked_out = False
+        p2.hp = 100.0
+        p2.knocked_out = False
+        target_a.owner = "ENEMY"
+        target_b.owner = "ENEMY"
+        for sp in (target_a, target_b, near1, near2, near3, far4):
+            sp.hp = 100.0
+            sp.neutralize_timer = 0.0
+            sp.assassin_cooldown = 0.0
+        p1.x, p1.y = target_a.x, target_a.y
+        p2.x, p2.y = target_b.x, target_b.y
+        cur_t += 2.05
+        with mock.patch.object(m.rng, "random", return_value=0.01):
+            shared_evts = m.tick(now=cur_t)
+        shared_spawns = [e for e in shared_evts if e["kind"] == "ASSASSIN_SPAWNED"]
+        spawn_sources = [e["poi_id"] for e in shared_spawns]
+        self.assertEqual(len(spawn_sources), len(set(spawn_sources)), "No spawner POI may fire twice in one tick")
+        self.assertNotIn(far4.id, spawn_sources, "Far 4th POI must not be substituted when shared spawners enter cooldown")
+
+    def test_dynamic_connected_player_scaling_p1_p3_p5_p9_and_capturer_only_strays(self) -> None:
+        # 1. Stray batch bounds, dynamic stray cap (2 * hi_batch), pulse cap, and enemy spawn interval across P=1,3,5,9
+        expected_stray = {
+            protocol.GD_DIFF_EASY: {1: (5, 10, 20), 3: (10, 20, 40), 5: (15, 30, 60), 9: (15, 30, 60)},
+            protocol.GD_DIFF_MEDIUM: {1: (8, 15, 30), 3: (16, 30, 60), 5: (24, 45, 90), 9: (24, 45, 90)},
+            protocol.GD_DIFF_HARD: {1: (10, 25, 50), 3: (20, 50, 100), 5: (30, 60, 120), 9: (30, 60, 120)},
+        }
+        expected_pulse_cap = {
+            protocol.GD_DIFF_EASY: {1: 3, 3: 5, 5: 6, 9: 6},
+            protocol.GD_DIFF_MEDIUM: {1: 4, 3: 6, 5: 7, 9: 7},
+            protocol.GD_DIFF_HARD: {1: 4, 3: 6, 5: 7, 9: 7},
+        }
+        expected_spawn_endpoints = {
+            protocol.GD_DIFF_EASY: {1: (8.0, 4.0), 5: (4.8, 2.0), 9: (4.8, 2.0)},
+            protocol.GD_DIFF_MEDIUM: {1: (7.0, 3.0), 5: (4.2, 1.5), 9: (4.2, 1.5)},
+            protocol.GD_DIFF_HARD: {1: (5.0, 2.0), 5: (3.0, 1.0), 9: (3.0, 1.0)},
+        }
+
+        for diff in (protocol.GD_DIFF_EASY, protocol.GD_DIFF_MEDIUM, protocol.GD_DIFF_HARD):
+            for p_cnt in (1, 3, 5, 9):
+                with self.subTest(difficulty=diff, players=p_cnt):
+                    m = self._open_match(num_players=p_cnt, difficulty=diff, seed=300 + p_cnt)
+                    lo, hi, exp_cap = expected_stray[diff][p_cnt]
+                    self.assertEqual(m._stray_batch_bounds(), (lo, hi))
+                    self.assertEqual(m._stray_unit_cap(), exp_cap)
+                    self.assertEqual(m.get_dev_stats_payload()["stray_cap"], exp_cap)
+                    self.assertEqual(m._neoplasm_pulse_cap(), expected_pulse_cap[diff][p_cnt])
+
+                    base_slow, base_fast = gd._ENEMY_SPAWN_BOUNDS_BY_DIFF[diff]
+                    t_scale = ((min(5, p_cnt) - 1) / 4.0) ** 0.7
+                    exp_slow = base_slow * (1.0 - 0.40 * t_scale)
+                    exp_fast = base_fast * (1.0 - 0.50 * t_scale)
+                    self.assertAlmostEqual(m._enemy_spawn_window(1)[0], exp_fast, places=5)
+                    self.assertAlmostEqual(m._enemy_spawn_window(6)[0], exp_slow, places=5)
+                    if p_cnt in expected_spawn_endpoints[diff]:
+                        ep_slow, ep_fast = expected_spawn_endpoints[diff][p_cnt]
+                        self.assertAlmostEqual(m._enemy_spawn_window(1)[0], ep_fast, places=5)
+                        self.assertAlmostEqual(m._enemy_spawn_window(6)[0], ep_slow, places=5)
+
+        # 2. KO'd players STILL count as connected; remove_player reduces P dynamically
+        m_dyn = self._open_match(num_players=5, difficulty=protocol.GD_DIFF_HARD, seed=310)
+        self.assertEqual(m_dyn._effective_players(), 5)
+        self.assertEqual(m_dyn._stray_unit_cap(), 120)
+        self.assertEqual(m_dyn._neoplasm_pulse_cap(), 7)
+        m_dyn.players[0].knocked_out = True
+        m_dyn.players[1].knocked_out = True
+        self.assertEqual(m_dyn._effective_players(), 5)
+        self.assertEqual(m_dyn._stray_unit_cap(), 120)
+
+        for pid in ("p5", "p4", "p3", "p2"):
+            self.assertTrue(m_dyn.remove_player(pid))
+        self.assertEqual(m_dyn._effective_players(), 1)
+        self.assertEqual(m_dyn._stray_batch_bounds(), (10, 25))
+        self.assertEqual(m_dyn._stray_unit_cap(), 50)
+        self.assertEqual(m_dyn._neoplasm_pulse_cap(), 4)
+        self.assertAlmostEqual(m_dyn._enemy_spawn_window(6)[0], 5.0, places=5)
+        self.assertAlmostEqual(m_dyn._enemy_spawn_window(1)[0], 2.0, places=5)
+
+        # 3. 100% of stray batch enemies are CAPTURER (even when attacker_probability() == 0.70),
+        #    while POI-spawned enemies still obey attacker_probability()!
+        m_cap = self._open_match(num_players=5, difficulty=protocol.GD_DIFF_HARD, seed=320)
+        for p in m_cap.players:
+            p.x, p.y = 0, 0
+        # Give Enemy max POIs so attacker_probability() == 0.70
+        for idx, poi in enumerate(m_cap.pois):
+            poi.owner = "ALLY" if idx == 0 else "ENEMY"
+        self.assertAlmostEqual(m_cap.attacker_probability(), 0.70, places=5)
+        m_cap.units.clear()
+        m_cap.enemy_tiles.clear()
+        for x in range(10, 22):
+            for y in range(10, 15):
+                m_cap._add_enemy_tile((x, y))
+        m_cap._stray_spawn_timer = 0.01
+        m_cap._enemy_spawn_timer = 9999.0
+        m_cap.tick(now=m_cap.start_time + 0.02)
+        strays = [u for u in m_cap.units if u.team == "ENEMY" and u.source == "stray"]
+        self.assertGreaterEqual(len(strays), 30)
+        self.assertTrue(all(u.role == "CAPTURER" for u in strays), "All stray batch units must be CAPTURER")
+
+        # POI spawns still roll ATTACKER at ~70%
+        m_cap.units.clear()
+        t_p = m_cap.start_time + 1.0
+        poi_roles: list[str] = []
+        for _ in range(30):
+            m_cap.units.clear()
+            m_cap._enemy_spawn_timer = 0.01
+            m_cap._stray_spawn_timer = 9999.0
+            t_p += 0.02
+            m_cap.tick(now=t_p)
+            poi_roles.extend(u.role for u in m_cap.units if u.team == "ENEMY" and u.source == "poi")
+        self.assertIn("ATTACKER", poi_roles, "POI-spawned enemies must still use attacker_probability()")
 
 
 class GroundDefensePerformanceBenchmarkTests(unittest.TestCase):

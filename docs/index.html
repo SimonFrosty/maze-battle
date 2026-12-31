@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.4.4</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.4.5</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -1693,7 +1693,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.4</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.5</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-settings">[ SETTINGS ]</button>
@@ -1706,7 +1706,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.4.4 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
+        <p class="hero-sub">WEB CLIENT v1.4.5 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
       </div>
 
       <div class="panel">
@@ -1934,9 +1934,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.4.4)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.4.5)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.4.4";
+    const APP_VERSION = "v1.4.5";
     const PROTOCOL_VERSION = 1;
     const DEFAULT_RELAY_URL = "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev";
     const MB2_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -2053,9 +2053,9 @@
     const GD_HEAL_GREEN = "#4ade80";
     const GD_LASER_DURATION = 0.18;
     const GD_MEDKIT_CD_MAX = 30.0;
-    const GD_MEDKIT_YELLOW_COST = 50;
+    const GD_MEDKIT_YELLOW_COST = 100;
     const GD_MEDKIT_RED_COST = 1;
-    const GD_ALLY_YELLOW_COST = 120;
+    const GD_ALLY_YELLOW_COST = 200;
     const GD_ALLY_BUY_CD_MAX = 10.0;
     const GD_UNIT_SPAWN_P1_SEC = 0.233;
     const GD_UNIT_SPAWN_P2_SEC = 0.350;
@@ -2087,7 +2087,7 @@
         },
       },
       { key: "stray_wave", label: "BATCH", def: true, fmt: (s) => `LAST ${Number(s.last_stray_batch ?? 0)} | NEXT ${Number(s.next_stray_sec ?? 0).toFixed(1)}s` },
-      { key: "enemy_units", label: "E-AI", def: true, fmt: (s) => `POI ${Number(s.enemy_poi_units ?? 0)}/${Number(s.enemy_poi_cap ?? 0)} | STR ${Number(s.stray_units ?? 0)}/${Number(s.stray_cap ?? 0)}` },
+      { key: "enemy_units", label: "E-AI", def: true, fmt: (s) => `POI ${Number(s.enemy_poi_units ?? 0)}/${Number(s.enemy_poi_cap ?? 0)} | STR ${Number(s.stray_units ?? 0)}/${Number(s.stray_cap || 50)}` },
       {
         key: "ally_units",
         label: "A-AI",
@@ -3397,7 +3397,7 @@
       fruitSpawnAnims: new Map(), // "x,y" -> startSec
       fruitCollectAnims: [], // {x, y, startSec, color}
 
-      // Transport & telemetry (v1.4.4 WebRTC P2P + PING/PONG)
+      // Transport & telemetry (WebRTC P2P + PING/PONG)
       transportMode: "RELAY",
       isLoopbackConn: false,
       rtcPc: null,

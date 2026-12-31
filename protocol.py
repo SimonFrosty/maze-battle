@@ -118,10 +118,12 @@ def gd_neutral_flag_count(maze_size: int, preset: str = GD_NEUTRAL_NORMAL) -> in
     return max(1, int(round(base * ((n / 35.0) ** 1.15))))
 
 
-def gd_red_coin_cap(maze_size: int) -> int:
-    """Compute non-linearly scaled Ground Defense simultaneous red coin cap for maze_size."""
+def gd_red_coin_cap(maze_size: int, player_count: int = 1) -> int:
+    """Compute dual-scaled Ground Defense simultaneous red coin cap for maze_size and connected player_count."""
     n = max(GD_MIN_GRID, int(maze_size))
-    return max(4, int(round(4.0 * ((n / 35.0) ** 1.26))))
+    base_maze_cap = max(4, int(round(4.0 * ((n / 35.0) ** 1.26))))
+    p_eff = max(1, min(5, int(player_count)))
+    return max(4, int(round(base_maze_cap * (1.0 + 0.75 * (((p_eff - 1) / 4.0) ** 0.7)))))
 
 
 def is_playable_gamemode(gamemode: str) -> bool:

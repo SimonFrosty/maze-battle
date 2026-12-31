@@ -615,22 +615,26 @@ class WebClientTests(unittest.TestCase):
             // Move in an open direction from p1's spawn tile (POI interior is open in all directions)
             dispatchWindowKey("KeyD", "d");
 
-            // Dual shop gating: 60Y + 2R -> Medkit (50Y+1R) ENABLED, Buy Ally (120Y) DISABLED
+            // Dual shop gating: 99Y + 2R -> Medkit (100Y+1R) DISABLED; 110Y + 2R -> Medkit ENABLED, Buy Ally (200Y) DISABLED
             const reviveHiddenAlive = el.btnRevive.classList.contains("hidden");
-            state.gamePlayers[0].yellow_coins = 60;
+            state.gamePlayers[0].yellow_coins = 99;
             state.gamePlayers[0].red_coins = 2;
             state.gamePlayers[0].medkit_cd = 0;
             state.gamePlayers[0].ally_buy_cd = 0;
             renderHud();
-            const medkitDisabledAt60 = el.btnMedkit.disabled;
-            const buyAllyDisabledAt60 = el.btnBuyAlly.disabled;
+            const medkitDisabledAt99 = el.btnMedkit.disabled;
+
+            state.gamePlayers[0].yellow_coins = 110;
+            renderHud();
+            const medkitDisabledAt110 = el.btnMedkit.disabled;
+            const buyAllyDisabledAt110 = el.btnBuyAlly.disabled;
             el.btnMedkit.click();
 
-            // 130Y + 2R -> Buy Ally ENABLED; then ally_buy_cd > 0 disables Buy Ally
-            state.gamePlayers[0].yellow_coins = 130;
+            // 210Y + 2R -> Buy Ally (200Y) ENABLED; then ally_buy_cd > 0 disables Buy Ally
+            state.gamePlayers[0].yellow_coins = 210;
             state.gamePlayers[0].ally_buy_cd = 0;
             renderHud();
-            const buyAllyDisabledAt130 = el.btnBuyAlly.disabled;
+            const buyAllyDisabledAt210 = el.btnBuyAlly.disabled;
             el.btnBuyAlly.click();
             state.gamePlayers[0].ally_buy_cd = 5.0;
             renderHud();
@@ -744,9 +748,10 @@ class WebClientTests(unittest.TestCase):
               bfsRemoved,
               sentPackets,
               reviveHiddenAlive,
-              medkitDisabledAt60,
-              buyAllyDisabledAt60,
-              buyAllyDisabledAt130,
+              medkitDisabledAt99,
+              medkitDisabledAt110,
+              buyAllyDisabledAt110,
+              buyAllyDisabledAt210,
               buyAllyDisabledCd,
               medkitDisabledCd,
               reviveHiddenKo,
@@ -785,9 +790,10 @@ class WebClientTests(unittest.TestCase):
         self.assertIn({"type": "USE_MEDKIT"}, res["sentPackets"])
         self.assertIn({"type": "REVIVE"}, res["sentPackets"])
         self.assertTrue(res["reviveHiddenAlive"])
-        self.assertFalse(res["medkitDisabledAt60"])
-        self.assertTrue(res["buyAllyDisabledAt60"])
-        self.assertFalse(res["buyAllyDisabledAt130"])
+        self.assertTrue(res["medkitDisabledAt99"])
+        self.assertFalse(res["medkitDisabledAt110"])
+        self.assertTrue(res["buyAllyDisabledAt110"])
+        self.assertFalse(res["buyAllyDisabledAt210"])
         self.assertTrue(res["buyAllyDisabledCd"])
         self.assertTrue(res["medkitDisabledCd"])
         self.assertFalse(res["reviveHiddenKo"])
@@ -877,13 +883,13 @@ class WebClientTests(unittest.TestCase):
             // Unlimited cap: 12 Ally units on 1 Ally POI still allows Buy Ally!
             const buyAllyEnabledAboveOldCap = !el.btnBuyAlly.disabled;
 
-            // Below 120Y -> disabled
-            state.gamePlayers[0].yellow_coins = 119;
+            // Below 200Y -> disabled
+            state.gamePlayers[0].yellow_coins = 199;
             renderHud();
-            const buyAllyDisabledAt119 = el.btnBuyAlly.disabled;
+            const buyAllyDisabledAt199 = el.btnBuyAlly.disabled;
 
-            // 0 Ally POIs and 0 blue tiles -> disabled; 1 blue tile -> enabled at 120Y
-            state.gamePlayers[0].yellow_coins = 120;
+            // 0 Ally POIs and 0 blue tiles -> disabled; 1 blue tile -> enabled at 200Y
+            state.gamePlayers[0].yellow_coins = 200;
             state.gdPois = [{ id: 0, x: 1, y: 5, radius: 1, owner: "ENEMY", hp: 100 }];
             state.gdAllyTiles.clear();
             renderHud();
@@ -907,7 +913,7 @@ class WebClientTests(unittest.TestCase):
             return {
               minHeightCleared,
               buyAllyEnabledAboveOldCap,
-              buyAllyDisabledAt119,
+              buyAllyDisabledAt199,
               buyAllyDisabledNoBlue,
               buyAllyEnabledWithBlueTile,
               allyBuyCdMax: GD_ALLY_BUY_CD_MAX,
@@ -918,14 +924,15 @@ class WebClientTests(unittest.TestCase):
         )
         self.assertTrue(res["minHeightCleared"], "resetLiveLeaderboard must clear stale minHeight")
         self.assertTrue(res["buyAllyEnabledAboveOldCap"], "Buy Ally must remain enabled with unlimited cap")
-        self.assertTrue(res["buyAllyDisabledAt119"], "Buy Ally must disable below 120Y")
+        self.assertTrue(res["buyAllyDisabledAt199"], "Buy Ally must disable below 200Y")
         self.assertTrue(res["buyAllyDisabledNoBlue"], "Buy Ally must disable with 0 Ally POIs and 0 blue tiles")
-        self.assertTrue(res["buyAllyEnabledWithBlueTile"], "Buy Ally must enable at 120Y when at least 1 blue tile exists")
+        self.assertTrue(res["buyAllyEnabledWithBlueTile"], "Buy Ally must enable at 200Y when at least 1 blue tile exists")
         self.assertAlmostEqual(res["allyBuyCdMax"], 10.0, places=2)
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_4_4_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_4_5_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.4.4", self.html, "Stale v1.4.4 string still present in docs/index.html")
         self.assertNotIn("v1.4.3", self.html, "Stale v1.4.3 string still present in docs/index.html")
         self.assertNotIn("v1.4.2", self.html, "Stale v1.4.2 string still present in docs/index.html")
         self.assertNotIn("v1.3.11", self.html, "Stale v1.3.11 string still present in docs/index.html")
@@ -937,9 +944,9 @@ class WebClientTests(unittest.TestCase):
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.4</title>", self.html)
-        self.assertIn("WEB CLIENT v1.4.4", self.html)
-        self.assertIn("WEB CLIENT v1.4.4 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.5</title>", self.html)
+        self.assertIn("WEB CLIENT v1.4.5", self.html)
+        self.assertIn("WEB CLIENT v1.4.5 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
         self.assertIn('placeholder="MB2-XXXXXX"', self.html)
 
         res = _run_node_eval(
@@ -1038,7 +1045,7 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.4.4")
+        self.assertEqual(res["appVersion"], "v1.4.5")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 3.0, "MEDIUM": 4.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
@@ -1769,10 +1776,10 @@ class WebClientTests(unittest.TestCase):
             """,
         )
         self.assertEqual(len(res["uniqueFlagPxWidths"]), 1, f"Expected uniform flag pixel size, got {res['uniqueFlagPxWidths']}")
-        self.assertEqual(res["medkitCost"], 50)
-        self.assertEqual(res["allyCost"], 120)
-        self.assertEqual(res["medkitCostLabel"], "50")
-        self.assertEqual(res["allyCostLabel"], "120")
+        self.assertEqual(res["medkitCost"], 100)
+        self.assertEqual(res["allyCost"], 200)
+        self.assertEqual(res["medkitCostLabel"], "100")
+        self.assertEqual(res["allyCostLabel"], "200")
         # Enlarged bottom-left HP bar & right-hand SQUAD sidebar CSS rules + compact 1020px breakpoint + x6 badge
         self.assertIn("width: 268px;", self.html)
         self.assertRegex(self.html, r"\.gd-hp-bar\s*\{[^}]*height:\s*216px;")
@@ -2478,14 +2485,17 @@ class WebClientTests(unittest.TestCase):
             drawMazeFrame();
             const countOnPhase2 = drawnRedCoinCenters.length;
 
-            // Verify Dev Console pulses formatter (new CAP/CD format + legacy fallback) and global enemy_next_spawn
+            // Verify Dev Console pulses formatter (new CAP/CD format + legacy fallback), global enemy_next_spawn, and dynamic stray_cap
             const pulsesSpec = DEV_STAT_SPECS.find((s) => s.key === "pulses");
             const spawnSpec = DEV_STAT_SPECS.find((s) => s.key === "poi_timers");
+            const enemyUnitsSpec = DEV_STAT_SPECS.find((s) => s.key === "enemy_units");
             const pulsesNewFmt = pulsesSpec.fmt({ pulse_cap: 3, pulse_cd: 0.6, pulse_speed: 3.5, active_pulses: 2 });
             const pulsesHardFmt = pulsesSpec.fmt({ pulse_cap: 3, pulse_cd: 0.5, pulse_speed: 4.0, active_pulses: 3 });
             const pulsesLegacyFmt = pulsesSpec.fmt({ pulse_rate: 2, pulse_speed: 3, active_pulses: 4 });
             const spawnGlobalFmt = spawnSpec.fmt({ enemy_next_spawn: 4.2, ally_next_spawn: 1.8, next_ally_poi_spawn: 9.9 });
             const spawnLegacyFmt = spawnSpec.fmt({ next_enemy_poi_spawn: 3.45, next_ally_poi_spawn: 1.25 });
+            const enemyUnitsScaledFmt = enemyUnitsSpec.fmt({ enemy_poi_units: 6, enemy_poi_cap: 12, stray_units: 14, stray_cap: 80 });
+            const enemyUnitsFallbackFmt = enemyUnitsSpec.fmt({ enemy_poi_units: 4, enemy_poi_cap: 12, stray_units: 3 });
 
             return {
               countOnPhase,
@@ -2498,6 +2508,8 @@ class WebClientTests(unittest.TestCase):
               pulsesLegacyFmt,
               spawnGlobalFmt,
               spawnLegacyFmt,
+              enemyUnitsScaledFmt,
+              enemyUnitsFallbackFmt,
             };
             """,
         )
@@ -2511,6 +2523,8 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["pulsesLegacyFmt"], "2/s @ 3 | ACT 4")
         self.assertEqual(res["spawnGlobalFmt"], "E 4.2s | A 1.8s")
         self.assertEqual(res["spawnLegacyFmt"], "E 3.5s | A 1.3s")
+        self.assertEqual(res["enemyUnitsScaledFmt"], "POI 6/12 | STR 14/80")
+        self.assertEqual(res["enemyUnitsFallbackFmt"], "POI 4/12 | STR 3/50")
 
     def test_mb2_relay_room_code_decode_normalization_and_legacy_compat(self) -> None:
         res = _run_node_eval(
