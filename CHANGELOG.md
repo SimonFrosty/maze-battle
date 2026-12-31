@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.4.3] - 2026-12-31
+
+### Fixed
+- **Eliminated Guest-Only Lag & 6s Relay Queue Backlog (`net_host.py`, `ground_defense_engine.py`, `ui_app.py`, `docs/index.html`):**
+  - Coalesced host `STATE_UPDATE` broadcasts to **`≤ 30 Hz`** (stopped firing full state broadcasts on every `AIM` packet) and bounded `_relay_outbox` (`maxsize=32`, dropping oldest stale `STATE_UPDATE` broadcasts under uplink backpressure while preserving `WELCOME`/`ERROR`/`GAME_OVER`).
+  - Added Ground Defense pulse `flat_path` delta caching by `pid` across host, Desktop, and Web (`[pid, progress, flat_path]` sent once on launch, compact `[pid, progress]` thereafter), cutting GD state payload size by **~70%**.
+- **Eliminated "Unmovable" Corner Lockouts & Jitter Drops (`ui_app.py`, `docs/index.html`, `maze_engine.py`, `ground_defense_engine.py`):**
+  - Stopped `_pred_chain` / `predChain` from ever dropping or blocking `MOVE` packets (strictly audio feedback now, always forwarding `MOVE` to host).
+  - Raised server `move_tokens` burst cap from `3.0` → **`6.0`** (keeping `15.0/s` steady limit) so relay jitter bursts never silently drop moves.
+- **Zoomed Render Optimization & Snappier Camera (`ui_app.py`, `docs/index.html`):**
+  - Viewport-culled zoomed Tiles Coloring cells, Ground Defense enemy/ally tiles, and POI hazard zones; cached the minimap background surface (`≤ 10 Hz` dirty redraws) to restore smooth 60 FPS when zoomed on large maps.
+  - Raised Lock-on-Player camera follow smoothing from `4.0` → **`12.0`** (`83 ms` response) on both Desktop and Web.
+- **Cloudflare Relay Region Pinning (`workers/relay/src/index.js`):** Added `{ locationHint: "apac" }` to `env.MAZE_ROOMS.get(...)` and redeployed `maze-battle-relay` (`v1.4.3`).
+- **Crash Diagnostics & Lobby Hardening (`main.py`, `run.bat`, `ui_app.py`):** Added fatal exception logging to `crash.log` in `main.py` (with `pause` on non-zero exit in `run.bat`), hardened `_handle_lobby_state` / `_render_lobby` against `None`/missing fields, and set `local_player_id` before applying `welcome["lobby"]`.
+
 ## [1.4.2] - 2026-12-31
 
 ### Fixed

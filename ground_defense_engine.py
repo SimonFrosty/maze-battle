@@ -152,7 +152,7 @@ class GDPlayerState:
     tiles_cleansed: int = 0
     pois_captured: int = 0
     revives: int = 0
-    move_tokens: float = 3.0
+    move_tokens: float = 6.0
     last_move_at: float | None = None
 
 
@@ -564,6 +564,7 @@ class GroundDefenseMatch:
         self._next_unit_id = 1
         self.pulses: list[NeoplasmPulse] = []
         self._next_pulse_id = 1
+        self._sent_pulse_ids: set[int] = set()
         self.red_coins: dict[tuple[int, int], int] = {}
         self.red_coin_spawned_at: dict[int, float] = {}
         self._next_coin_id = 1
@@ -1292,7 +1293,7 @@ class GroundDefenseMatch:
         if enforce_cooldown:
             if player.last_move_at is not None:
                 dt = max(0.0, self._last_now - player.last_move_at)
-                player.move_tokens = min(3.0, player.move_tokens + dt * 15.0)
+                player.move_tokens = min(6.0, player.move_tokens + dt * 15.0)
             player.last_move_at = self._last_now
             if player.move_tokens < 1.0:
                 return []
@@ -1940,13 +1941,14 @@ class GroundDefenseMatch:
                 "enemy_tiles": [[x, y] for x, y in sorted(self.enemy_tiles)],
                 "max_enemy_level": self.max_enemy_level,
             },
-            "state": self.get_state_payload(clear_deltas=True),
+            "state": self.get_state_payload(clear_deltas=True, full_pulses=True),
         }
 
     def get_state_payload(
         self,
         events: list[dict[str, Any]] | None = None,
         clear_deltas: bool = True,
+        full_pulses: bool = False,
     ) -> dict[str, Any]:
         ally_added = [[x, y] for x, y in sorted(self._delta_ally_added)]
         ally_removed = [[x, y] for x, y in sorted(self._delta_ally_removed)]
@@ -1957,6 +1959,18 @@ class GroundDefenseMatch:
             self._delta_ally_removed.clear()
             self._delta_enemy_added.clear()
             self._delta_enemy_removed.clear()
+
+        active_pulse_ids: set[int] = set()
+        serialized_pulses: list[list[Any]] = []
+        for pl in self.pulses:
+            active_pulse_ids.add(pl.pid)
+            prog = round(max(0.0, min(1.0, (self._last_now - pl.start_at) / pl.duration)), 3)
+            if full_pulses or pl.pid not in self._sent_pulse_ids:
+                serialized_pulses.append([pl.pid, prog, pl.flat_path])
+            else:
+                serialized_pulses.append([pl.pid, prog])
+        if clear_deltas:
+            self._sent_pulse_ids = active_pulse_ids
 
         return {
             "type": "STATE_UPDATE",
@@ -2029,10 +2043,7 @@ class GroundDefenseMatch:
                     [b.x, b.y, b.radius, round(b.remaining_sec, 1)]
                     for b in self.heal_bubbles
                 ],
-                "pulses": [
-                    [pl.pid, round(max(0.0, min(1.0, (self._last_now - pl.start_at) / pl.duration)), 3), pl.flat_path]
-                    for pl in self.pulses
-                ],
+                "pulses": serialized_pulses,
                 "enemy_level": max((p.enemy_level for p in self.pois if p.owner == "ENEMY"), default=0),
                 "attacker_pct": int(round(self.attacker_probability() * 100)),
                 "max_enemy_level": _MAX_POI_ENEMY_LEVEL,

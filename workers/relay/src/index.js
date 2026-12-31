@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 const SERVICE_NAME = "maze-battle-relay";
-const VERSION = "1.3.11";
+const VERSION = "1.4.3";
 
 // Uppercase 6-char Crockford Base32 (excludes I, L, O, U)
 const ROOM_ID_RE = /^[0-9A-HJKMNP-TV-Z]{6}$/;
@@ -335,7 +335,7 @@ export default {
       }
 
       const id = env.MAZE_ROOMS.idFromName(roomId);
-      return env.MAZE_ROOMS.get(id).fetch(request);
+      return env.MAZE_ROOMS.get(id, { locationHint: "apac" }).fetch(request);
     }
 
     return new Response("Not Found", { status: 404 });

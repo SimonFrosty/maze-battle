@@ -3912,6 +3912,200 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app.render_frame(4.0)
         self.assertEqual(len(self.app._painted_dirty_queue), 0)
 
+    def test_v143_never_drop_move_compact_pulse_cache_and_lobby_none_hardening(self) -> None:
+        import pygame
+        import ui_gd_render as gd_gfx
+
+        # 1. _send_move_key NEVER drops MOVE packets when _pred_chain is full (len == 3) or predicts wall on L-turn
+        moves_sent: list[str] = []
+        played: list[str] = []
+
+        class StubClient:
+            def send_move(self, direction: str) -> None:
+                moves_sent.append(direction)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubClient()
+        self.app.sfx.play = lambda name, volume_scale=1.0: played.append(name)  # type: ignore[method-assign]
+        self.app.local_player_id = "p1"
+        walls = [[0] * 6 for _ in range(6)]
+        # Put a wall below (0, 0) so predicted wall-bump plays "move_fail", yet still sends MOVE to host!
+        walls[0][0] |= protocol.WALL_DOWN
+        walls[1][0] |= protocol.WALL_UP
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 6,
+                "walls": walls,
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 120,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 120.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Guest", "slot": 0, "x": 0, "y": 0, "score": 0, "escaped": False, "escape_ms": None}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 36,
+                    "events": [],
+                },
+            },
+            now=10.0,
+        )
+        played.clear()
+        moves_sent.clear()
+        # Fill _pred_chain to max length 3 with 3 RIGHT taps, then immediate DOWN on an L-turn (where (0,0) has WALL_DOWN -> old code dropped DOWN!)
+        for i in range(3):
+            self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=10.1 + i * 0.03)
+        self.assertEqual(len(self.app._pred_chain), 3)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=10.20)
+        # Also verify an additional RIGHT tap when _pred_chain is full still sends MOVE
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=10.23)
+        self.assertEqual(moves_sent, ["RIGHT", "RIGHT", "RIGHT", "DOWN", "RIGHT"])
+        self.assertIn("move_fail", played)
+
+        # 2. Compact 2-element [pid, prog] Ground Defense pulse updates reuse cached flat_path and render properly
+        path_flat = [2, 5, 3, 5, 4, 5, 5, 5, 6, 5]
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [],
+                    "ally_tiles": [],
+                    "enemy_tiles": [[2, 5], [3, 5], [4, 5], [5, 5], [6, 5]],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Host", "slot": 0, "x": 0, "y": 0, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {"pulses": [[77, 0.0, path_flat]]},
+                },
+            },
+            now=20.0,
+        )
+        self.assertEqual(self.app._gd_pulse_paths.get(77), path_flat)
+
+        # Follow-up tick sends compact 2-element [77, 0.5] without flat_path -> reconstructed & rendered at x=4!
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 500,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {"pulses": [[77, 0.5]]},
+            },
+            now=20.5,
+        )
+        self.assertEqual(len(self.app.gd_pulses), 1)
+        self.assertEqual(self.app.gd_pulses[0][2], path_flat)
+        self.app.render_frame(20.5)
+        bx, by, board_px = self.app._last_board_rect
+        edges = [round(i * board_px / 10) for i in range(11)]
+        mid_px = self.app.surface.get_at((bx + edges[4] + 6, by + edges[5] + 6))[:3]
+        self.assertGreater(mid_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 50)
+
+        # Pulse completes (disappears) -> transitions into _gd_fading_pulses, then prunes from _gd_pulse_paths once finished
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 1000,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {"pulses": []},
+            },
+            now=21.0,
+        )
+        self.assertEqual(len(self.app._gd_fading_pulses), 1)
+        self.assertIn(77, self.app._gd_pulse_paths)
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 4000,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {"pulses": []},
+            },
+            now=24.0,
+        )
+        self.assertNotIn(77, self.app._gd_pulse_paths)
+
+        # 3. Minimap background surface caching (reuses surface within 10 Hz window) + snappier 12.0 camera follow
+        self.app._cam_zoom = 2.0
+        self.app.render_frame(24.1)
+        bg_surf_1 = self.app._mm_bg_surf
+        self.assertIsNotNone(bg_surf_1)
+        self.app._mm_dirty = True
+        self.app.render_frame(24.14)  # 40ms later (< 100ms 10 Hz cap) -> reuses cached surface
+        self.assertIs(self.app._mm_bg_surf, bg_surf_1)
+        self.app.render_frame(24.25)  # > 100ms later with dirty flag -> rebuilds cleanly
+        self.assertIsNot(self.app._mm_bg_surf, bg_surf_1)
+
+        # 4. _extract_welcome_identity sets local_player_id BEFORE _handle_lobby_state; Lobby survives None fields!
+        self.app.local_player_id = None
+        self.app.is_host = False
+        self.app._extract_welcome_identity(
+            {
+                "type": "WELCOME",
+                "player_id": "p_host",
+                "lobby": {
+                    "type": "LOBBY_STATE",
+                    "room_code": "MB2-HARDEN",
+                    "players": [
+                        {"player_id": "p_host", "username": "Boss", "slot": None, "is_host": True},
+                        None,
+                        {"player_id": "p_guest", "username": "Ally", "slot": 1, "is_host": False},
+                    ],
+                    "settings": {"gamemode": None, "grid_size": None, "gd_difficulty": None},
+                },
+            },
+            None,
+        )
+        self.assertEqual(self.app.local_player_id, "p_host")
+        self.assertTrue(self.app.is_host)
+        self.assertEqual(len(self.app.lobby_players), 2)
+        self.assertEqual(self.app.lobby_settings["gamemode"], protocol.MODE_TILES)
+        self.assertEqual(self.app.lobby_settings["grid_size"], 25)
+        self.app.render_frame(25.0)
+        self.assertEqual(self.app.screen, "LOBBY")
+
+        # players: None and settings: None must also not crash
+        self.app._handle_lobby_state({"type": "LOBBY_STATE", "room_code": None, "players": None, "settings": None})
+        self.assertEqual(self.app.lobby_players, [])
+        self.app.render_frame(25.1)
+
 
 if __name__ == "__main__":
     unittest.main()

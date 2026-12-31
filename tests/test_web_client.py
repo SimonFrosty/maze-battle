@@ -920,7 +920,8 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_4_2_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_4_3_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.4.2", self.html, "Stale v1.4.2 string still present in docs/index.html")
         self.assertNotIn("v1.3.11", self.html, "Stale v1.3.11 string still present in docs/index.html")
         self.assertNotIn("v1.3.10", self.html, "Stale v1.3.10 string still present in docs/index.html")
         self.assertNotIn("v1.3.9", self.html, "Stale v1.3.9 string still present in docs/index.html")
@@ -930,9 +931,9 @@ class WebClientTests(unittest.TestCase):
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.2</title>", self.html)
-        self.assertIn("WEB CLIENT v1.4.2", self.html)
-        self.assertIn("WEB CLIENT v1.4.2 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.3</title>", self.html)
+        self.assertIn("WEB CLIENT v1.4.3", self.html)
+        self.assertIn("WEB CLIENT v1.4.3 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
         self.assertIn('placeholder="MB2-XXXXXX"', self.html)
 
         res = _run_node_eval(
@@ -1031,7 +1032,7 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.4.2")
+        self.assertEqual(res["appVersion"], "v1.4.3")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 3.0, "MEDIUM": 4.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
@@ -3077,7 +3078,7 @@ class WebClientTests(unittest.TestCase):
         self.assertAlmostEqual(res["clampedMinZoom"], 1.0, places=2)
         self.assertAlmostEqual(res["zoomAfterPlus"], 1.25, places=2)
         self.assertAlmostEqual(res["zoomAfterZero"], 1.0, places=2)
-        self.assertAlmostEqual(res["followLerp"], 4.0, places=2)
+        self.assertAlmostEqual(res["followLerp"], 12.0, places=2)
 
     def test_v1_4_0_gd_hazard_stripes_enemy_tile_grow_and_assassin_star(self) -> None:
         res = _run_node_eval(
@@ -3311,6 +3312,147 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["growAfterComplete"], 0)
         self.assertEqual(res["phantomBluePaints"], 0)
         self.assertIn("ctx.imageSmoothingEnabled = false;", self.html)
+
+    def test_v1_4_3_send_move_never_dropped_and_compact_pulse_path_cache(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            // 1. Construct a corner wall scenario: player at (2, 2) has a DOWN wall at (2,2),
+            //    open corridor right to (5, 2), and an open turn DOWN from (5, 2) -> (5, 3).
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            walls[2][2] = WALL_DOWN; // Turning DOWN at server tile (2,2) looks blocked locally!
+            const drawnPulseRects = [];
+            const origGetCtx = el.canvas.getContext.bind(el.canvas);
+            el.canvas.getContext = () => {
+              const ctx = origGetCtx();
+              let curFill = "";
+              return new Proxy(ctx, {
+                set(target, prop, val) {
+                  if (prop === "fillStyle") curFill = val;
+                  target[prop] = val;
+                  return true;
+                },
+                get(target, prop) {
+                  if (prop === "fillRect") {
+                    return (x, y, w, h) => {
+                      if (typeof curFill === "string" && curFill.startsWith("rgb(") && curFill !== GD_ENEMY_GREEN_BASE && curFill !== rgbStr(FLOOR_RGB)) {
+                        drawnPulseRects.push({ fill: curFill, x, y, w, h });
+                      }
+                    };
+                  }
+                  return target[prop];
+                },
+              });
+            };
+
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB2-K7P9QM" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: {
+                difficulty: "MEDIUM",
+                pois: [],
+                ally_tiles: [],
+                enemy_tiles: [[2, 5], [3, 5], [4, 5], [5, 5], [6, 5]],
+              },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 2, y: 2, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+
+            // Fill predChain to 3 entries under lag, then press DOWN at the corner AND another RIGHT
+            sentPackets.length = 0;
+            sendMove("RIGHT", 10.01);
+            sendMove("RIGHT", 10.02);
+            sendMove("RIGHT", 10.03);
+            const predLenFull = state.predChain.length;
+            sendMove("DOWN", 10.04);  // Corner turn while predChain.length === 3 AND server tile (2,2) has WALL_DOWN
+            sendMove("RIGHT", 10.05); // Another step while predChain is full
+            const sentMoves = sentPackets.filter((p) => p.type === "MOVE").map((p) => p.direction);
+
+            // 2. Pulse flatPath cache: full 3-element pulse caches path; compact 2-element pulse resolves cached path & renders!
+            const flatPath = [2, 5, 3, 5, 4, 5, 5, 5, 6, 5];
+            setNowSec(11.0);
+            applyStateUpdate({
+              events: [],
+              gd: { pulses: [[42, 0.25, flatPath]] },
+            }, false);
+            const cachedAfterFull = state.gdPulsePaths.has(42);
+
+            // Next tick sends compact 2-element [42, 0.6] + unknown 2-element [99, 0.5] (must be skipped safely)
+            setNowSec(11.1);
+            applyStateUpdate({
+              events: [],
+              gd: { pulses: [[42, 0.6], [99, 0.5]] },
+            }, false);
+            const resolvedCount = state.gdPulses.length;
+            const resolvedPid = resolvedCount ? state.gdPulses[0][0] : null;
+            const resolvedProg = resolvedCount ? state.gdPulses[0][1] : null;
+            const resolvedFlatLen = resolvedCount && Array.isArray(state.gdPulses[0][2]) ? state.gdPulses[0][2].length : 0;
+            const fadingCountWhileCompactActive = state.gdFadingPulses.length;
+
+            drawnPulseRects.length = 0;
+            drawMazeFrame();
+            const renderedCompactPulseCount = drawnPulseRects.length;
+
+            // Once pulse 42 ends & fades out, gdPulsePaths prunes 42 on subsequent update
+            setNowSec(11.2);
+            applyStateUpdate({ events: [], gd: { pulses: [] } }, false);
+            const keptWhileFading = state.gdPulsePaths.has(42);
+            setNowSec(15.0);
+            applyStateUpdate({ events: [], gd: { pulses: [] } }, false);
+            const prunedAfterFade = !state.gdPulsePaths.has(42);
+
+            // GAME_OVER clears gdPulsePaths
+            state.gdPulsePaths.set(77, flatPath);
+            handleGameOver({ type: "GAME_OVER", gamemode: MODE_GROUND, reason: "ALLY_VICTORY", winner: "ALLY", duration_sec: 30, leaderboard: [] });
+            const clearedOnGameOver = state.gdPulsePaths.size === 0;
+
+            return {
+              predLenFull,
+              sentMoves,
+              cachedAfterFull,
+              resolvedCount,
+              resolvedPid,
+              resolvedProg,
+              resolvedFlatLen,
+              fadingCountWhileCompactActive,
+              renderedCompactPulseCount,
+              keptWhileFading,
+              prunedAfterFade,
+              clearedOnGameOver,
+              cameraFollowLerp: CAMERA_FOLLOW_LERP,
+            };
+            """,
+        )
+        self.assertEqual(res["predLenFull"], 3)
+        self.assertEqual(res["sentMoves"], ["RIGHT", "RIGHT", "RIGHT", "DOWN", "RIGHT"])
+        self.assertTrue(res["cachedAfterFull"])
+        self.assertEqual(res["resolvedCount"], 1)
+        self.assertEqual(res["resolvedPid"], 42)
+        self.assertAlmostEqual(res["resolvedProg"], 0.6, places=2)
+        self.assertEqual(res["resolvedFlatLen"], 10)
+        self.assertEqual(res["fadingCountWhileCompactActive"], 0)
+        self.assertGreaterEqual(res["renderedCompactPulseCount"], 2)
+        self.assertTrue(res["keptWhileFading"])
+        self.assertTrue(res["prunedAfterFade"])
+        self.assertTrue(res["clearedOnGameOver"])
+        self.assertAlmostEqual(res["cameraFollowLerp"], 12.0, places=2)
 
 
 if __name__ == "__main__":

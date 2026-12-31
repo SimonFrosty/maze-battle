@@ -14,10 +14,7 @@ if not defined PY_EXE if exist ".venv\Scripts\python.exe" set "PY_EXE=.venv\Scri
 
 if defined PY_EXE (
     "%PY_EXE%" -c "import pygame, websockets" >nul 2>nul
-    if not errorlevel 1 (
-        "%PY_EXE%" main.py
-        exit /b 0
-    )
+    if not errorlevel 1 goto :run_app
 )
 
 REM 2. If environment is missing or broken (e.g. fresh PC from a zip), sync latest files in a single pre-parsed block then run setup!
@@ -36,3 +33,17 @@ REM 2. If environment is missing or broken (e.g. fresh PC from a zip), sync late
     )
     exit /b 0
 )
+
+:run_app
+"%PY_EXE%" main.py
+set "APP_EXIT=%ERRORLEVEL%"
+if not "%APP_EXIT%"=="0" (
+    echo.
+    echo ============================================================
+    echo   [!] Maze Battle exited unexpectedly ^(code %APP_EXIT%^).
+    echo   Crash details were written to: "%~dp0crash.log"
+    echo ============================================================
+    pause
+    exit /b %APP_EXIT%
+)
+exit /b 0

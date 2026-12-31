@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.4.2</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.4.3</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -1693,7 +1693,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.2</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.3</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-settings">[ SETTINGS ]</button>
@@ -1706,7 +1706,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.4.2 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
+        <p class="hero-sub">WEB CLIENT v1.4.3 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
       </div>
 
       <div class="panel">
@@ -1934,9 +1934,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.4.2)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.4.3)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.4.2";
+    const APP_VERSION = "v1.4.3";
     const PROTOCOL_VERSION = 1;
     const DEFAULT_RELAY_URL = "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev";
     const MB2_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -2029,7 +2029,7 @@
     const GD_TILE_GROW_MODE = "enemy_only";
     const GD_TILE_GROW_DUR_SEC = 0.40;
     const GD_TILE_GROW_MIN_SCALE = 0.10;
-    const CAMERA_FOLLOW_LERP = 4.0;
+    const CAMERA_FOLLOW_LERP = 12.0;
     const MINIMAP_ZOOM_THRESHOLD = 1.4;
     const SETTINGS_STORAGE_KEY = "maze_battle_settings_v1";
     const HOLD_MOVE_DELAY_SEC = 0.18;
@@ -3414,6 +3414,7 @@
       gdEnemyTiles: new Set(),
       gdPulses: [],
       gdFadingPulses: [],
+      gdPulsePaths: new Map(),
       gdLastStateAt: 0,
       gdDevStats: null,
       devConsoleOpen: false,
@@ -4462,6 +4463,7 @@
       state.gdEnemyTiles.clear();
       state.gdPulses = [];
       state.gdFadingPulses = [];
+      state.gdPulsePaths.clear();
       state.gdLastStateAt = 0;
       state.gdDevStats = null;
       state.gdUnits = [];
@@ -4723,12 +4725,25 @@
       }
 
       if (Array.isArray(gd.pulses)) {
-        if (!initial && state.gdPulses.length > 0) {
-          const newPids = new Set();
-          for (const p of gd.pulses) {
-            if (Array.isArray(p) && p.length >= 3) newPids.add(Number(p[0]));
+        const resolvedPulses = [];
+        const newPids = new Set();
+        for (const p of gd.pulses) {
+          if (!Array.isArray(p) || p.length < 2) continue;
+          const pid = Number(p[0]);
+          const prog = Number(p[1] || 0);
+          let flatPath = null;
+          if (p.length >= 3 && Array.isArray(p[2])) {
+            flatPath = p[2];
+            state.gdPulsePaths.set(pid, flatPath);
+          } else if (p.length === 2) {
+            flatPath = state.gdPulsePaths.get(pid) || null;
           }
-          const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 4.0;
+          if (!Array.isArray(flatPath)) continue;
+          newPids.add(pid);
+          resolvedPulses.push([pid, prog, flatPath]);
+        }
+        const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 4.0;
+        if (!initial && state.gdPulses.length > 0) {
           const dtPrev = Math.max(0, now - state.gdLastStateAt);
           for (const oldP of state.gdPulses) {
             if (!Array.isArray(oldP) || oldP.length < 3) continue;
@@ -4741,6 +4756,8 @@
             const head0 = Math.min(numPts - 1, Number(oldP[1] || 0) * (numPts - 1) + dtPrev * speedTps);
             state.gdFadingPulses.push({ pid: oldPid, head0, startAt: now, flat: flat.slice() });
           }
+        }
+        if (!initial && state.gdFadingPulses.length > 0) {
           const aliveFading = [];
           for (const fp of state.gdFadingPulses) {
             const nPts = Math.floor(fp.flat.length / 2);
@@ -4751,8 +4768,15 @@
             ? aliveFading.slice(-GD_FADING_PULSE_MAX)
             : aliveFading;
         }
-        state.gdPulses = gd.pulses;
+        state.gdPulses = resolvedPulses;
         state.gdLastStateAt = now;
+        const livePathPids = new Set(newPids);
+        for (const fp of state.gdFadingPulses) {
+          livePathPids.add(Number(fp.pid));
+        }
+        for (const cachedPid of Array.from(state.gdPulsePaths.keys())) {
+          if (!livePathPids.has(cachedPid)) state.gdPulsePaths.delete(cachedPid);
+        }
       }
 
       if (Array.isArray(gd.units)) {
@@ -5313,6 +5337,7 @@
       state.gameOverData = pkt;
       state.escConfirmUntil = 0;
       state.predChain = [];
+      state.gdPulsePaths.clear();
       const gm = pkt.gamemode || state.gamemode;
       const board = Array.isArray(pkt.leaderboard) ? pkt.leaderboard : [];
       if (gm === MODE_GROUND) {
@@ -6523,9 +6548,11 @@
         } else if ((px !== sx || py !== sy) && canStepFrom(sx, sy, dir)) {
           state.predChain = [[sx + delta[0], sy + delta[1], now + 0.25]];
           sfx.play("move");
+        } else if (state.predChain.length >= 3 && canStepFrom(px, py, dir)) {
+          sfx.play("move");
         } else {
+          // Wall-bump SFX feedback only — never drop MOVE packets; let host validate authoritatively
           sfx.play("move_fail");
-          return;
         }
       } else {
         sfx.play("move");

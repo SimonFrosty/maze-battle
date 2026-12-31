@@ -36,6 +36,8 @@ _ALLOWED_ORIGIN_RE = re.compile(
 _HANDSHAKE_TIMEOUT_SEC = 4.0
 _TICK_INTERVAL_SEC = 0.05       # 20 Hz authoritative simulation loop
 _HEARTBEAT_INTERVAL_SEC = 0.10  # 10 Hz timer/state heartbeat
+_MIN_STATE_BROADCAST_INTERVAL_SEC = 1.0 / 30.0  # 30 Hz coalesced STATE_UPDATE cap
+_RELAY_OUTBOX_MAXSIZE = 32
 _MAX_CONCURRENT_SOCKETS = 24
 _MAX_CLIENT_FRAMES_PER_SEC = 100
 _RELAY_MAX_FRAME_BYTES = 1_048_576
@@ -133,7 +135,7 @@ class GameHostServer:
         self._clients: dict[ServerConnection | _RelayPeerConnection, _ClientSession] = {}
         self._relay_peers: dict[str, _RelayPeerConnection] = {}
         self._relay_ws: ClientConnection | None = None
-        self._relay_outbox: asyncio.Queue[str | None] | None = None
+        self._relay_outbox: asyncio.Queue[tuple[str, bool] | None] | None = None
         self._relay_reader_task: asyncio.Task[None] | None = None
         self._relay_writer_task: asyncio.Task[None] | None = None
         self._next_player_seq: int = 0
@@ -142,6 +144,9 @@ class GameHostServer:
         self._server: Server | None = None
         self._stop_event: asyncio.Event | None = None
         self._tick_task: asyncio.Task[None] | None = None
+        self._flush_task: asyncio.Task[None] | None = None
+        self._pending_state_events: list[dict[str, Any]] = []
+        self._state_dirty: bool = False
         self._thread: threading.Thread | None = None
         self._tunnel_lost_notice_pending: bool = False
         self._last_state_broadcast: float = 0.0
@@ -260,7 +265,7 @@ class GameHostServer:
             await self._safe_close(ws)
             return
 
-        outbox: asyncio.Queue[str | None] = asyncio.Queue()
+        outbox: asyncio.Queue[tuple[str, bool] | None] = asyncio.Queue(maxsize=_RELAY_OUTBOX_MAXSIZE)
         self._relay_ws = ws
         self._relay_outbox = outbox
         with self._lock:
@@ -276,22 +281,71 @@ class GameHostServer:
         self._relay_writer_task = asyncio.create_task(self._relay_writer_loop(ws, outbox))
         self._relay_reader_task = asyncio.create_task(self._relay_reader_loop(ws))
 
-    def _enqueue_relay_envelope(self, envelope: dict[str, Any]) -> None:
+    def _enqueue_relay_envelope(self, envelope: dict[str, Any], droppable: bool = False) -> None:
         outbox = self._relay_outbox
         if outbox is None or self._relay_ws is None:
             return
         try:
-            outbox.put_nowait(json.dumps(envelope, separators=(",", ":")))
+            raw = json.dumps(envelope, separators=(",", ":"))
+        except Exception:
+            return
+        item = (raw, bool(droppable))
+        if not outbox.full():
+            try:
+                outbox.put_nowait(item)
+                return
+            except asyncio.QueueFull:
+                pass
+        # Backpressure: drain into a short buffer (<= maxsize), evict the oldest droppable STATE_UPDATE broadcast.
+        buffered: list[tuple[str, bool] | None] = []
+        while True:
+            try:
+                buffered.append(outbox.get_nowait())
+            except asyncio.QueueEmpty:
+                break
+        evict_idx = next(
+            (idx for idx, entry in enumerate(buffered) if entry is not None and entry[1]),
+            None,
+        )
+        if evict_idx is not None:
+            buffered.pop(evict_idx)
+            buffered.append(item)
+        elif not droppable:
+            # Never drop critical send/kick/GAME_OVER frames; if queue is somehow full of non-droppable items,
+            # only drop if still full to preserve newest critical frame without blocking.
+            if len(buffered) >= _RELAY_OUTBOX_MAXSIZE:
+                buffered.pop(0)
+            buffered.append(item)
+        for entry in buffered:
+            try:
+                outbox.put_nowait(entry)
+            except asyncio.QueueFull:
+                break
+
+    def _close_relay_outbox(self, outbox: asyncio.Queue[tuple[str, bool] | None] | None) -> None:
+        if outbox is None:
+            return
+        if outbox.full():
+            try:
+                outbox.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            outbox.put_nowait(None)
         except Exception:
             pass
 
-    async def _relay_writer_loop(self, ws: ClientConnection, outbox: asyncio.Queue[str | None]) -> None:
+    async def _relay_writer_loop(
+        self,
+        ws: ClientConnection,
+        outbox: asyncio.Queue[tuple[str, bool] | None],
+    ) -> None:
         try:
             while True:
-                raw = await outbox.get()
-                if raw is None:
+                item = await outbox.get()
+                if item is None:
                     return
-                await ws.send(raw)
+                await ws.send(item[0])
         except (ConnectionClosed, OSError, asyncio.CancelledError):
             return
 
@@ -401,10 +455,7 @@ class GameHostServer:
     async def _on_relay_disconnected(self, ws: ClientConnection) -> None:
         outbox = self._relay_outbox
         if outbox is not None:
-            try:
-                outbox.put_nowait(None)
-            except Exception:
-                pass
+            self._close_relay_outbox(outbox)
         if self._relay_ws is ws:
             self._relay_ws = None
             self._relay_outbox = None
@@ -518,10 +569,7 @@ class GameHostServer:
         relay_ws = self._relay_ws
         self._relay_ws = None
         if self._relay_outbox is not None:
-            try:
-                self._relay_outbox.put_nowait(None)
-            except Exception:
-                pass
+            self._close_relay_outbox(self._relay_outbox)
             self._relay_outbox = None
 
         for task in (self._relay_reader_task, self._relay_writer_task):
@@ -591,7 +639,11 @@ class GameHostServer:
         if local_sockets:
             broadcast(local_sockets, raw)
         if relay_cids and self._relay_ws is not None:
-            self._enqueue_relay_envelope({"relay": "broadcast", "cids": relay_cids, "data": raw})
+            droppable = payload.get("type") == "STATE_UPDATE"
+            self._enqueue_relay_envelope(
+                {"relay": "broadcast", "cids": relay_cids, "data": raw},
+                droppable=droppable,
+            )
 
     async def _send_json(self, ws: ServerConnection | _RelayPeerConnection, payload: dict[str, Any]) -> None:
         try:
@@ -822,17 +874,19 @@ class GameHostServer:
             except TypeError:
                 events = self.match.apply_move(session.player_id, pkt["direction"])
             after_xy = (p_obj.x, p_obj.y) if p_obj is not None else object()
-            if events or before_xy != after_xy or (self.match is not None and self.match.finished):
-                self._broadcast_state(events)
-            if self.match is not None and self.match.finished:
+            finished = self.match is not None and self.match.finished
+            if events or before_xy != after_xy or finished:
+                self._mark_state_dirty(events, force=finished)
+            if finished:
                 self._finish_active_match(broadcast_game_over=True)
             return
 
         if pkt_type == "AIM":
             if self.state != "IN_GAME" or self.match is None or self.match.finished:
                 return
-            if hasattr(self.match, "apply_aim") and self.match.apply_aim(session.player_id, pkt["direction"]):
-                self._broadcast_state([])
+            # Coalesced: update authoritative aim_dir without triggering an immediate full STATE_UPDATE.
+            if hasattr(self.match, "apply_aim"):
+                self.match.apply_aim(session.player_id, pkt["direction"])
             return
 
         if pkt_type == "SHOOT":
@@ -840,9 +894,10 @@ class GameHostServer:
                 return
             if hasattr(self.match, "apply_shoot"):
                 events = self.match.apply_shoot(session.player_id, pkt.get("direction"))
-                if events or self.match.finished:
-                    self._broadcast_state(events)
-                if self.match is not None and self.match.finished:
+                finished = self.match is not None and self.match.finished
+                if events or finished:
+                    self._mark_state_dirty(events, force=finished)
+                if finished:
                     self._finish_active_match(broadcast_game_over=True)
             return
 
@@ -852,7 +907,7 @@ class GameHostServer:
             if hasattr(self.match, "apply_use_medkit"):
                 events = self.match.apply_use_medkit(session.player_id)
                 if events:
-                    self._broadcast_state(events)
+                    self._mark_state_dirty(events)
             return
 
         if pkt_type == "BUY_ALLY_UNIT":
@@ -860,8 +915,11 @@ class GameHostServer:
                 return
             if hasattr(self.match, "apply_buy_ally_unit"):
                 events = self.match.apply_buy_ally_unit(session.player_id)
-                if events:
-                    self._broadcast_state(events)
+                finished = self.match is not None and self.match.finished
+                if events or finished:
+                    self._mark_state_dirty(events, force=finished)
+                if finished:
+                    self._finish_active_match(broadcast_game_over=True)
             return
 
         if pkt_type == "REVIVE":
@@ -869,9 +927,10 @@ class GameHostServer:
                 return
             if hasattr(self.match, "apply_revive"):
                 events = self.match.apply_revive(session.player_id)
-                if events or self.match.finished:
-                    self._broadcast_state(events)
-                if self.match is not None and self.match.finished:
+                finished = self.match is not None and self.match.finished
+                if events or finished:
+                    self._mark_state_dirty(events, force=finished)
+                if finished:
                     self._finish_active_match(broadcast_game_over=True)
 
     def _start_match(self) -> None:
@@ -910,13 +969,52 @@ class GameHostServer:
             state_payload["dev_stats"] = self.match.get_dev_stats_payload()
         return state_payload
 
-    def _broadcast_state(self, events: list[dict[str, Any]] | None = None) -> None:
+    def _mark_state_dirty(self, events: list[dict[str, Any]] | None = None, force: bool = False) -> None:
         if self.match is None:
             return
-        self._last_state_broadcast = time.monotonic()
-        state_payload = self.match.get_state_payload(events)
-        self._attach_dev_stats(state_payload)
-        self._broadcast_json(state_payload)
+        if events:
+            self._pending_state_events.extend(events)
+        self._state_dirty = True
+        self._flush_state_if_dirty(time.monotonic(), force=force)
+
+    def _flush_state_if_dirty(self, now: float | None = None, force: bool = False) -> bool:
+        if self.match is None:
+            self._state_dirty = False
+            self._pending_state_events.clear()
+            return False
+        if not self._state_dirty and not force:
+            return False
+        cur = time.monotonic() if now is None else float(now)
+        elapsed = cur - self._last_state_broadcast
+        if force or elapsed >= _MIN_STATE_BROADCAST_INTERVAL_SEC:
+            self._cancel_flush_task(clear_pending=False)
+            events = self._pending_state_events
+            self._pending_state_events = []
+            self._state_dirty = False
+            self._last_state_broadcast = cur
+            state_payload = self.match.get_state_payload(events)
+            self._attach_dev_stats(state_payload)
+            self._broadcast_json(state_payload)
+            return True
+        if self._flush_task is None or self._flush_task.done():
+            delay = max(0.001, _MIN_STATE_BROADCAST_INTERVAL_SEC - elapsed)
+            self._flush_task = asyncio.create_task(self._delayed_flush_state(delay))
+        return False
+
+    async def _delayed_flush_state(self, delay: float) -> None:
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            return
+        finally:
+            if self._flush_task is asyncio.current_task():
+                self._flush_task = None
+        if self._stopping or self.state != "IN_GAME" or self.match is None:
+            return
+        self._flush_state_if_dirty(time.monotonic(), force=False)
+
+    def _broadcast_state(self, events: list[dict[str, Any]] | None = None) -> None:
+        self._mark_state_dirty(events, force=True)
 
     def _finish_active_match(self, broadcast_game_over: bool) -> None:
         if self.state != "IN_GAME" or self.match is None:
@@ -928,7 +1026,17 @@ class GameHostServer:
         if over_payload is not None:
             self._broadcast_json(over_payload)
 
+    def _cancel_flush_task(self, clear_pending: bool = True) -> None:
+        task = self._flush_task
+        self._flush_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+        if clear_pending:
+            self._state_dirty = False
+            self._pending_state_events.clear()
+
     def _cancel_tick_task(self) -> None:
+        self._cancel_flush_task(clear_pending=True)
         task = self._tick_task
         self._tick_task = None
         if task is not None and not task.done() and task is not asyncio.current_task():
@@ -942,9 +1050,17 @@ class GameHostServer:
                     break
                 events = self.match.tick()
                 now = time.monotonic()
-                if events or (now - self._last_state_broadcast) >= _HEARTBEAT_INTERVAL_SEC or self.match.finished:
-                    self._broadcast_state(events)
-                if self.match is not None and self.match.finished:
+                finished = self.match.finished
+                if events:
+                    self._pending_state_events.extend(events)
+                    self._state_dirty = True
+                heartbeat_due = (now - self._last_state_broadcast) >= _HEARTBEAT_INTERVAL_SEC
+                if finished or heartbeat_due:
+                    self._state_dirty = True
+                    self._flush_state_if_dirty(now, force=True)
+                elif self._state_dirty:
+                    self._flush_state_if_dirty(now, force=False)
+                if finished:
                     self._finish_active_match(broadcast_game_over=True)
                     break
         except asyncio.CancelledError:
@@ -986,6 +1102,6 @@ class GameHostServer:
                 self.match.finished = True
                 self.match.finish_reason = "OPPONENT_LEFT"
 
-            self._broadcast_state([])
+            self._mark_state_dirty([], force=bool(self.match.finished))
             if self.match.finished:
                 self._finish_active_match(broadcast_game_over=True)

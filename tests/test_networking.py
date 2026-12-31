@@ -764,6 +764,121 @@ class NetworkingIntegrationTests(unittest.TestCase):
         self.assertEqual(upd["dev_stats"]["ally_buy_cap"], 0)
         self.assertIn("enemy_poi_levels", upd["dev_stats"])
 
+    def test_host_coalesces_aim_and_move_bursts_to_30hz_without_dropping_events(self) -> None:
+        host = self._make_host("Alice", use_tunnel=False, dev_mode=False, match_factory=None)
+        info = host.start()
+        c_host = self._make_client()
+        c_host.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+
+        c_host.send_update_settings(
+            {
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 35,
+                "density_mode": protocol.DENSITY_SPARSE,
+                "gd_difficulty": protocol.GD_DIFF_EASY,
+                "gd_neutral_pois": 4,
+            }
+        )
+        wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: e["settings"]["gamemode"] == protocol.MODE_GROUND)
+
+        with mock.patch.object(protocol, "COUNTDOWN_SEC", 0.05):
+            c_host.send_start_game()
+            wait_for_event(c_host, "GAME_START", timeout=4.0)
+
+        time.sleep(0.10)
+        # Clear walls around player so a 4-move burst is guaranteed walkable
+        host.match.walls = [[0] * host.match.width for _ in range(host.match.height)]
+        host.match._rebuild_neighbors()
+        p1 = host.match._players_by_id["p1"]
+        p1.x, p1.y = 10, 10
+        p1.move_tokens = 6.0
+        c_host.poll_events()
+
+        # 1. Rapid AIM burst (16 direction flips): must NOT emit 16 immediate STATE_UPDATEs,
+        #    and final aim_dir ("UP") arrives cleanly on the next coalesced flush/heartbeat.
+        dirs = ("UP", "RIGHT", "DOWN", "LEFT")
+        for i in range(16):
+            c_host.send_aim(dirs[i % 4])
+        c_host.send_aim("UP")
+        time.sleep(0.14)
+        aim_updates = [e for e in c_host.poll_events() if e.get("type") == "STATE_UPDATE"]
+        self.assertGreaterEqual(len(aim_updates), 1)
+        self.assertLessEqual(len(aim_updates), 4, f"AIM burst should not flood STATE_UPDATEs: got {len(aim_updates)}")
+        self.assertEqual(aim_updates[-1]["players"][0]["aim_dir"], "UP")
+
+        # 2. Rapid burst of 4 MOVEs + 1 SHOOT within a single coalescing window:
+        #    coalesces to <= 30 Hz (<= 3 STATE_UPDATEs in 90ms) while preserving final position AND LASER_FIRED!
+        c_host.poll_events()
+        for _ in range(4):
+            c_host.send_move("RIGHT")
+        c_host.send_shoot("DOWN")
+        time.sleep(0.09)
+        burst_updates = [e for e in c_host.poll_events() if e.get("type") == "STATE_UPDATE"]
+        self.assertGreaterEqual(len(burst_updates), 1)
+        self.assertLessEqual(len(burst_updates), 4, f"MOVE+SHOOT burst exceeded 30 Hz cap: got {len(burst_updates)}")
+        self.assertEqual(burst_updates[-1]["players"][0]["x"], 14)
+        all_events = [ev for upd in burst_updates for ev in upd.get("events", [])]
+        self.assertTrue(
+            any(ev.get("kind") == "LASER_FIRED" for ev in all_events),
+            f"Coalesced flush dropped LASER_FIRED event: {all_events}",
+        )
+
+    def test_relay_outbox_bounded_drops_stale_state_updates_and_preserves_critical_frames(self) -> None:
+        host = net_host.GameHostServer("Alice", use_tunnel=False)
+        outbox: asyncio.Queue[tuple[str, bool] | None] = asyncio.Queue(maxsize=net_host._RELAY_OUTBOX_MAXSIZE)
+        host._relay_outbox = outbox
+        host._relay_ws = object()  # type: ignore[assignment]
+
+        # 1. Enqueue 60 droppable STATE_UPDATE broadcasts -> bounded at maxsize (32), keeping the newest frames!
+        for seq in range(60):
+            host._enqueue_relay_envelope(
+                {"relay": "broadcast", "cids": ["c1"], "data": json.dumps({"type": "STATE_UPDATE", "seq": seq})},
+                droppable=True,
+            )
+        self.assertEqual(outbox.qsize(), net_host._RELAY_OUTBOX_MAXSIZE)
+
+        # 2. Enqueue critical non-droppable frames (send WELCOME, kick, GAME_OVER broadcast) onto the full queue:
+        #    they MUST evict stale STATE_UPDATEs instead of being dropped!
+        host._enqueue_relay_envelope(
+            {"relay": "send", "cid": "c1", "data": json.dumps({"type": "WELCOME"})},
+            droppable=False,
+        )
+        host._enqueue_relay_envelope(
+            {"relay": "kick", "cid": "c2", "code": 4000, "reason": "Rate limited"},
+            droppable=False,
+        )
+        host._enqueue_relay_envelope(
+            {"relay": "broadcast", "cids": ["c1"], "data": json.dumps({"type": "GAME_OVER"})},
+            droppable=False,
+        )
+        self.assertEqual(outbox.qsize(), net_host._RELAY_OUTBOX_MAXSIZE)
+
+        drained: list[dict[str, Any]] = []
+        while not outbox.empty():
+            entry = outbox.get_nowait()
+            assert entry is not None
+            drained.append(json.loads(entry[0]))
+
+        self.assertTrue(any(env.get("relay") == "send" and "WELCOME" in env.get("data", "") for env in drained))
+        self.assertTrue(any(env.get("relay") == "kick" and env.get("cid") == "c2" for env in drained))
+        self.assertTrue(any(env.get("relay") == "broadcast" and "GAME_OVER" in env.get("data", "") for env in drained))
+        seqs = [json.loads(env["data"])["seq"] for env in drained if env.get("relay") == "broadcast" and "STATE_UPDATE" in env.get("data", "")]
+        self.assertEqual(seqs[-1], 59)
+        self.assertGreaterEqual(seqs[0], 31)
+
+        # 3. When queue is completely full of non-droppable critical frames, a droppable STATE_UPDATE is skipped
+        for i in range(net_host._RELAY_OUTBOX_MAXSIZE):
+            host._enqueue_relay_envelope({"relay": "send", "cid": f"k{i}", "data": "{}"}, droppable=False)
+        self.assertEqual(outbox.qsize(), net_host._RELAY_OUTBOX_MAXSIZE)
+        host._enqueue_relay_envelope({"relay": "broadcast", "cids": ["c1"], "data": '{"type":"STATE_UPDATE"}'}, droppable=True)
+        self.assertEqual(outbox.qsize(), net_host._RELAY_OUTBOX_MAXSIZE)
+        all_critical = []
+        while not outbox.empty():
+            entry = outbox.get_nowait()
+            assert entry is not None
+            all_critical.append(json.loads(entry[0]))
+        self.assertTrue(all(env.get("relay") == "send" for env in all_critical))
+
 
 class _FakeWebSocket:
     """Minimal async WebSocket test double for GameClient handshake tests."""

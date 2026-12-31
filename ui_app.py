@@ -688,6 +688,7 @@ class MazeBattleApp:
         self.gd_ally_tiles: set[tuple[int, int]] = set()
         self.gd_enemy_tiles: set[tuple[int, int]] = set()
         self.gd_pulses: list[list[Any]] = []
+        self._gd_pulse_paths: dict[int, list[int]] = {}
         self._gd_pulses_updated_at: float = 0.0
         self._gd_fading_pulses: list[dict[str, Any]] = []
         self.gd_dev_stats: dict[str, Any] | None = None
@@ -765,6 +766,10 @@ class MazeBattleApp:
         self._last_cam_transform: tuple[int, int, int, float] = (0, 0, 0, 1.0)
         self._last_viewport_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
         self._last_minimap_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._mm_bg_surf: pygame.Surface | None = None
+        self._mm_bg_key: tuple[Any, ...] | None = None
+        self._mm_bg_last_t: float = -10.0
+        self._mm_dirty: bool = True
 
         # Scrollable Lobby [ MATCH SETTINGS ] state
         self._lobby_settings_scroll_y: float = 0.0
@@ -818,6 +823,9 @@ class MazeBattleApp:
         self._gd_ally_cache_key = None
         self._gd_ally_cache_surf = None
         self._gd_last_mouse_aim_pos = None
+        self._mm_bg_surf = None
+        self._mm_bg_key = None
+        self._mm_dirty = True
 
     def _desktop_fallback_size(self) -> tuple[int, int]:
         fb_w, fb_h = self._windowed_size
@@ -949,6 +957,7 @@ class MazeBattleApp:
         self.gd_ally_tiles.clear()
         self.gd_enemy_tiles.clear()
         self.gd_pulses = []
+        self._gd_pulse_paths.clear()
         self._gd_pulses_updated_at = 0.0
         self._gd_fading_pulses.clear()
         self.gd_dev_stats = None
@@ -1196,12 +1205,12 @@ class MazeBattleApp:
         pid = None
         if isinstance(welcome, dict):
             pid = welcome.get("player_id")
-            if isinstance(welcome.get("lobby"), dict):
-                self._handle_lobby_state(welcome["lobby"])
         if not pid:
             pid = getattr(client_obj, "player_id", None)
         if pid:
             self.local_player_id = str(pid)
+        if isinstance(welcome, dict) and isinstance(welcome.get("lobby"), dict):
+            self._handle_lobby_state(welcome["lobby"])
 
     def _leave_room(self, error_msg: str = "") -> None:
         self._cleanup_network()
@@ -1285,6 +1294,7 @@ class MazeBattleApp:
                 self.game_over_data = pkt
                 self._esc_confirm_until = 0.0
                 self._pred_chain.clear()
+                self._gd_pulse_paths.clear()
                 self._clear_held_inputs()
                 gm = pkt.get("gamemode", self.gamemode)
                 board = pkt.get("leaderboard") or []
@@ -1312,14 +1322,20 @@ class MazeBattleApp:
                 return
 
     def _handle_lobby_state(self, pkt: dict[str, Any]) -> None:
-        self.room_code = pkt.get("room_code", self.room_code)
+        if isinstance(pkt.get("room_code"), str):
+            self.room_code = pkt["room_code"]
         if pkt.get("local_room_code"):
             self.local_room_code = str(pkt["local_room_code"])
-        if "tunnel_active" in pkt:
+        if "tunnel_active" in pkt and pkt["tunnel_active"] is not None:
             self.tunnel_active = bool(pkt["tunnel_active"])
-        self.lobby_players = list(pkt.get("players", []))
-        if isinstance(pkt.get("settings"), dict):
-            self.lobby_settings = dict(pkt["settings"])
+        self.lobby_players = [p for p in (pkt.get("players") or []) if isinstance(p, dict)]
+        raw_settings = pkt.get("settings")
+        if isinstance(raw_settings, dict):
+            merged = protocol.default_lobby_settings()
+            for k, v in raw_settings.items():
+                if v is not None:
+                    merged[k] = v
+            self.lobby_settings = merged
         self.lobby_dev_mode = bool(pkt.get("dev_mode", False))
 
         if not self.local_player_id and self.client is not None and getattr(self.client, "player_id", None):
@@ -1364,6 +1380,9 @@ class MazeBattleApp:
         self._painted_cache_key = None
         self._painted_cache_surf = None
         self._painted_dirty_queue.clear()
+        self._mm_bg_surf = None
+        self._mm_bg_key = None
+        self._mm_dirty = True
         self._esc_confirm_until = 0.0
         self._pred_chain.clear()
         self._lb_anim_state.clear()
@@ -1474,6 +1493,7 @@ class MazeBattleApp:
                 is_lot = int(slot)
                 self.painted[(ex, ey)] = is_lot
                 self._painted_dirty_queue[(ex, ey)] = is_lot
+                self._mm_dirty = True
             elif kind == "FRUIT_SPAWNED" and isinstance(ex, int) and isinstance(ey, int):
                 coord = (ex, ey)
                 self.fruit_spawn_anims[coord] = now
@@ -1544,6 +1564,7 @@ class MazeBattleApp:
                         is_lot = int(p.get("slot", 0))
                         self.painted[(px, py)] = is_lot
                         self._painted_dirty_queue[(px, py)] = is_lot
+                        self._mm_dirty = True
 
         if not initial:
             new_coords = {(int(f["x"]), int(f["y"])) for f in self.fruits if "x" in f and "y" in f}
@@ -1685,6 +1706,7 @@ class MazeBattleApp:
         new_pois = gd.get("pois")
         if isinstance(new_pois, list) and new_pois:
             self.gd_pois = new_pois
+            self._mm_dirty = True
 
         readded_pts: set[tuple[int, int]] = set()
         for item in gd.get("ally_added", []) or ():
@@ -1694,6 +1716,7 @@ class MazeBattleApp:
                 if pos not in self.gd_ally_tiles:
                     self.gd_ally_tiles.add(pos)
                     self._gd_ally_dirty_add.add(pos)
+                    self._mm_dirty = True
         ally_removed_pts: list[tuple[int, int]] = []
         for item in gd.get("ally_removed", []) or ():
             if isinstance(item, (list, tuple)) and len(item) >= 2:
@@ -1702,6 +1725,7 @@ class MazeBattleApp:
                     self.gd_ally_tiles.discard(pos)
                     self._gd_ally_dirty_rem.add(pos)
                     ally_removed_pts.append(pos)
+                    self._mm_dirty = True
 
         for item in gd.get("enemy_added", []) or ():
             if isinstance(item, (list, tuple)) and len(item) >= 2:
@@ -1709,6 +1733,8 @@ class MazeBattleApp:
                 readded_pts.add(pos)
                 is_new = pos not in self.gd_enemy_tiles
                 self.gd_enemy_tiles.add(pos)
+                if is_new:
+                    self._mm_dirty = True
                 if not initial and is_new:
                     self._gd_tile_grow[pos] = now
         if readded_pts and self._gd_tile_rips:
@@ -1726,16 +1752,29 @@ class MazeBattleApp:
                 if pos in self.gd_enemy_tiles:
                     self.gd_enemy_tiles.discard(pos)
                     enemy_removed_pts.append(pos)
+                    self._mm_dirty = True
         if enemy_removed_pts and not initial:
             self._spawn_gd_tile_rips(enemy_removed_pts, "ENEMY", self.gd_enemy_tiles, now, events=events)
 
         if isinstance(gd.get("pulses"), list):
-            new_pulses = gd["pulses"]
+            resolved_pulses: list[list[Any]] = []
+            for p in gd["pulses"]:
+                if not isinstance(p, (list, tuple)) or len(p) < 2:
+                    continue
+                pid = int(p[0])
+                prog = float(p[1])
+                if len(p) >= 3 and isinstance(p[2], (list, tuple)) and len(p[2]) >= 2:
+                    coords = list(p[2])
+                    self._gd_pulse_paths[pid] = coords
+                    resolved_pulses.append([pid, prog, coords])
+                else:
+                    cached_coords = self._gd_pulse_paths.get(pid)
+                    if cached_coords is not None:
+                        resolved_pulses.append([pid, prog, cached_coords])
+
+            new_pids = {int(p[0]) for p in resolved_pulses}
+            speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF.get(self.gd_difficulty, 4.0)
             if not initial and self.gd_pulses:
-                new_pids = {
-                    int(p[0]) for p in new_pulses if isinstance(p, (list, tuple)) and len(p) >= 3
-                }
-                speed_tps = protocol.GD_PULSE_SPEED_BY_DIFF.get(self.gd_difficulty, 4.0)
                 dt_prev = max(0.0, now - self._gd_pulses_updated_at)
                 for old_p in self.gd_pulses:
                     if not isinstance(old_p, (list, tuple)) or len(old_p) < 3:
@@ -1757,14 +1796,18 @@ class MazeBattleApp:
                                 "coords": list(coords),
                             }
                         )
+            if self._gd_fading_pulses:
                 self._gd_fading_pulses = [
                     fp
                     for fp in self._gd_fading_pulses
                     if float(fp["head0"]) + max(0.0, now - float(fp["start_at"])) * speed_tps
                     <= (len(fp["coords"]) // 2 - 1) + 3.05
                 ][-64:]
-            self.gd_pulses = new_pulses
+            self.gd_pulses = resolved_pulses
             self._gd_pulses_updated_at = now
+            live_path_pids = new_pids | {int(fp["pid"]) for fp in self._gd_fading_pulses if "pid" in fp}
+            for stale_pid in [pid for pid in self._gd_pulse_paths if pid not in live_path_pids]:
+                self._gd_pulse_paths.pop(stale_pid, None)
 
         units = gd.get("units")
         if isinstance(units, list):
@@ -2418,7 +2461,6 @@ class MazeBattleApp:
                 self.sfx.play("move")
             else:
                 self.sfx.play("move_fail")
-                return
         else:
             self.sfx.play("move")
 
@@ -3346,15 +3388,22 @@ class MazeBattleApp:
         left_w = max(360, int(content_w * 0.40))
         right_w = content_w - left_w - 16
 
-        gm = self.lobby_settings.get("gamemode", protocol.MODE_TILES)
+        gm = self.lobby_settings.get("gamemode") or protocol.MODE_TILES
         mode_cap = protocol.max_players_for_gamemode(gm)
-        max_occ_slot = max((int(p.get("slot", 0)) for p in self.lobby_players), default=-1)
+
+        def _safe_slot(p: dict[str, Any], fallback: int) -> int:
+            raw_s = p.get("slot")
+            if isinstance(raw_s, int) and not isinstance(raw_s, bool):
+                return raw_s
+            return fallback
+
+        max_occ_slot = max((_safe_slot(p, idx) for idx, p in enumerate(self.lobby_players)), default=-1)
         total_slots = min(protocol.MAX_PLAYERS, max(mode_cap, len(self.lobby_players), max_occ_slot + 1))
 
         players_panel = pygame.Rect(margin, body_y, left_w, body_h)
         self._draw_panel(players_panel, f"PLAYERS ({len(self.lobby_players)}/{mode_cap})")
 
-        slot_map = {int(p.get("slot", idx)): p for idx, p in enumerate(self.lobby_players)}
+        slot_map = {_safe_slot(p, idx): p for idx, p in enumerate(self.lobby_players)}
         use_two_cols = total_slots > 5
         if use_two_cols:
             cols = 2
@@ -3991,7 +4040,7 @@ class MazeBattleApp:
             self._cam_y = ty
             self._cam_initialized = True
         elif dt > 0.0:
-            alpha = 1.0 - math.exp(-4.0 * dt)
+            alpha = 1.0 - math.exp(-12.0 * dt)
             self._cam_x += (tx - self._cam_x) * alpha
             self._cam_y += (ty - self._cam_y) * alpha
             if abs(tx - self._cam_x) < 1e-4:
@@ -4013,6 +4062,7 @@ class MazeBattleApp:
         scaled_px: int,
         eff_zoom: float,
         n: int,
+        now: float = 0.0,
         right_edge_x: int | None = None,
         mm_size: int | None = None,
     ) -> None:
@@ -4028,67 +4078,84 @@ class MazeBattleApp:
         mm_rect = pygame.Rect(rx - mm_px, self.win_h - 14 - mm_px, mm_px, mm_px)
         self._last_minimap_rect = mm_rect
 
-        mm_surf = pygame.Surface((mm_px, mm_px), pygame.SRCALPHA)
-        mm_surf.fill((8, 10, 14, 232))
         scale = mm_px / float(n)
         dot_px = max(1, int(math.ceil(scale)))
+        bg_key = (self.gamemode, n, mm_px)
+        need_rebuild = (
+            self._mm_bg_surf is None
+            or self._mm_bg_key != bg_key
+            or (self._mm_dirty and (now - self._mm_bg_last_t) >= 0.10)
+        )
+        if need_rebuild:
+            bg_surf = pygame.Surface((mm_px, mm_px), pygame.SRCALPHA)
+            bg_surf.fill((8, 10, 14, 232))
+            if self.gamemode == protocol.MODE_TILES:
+                for (tx, ty), slot in self.painted.items():
+                    if 0 <= tx < n and 0 <= ty < n:
+                        col = DIM_SLOT_COLORS.get(slot, DIM_SLOT_COLORS[0])
+                        bg_surf.fill((*col, 220), pygame.Rect(int(tx * scale), int(ty * scale), dot_px, dot_px))
+            elif self.gamemode == protocol.MODE_ESCAPE:
+                if self.start_tile is not None:
+                    sx, sy = self.start_tile
+                    bg_surf.fill((*protocol.START_TILE_RGB, 240), pygame.Rect(int(sx * scale), int(sy * scale), max(3, dot_px), max(3, dot_px)))
+                if self.exit_tile is not None:
+                    ex, ey = self.exit_tile
+                    bg_surf.fill((*protocol.EXIT_TILE_RGB, 240), pygame.Rect(int(ex * scale), int(ey * scale), max(3, dot_px), max(3, dot_px)))
+            elif self.gamemode == protocol.MODE_GROUND:
+                for tx, ty in self.gd_ally_tiles:
+                    if 0 <= tx < n and 0 <= ty < n:
+                        bg_surf.fill((*gd_gfx.GD_ALLY_TILE_RGB, 220), pygame.Rect(int(tx * scale), int(ty * scale), dot_px, dot_px))
+                for tx, ty in self.gd_enemy_tiles:
+                    if 0 <= tx < n and 0 <= ty < n:
+                        bg_surf.fill((*gd_gfx.GD_ENEMY_GREEN_BASE, 220), pygame.Rect(int(tx * scale), int(ty * scale), dot_px, dot_px))
+                for poi in self.gd_pois:
+                    if not isinstance(poi, dict):
+                        continue
+                    gx, gy = int(poi.get("x", -1)), int(poi.get("y", -1))
+                    if 0 <= gx < n and 0 <= gy < n:
+                        owner = str(poi.get("owner", "NEUTRAL")).upper()
+                        pcol = gd_gfx.GD_HAZARD_ALLY_RGB if owner == "ALLY" else (gd_gfx.GD_HAZARD_ENEMY_RGB if owner == "ENEMY" else gd_gfx.GD_HAZARD_NEUTRAL_RGB)
+                        pr = max(2, int(round(scale * 1.1)))
+                        pygame.draw.rect(bg_surf, (*pcol, 245), pygame.Rect(int(gx * scale) - pr // 2, int(gy * scale) - pr // 2, pr + 1, pr + 1))
+            self._mm_bg_surf = bg_surf
+            self._mm_bg_key = bg_key
+            self._mm_bg_last_t = now
+            self._mm_dirty = False
 
-        if self.gamemode == protocol.MODE_TILES:
-            for (tx, ty), slot in self.painted.items():
-                if 0 <= tx < n and 0 <= ty < n:
-                    col = DIM_SLOT_COLORS.get(slot, DIM_SLOT_COLORS[0])
-                    mm_surf.fill((*col, 220), pygame.Rect(int(tx * scale), int(ty * scale), dot_px, dot_px))
-        elif self.gamemode == protocol.MODE_ESCAPE:
-            if self.start_tile is not None:
-                sx, sy = self.start_tile
-                mm_surf.fill((*protocol.START_TILE_RGB, 240), pygame.Rect(int(sx * scale), int(sy * scale), max(3, dot_px), max(3, dot_px)))
-            if self.exit_tile is not None:
-                ex, ey = self.exit_tile
-                mm_surf.fill((*protocol.EXIT_TILE_RGB, 240), pygame.Rect(int(ex * scale), int(ey * scale), max(3, dot_px), max(3, dot_px)))
-        elif self.gamemode == protocol.MODE_GROUND:
-            for tx, ty in self.gd_ally_tiles:
-                if 0 <= tx < n and 0 <= ty < n:
-                    mm_surf.fill((*gd_gfx.GD_ALLY_TILE_RGB, 220), pygame.Rect(int(tx * scale), int(ty * scale), dot_px, dot_px))
-            for tx, ty in self.gd_enemy_tiles:
-                if 0 <= tx < n and 0 <= ty < n:
-                    mm_surf.fill((*gd_gfx.GD_ENEMY_GREEN_BASE, 220), pygame.Rect(int(tx * scale), int(ty * scale), dot_px, dot_px))
-            for poi in self.gd_pois:
-                if not isinstance(poi, dict):
+        assert self._mm_bg_surf is not None
+        self.surface.blit(self._mm_bg_surf, mm_rect.topleft)
+
+        old_clip = self.surface.get_clip()
+        self.surface.set_clip(mm_rect)
+        try:
+            # Players (60 FPS live dots)
+            for p in self.game_players:
+                if self.gamemode == protocol.MODE_ESCAPE and p.get("escaped"):
                     continue
-                gx, gy = int(poi.get("x", -1)), int(poi.get("y", -1))
-                if 0 <= gx < n and 0 <= gy < n:
-                    owner = str(poi.get("owner", "NEUTRAL")).upper()
-                    pcol = gd_gfx.GD_HAZARD_ALLY_RGB if owner == "ALLY" else (gd_gfx.GD_HAZARD_ENEMY_RGB if owner == "ENEMY" else gd_gfx.GD_HAZARD_NEUTRAL_RGB)
-                    pr = max(2, int(round(scale * 1.1)))
-                    pygame.draw.rect(mm_surf, (*pcol, 245), pygame.Rect(int(gx * scale) - pr // 2, int(gy * scale) - pr // 2, pr + 1, pr + 1))
+                px, py = int(p.get("x", -1)), int(p.get("y", -1))
+                if not (0 <= px < n and 0 <= py < n):
+                    continue
+                is_you = p.get("player_id") == self.local_player_id
+                s_meta = slot_info(int(p.get("slot", 0)))
+                mx_p = mm_rect.x + int(round((px + 0.5) * scale))
+                my_p = mm_rect.y + int(round((py + 0.5) * scale))
+                if is_you:
+                    pygame.draw.circle(self.surface, BORDER_BRIGHT, (mx_p, my_p), 4)
+                    pygame.draw.circle(self.surface, s_meta["rgb"], (mx_p, my_p), 2)
+                else:
+                    pygame.draw.circle(self.surface, s_meta["rgb"], (mx_p, my_p), 2)
 
-        # Players
-        for p in self.game_players:
-            if self.gamemode == protocol.MODE_ESCAPE and p.get("escaped"):
-                continue
-            px, py = int(p.get("x", -1)), int(p.get("y", -1))
-            if not (0 <= px < n and 0 <= py < n):
-                continue
-            is_you = p.get("player_id") == self.local_player_id
-            s_meta = slot_info(int(p.get("slot", 0)))
-            mx_p = int(round((px + 0.5) * scale))
-            my_p = int(round((py + 0.5) * scale))
-            if is_you:
-                pygame.draw.circle(mm_surf, BORDER_BRIGHT, (mx_p, my_p), 4)
-                pygame.draw.circle(mm_surf, s_meta["rgb"], (mx_p, my_p), 2)
-            else:
-                pygame.draw.circle(mm_surf, s_meta["rgb"], (mx_p, my_p), 2)
+            # Yellow viewport rectangle matching the active rectangular/square viewport
+            vx0 = mm_rect.x + int(round(((viewport_rect.left - draw_bx) / float(scaled_px)) * mm_px))
+            vy0 = mm_rect.y + int(round(((viewport_rect.top - draw_by) / float(scaled_px)) * mm_px))
+            vw = max(4, int(round((viewport_rect.width / float(scaled_px)) * mm_px)))
+            vh = max(4, int(round((viewport_rect.height / float(scaled_px)) * mm_px)))
+            vp_r = pygame.Rect(vx0, vy0, vw, vh).clip(mm_rect)
+            if vp_r.width >= 2 and vp_r.height >= 2:
+                pygame.draw.rect(self.surface, TEXT_WARN, vp_r, 2)
+        finally:
+            self.surface.set_clip(old_clip)
 
-        # Yellow viewport rectangle matching the active rectangular/square viewport
-        vx0 = int(round(((viewport_rect.left - draw_bx) / float(scaled_px)) * mm_px))
-        vy0 = int(round(((viewport_rect.top - draw_by) / float(scaled_px)) * mm_px))
-        vw = max(4, int(round((viewport_rect.width / float(scaled_px)) * mm_px)))
-        vh = max(4, int(round((viewport_rect.height / float(scaled_px)) * mm_px)))
-        vp_r = pygame.Rect(vx0, vy0, vw, vh).clip(mm_surf.get_rect())
-        if vp_r.width >= 2 and vp_r.height >= 2:
-            pygame.draw.rect(mm_surf, (*TEXT_WARN, 255), vp_r, 2)
-
-        self.surface.blit(mm_surf, mm_rect.topleft)
         pygame.draw.rect(self.surface, BORDER_DEFAULT, mm_rect, 1)
 
     # ------------------------------------------------------------------
@@ -4214,12 +4281,16 @@ class MazeBattleApp:
                     vx1 = min(n, int(math.ceil((viewport_rect.right - draw_bx) / cell_px)) + 1)
                     vy0 = max(0, int(math.floor((viewport_rect.top - draw_by) / cell_px)) - 1)
                     vy1 = min(n, int(math.ceil((viewport_rect.bottom - draw_by) / cell_px)) + 1)
-                    for (tx, ty), slot in self.painted.items():
-                        if vx0 <= tx < vx1 and vy0 <= ty < vy1:
-                            self.surface.fill(
-                                DIM_SLOT_COLORS.get(slot, DIM_SLOT_COLORS[0]),
-                                pygame.Rect(draw_bx + edges[tx], draw_by + edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]),
-                            )
+                    for ty in range(vy0, vy1):
+                        ey0 = draw_by + edges[ty]
+                        eh = edges[ty + 1] - edges[ty]
+                        for tx in range(vx0, vx1):
+                            slot = self.painted.get((tx, ty))
+                            if slot is not None:
+                                self.surface.fill(
+                                    DIM_SLOT_COLORS.get(slot, DIM_SLOT_COLORS[0]),
+                                    pygame.Rect(draw_bx + edges[tx], ey0, edges[tx + 1] - edges[tx], eh),
+                                )
 
                 # 2b. Brightened Standing-Tile Highlight
                 for p in self.game_players:
@@ -4345,7 +4416,7 @@ class MazeBattleApp:
         self._render_live_leaderboard(lb_rect, now)
 
         # 7b. Minimap overlay when zoom > 1.4x (bottom-right left of leaderboard)
-        self._render_minimap(viewport_rect, draw_bx, draw_by, scaled_px, eff_zoom, n, right_edge_x=lb_rect.left - 10)
+        self._render_minimap(viewport_rect, draw_bx, draw_by, scaled_px, eff_zoom, n, now=now, right_edge_x=lb_rect.left - 10)
 
         # 8. Host-Only Bottom-Left [ ABORT GAME ] Button
         if self.is_host:
@@ -4549,6 +4620,11 @@ class MazeBattleApp:
             pygame.draw.rect(self.surface, BG_MAIN, viewport_rect)
             pygame.draw.rect(self.surface, FLOOR_BG, pygame.Rect(draw_bx, draw_by, scaled_px, scaled_px))
 
+            vx0 = max(0, int(math.floor((viewport_rect.left - draw_bx) / cell_px)) - 1) if zoomed else 0
+            vx1 = min(n, int(math.ceil((viewport_rect.right - draw_bx) / cell_px)) + 1) if zoomed else n
+            vy0 = max(0, int(math.floor((viewport_rect.top - draw_by) / cell_px)) - 1) if zoomed else 0
+            vy1 = min(n, int(math.ceil((viewport_rect.bottom - draw_by) / cell_px)) + 1) if zoomed else n
+
             if not zoomed:
                 a_key = (n, board_px)
                 if self._gd_ally_cache_key != a_key or self._gd_ally_cache_surf is None:
@@ -4572,47 +4648,51 @@ class MazeBattleApp:
                     self._gd_ally_dirty_rem.clear()
                 self.surface.blit(self._gd_ally_cache_surf, (draw_bx, draw_by))
             else:
-                vx0 = max(0, int(math.floor((viewport_rect.left - draw_bx) / cell_px)) - 1)
-                vx1 = min(n, int(math.ceil((viewport_rect.right - draw_bx) / cell_px)) + 1)
-                vy0 = max(0, int(math.floor((viewport_rect.top - draw_by) / cell_px)) - 1)
-                vy1 = min(n, int(math.ceil((viewport_rect.bottom - draw_by) / cell_px)) + 1)
-                for tx, ty in self.gd_ally_tiles:
-                    if vx0 <= tx < vx1 and vy0 <= ty < vy1:
-                        self.surface.fill(
-                            gd_gfx.GD_ALLY_TILE_RGB,
-                            pygame.Rect(draw_bx + edges[tx], draw_by + edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]),
-                        )
+                for ty in range(vy0, vy1):
+                    ey0 = draw_by + edges[ty]
+                    eh = edges[ty + 1] - edges[ty]
+                    for tx in range(vx0, vx1):
+                        if (tx, ty) in self.gd_ally_tiles:
+                            self.surface.fill(
+                                gd_gfx.GD_ALLY_TILE_RGB,
+                                pygame.Rect(draw_bx + edges[tx], ey0, edges[tx + 1] - edges[tx], eh),
+                            )
 
-            # 4. Enemy Infected Tiles (calm GREEN_BASE + enemy_only tile-grow 0.10->1.0 over 0.40s easeOutCubic) + Pending Rip Tiles + Rolling Pulses
-            done_grows: list[tuple[int, int]] = []
-            for tx, ty in self.gd_enemy_tiles:
-                if not (0 <= tx < n and 0 <= ty < n):
-                    continue
-                cw = edges[tx + 1] - edges[tx]
-                ch = edges[ty + 1] - edges[ty]
-                grow_t = self._gd_tile_grow.get((tx, ty))
-                if grow_t is not None:
-                    dt_g = now - grow_t
-                    if dt_g >= gd_gfx.GD_TILE_GROW_DURATION:
-                        done_grows.append((tx, ty))
-                        self.surface.fill(gd_gfx.GD_ENEMY_GREEN_BASE, pygame.Rect(draw_bx + edges[tx], draw_by + edges[ty], cw, ch))
-                    else:
-                        u_g = max(0.0, dt_g / gd_gfx.GD_TILE_GROW_DURATION)
-                        ease_g = 1.0 - (1.0 - u_g) ** 3
-                        sc_g = gd_gfx.GD_TILE_GROW_START_SCALE + (1.0 - gd_gfx.GD_TILE_GROW_START_SCALE) * ease_g
-                        gw = max(2, int(round(cw * sc_g)))
-                        gh = max(2, int(round(ch * sc_g)))
-                        gcx = draw_bx + edges[tx] + cw // 2
-                        gcy = draw_by + edges[ty] + ch // 2
-                        self.surface.fill(gd_gfx.GD_ENEMY_GREEN_BASE, pygame.Rect(gcx - gw // 2, gcy - gh // 2, gw, gh))
-                else:
-                    self.surface.fill(gd_gfx.GD_ENEMY_GREEN_BASE, pygame.Rect(draw_bx + edges[tx], draw_by + edges[ty], cw, ch))
-            for pos_done in done_grows:
-                self._gd_tile_grow.pop(pos_done, None)
+            # 4. Enemy Infected Tiles (viewport-culled when zoomed + enemy_only tile-grow 0.10->1.0 over 0.40s easeOutCubic)
             if self._gd_tile_grow:
-                stale_grows = [pos for pos in self._gd_tile_grow if pos not in self.gd_enemy_tiles]
-                for pos in stale_grows:
-                    self._gd_tile_grow.pop(pos, None)
+                done_grows = [
+                    pos
+                    for pos, grow_t in self._gd_tile_grow.items()
+                    if pos not in self.gd_enemy_tiles or (now - grow_t) >= gd_gfx.GD_TILE_GROW_DURATION
+                ]
+                for pos_done in done_grows:
+                    self._gd_tile_grow.pop(pos_done, None)
+
+            def _draw_enemy_cell(tx_e: int, ty_e: int) -> None:
+                cw = edges[tx_e + 1] - edges[tx_e]
+                ch = edges[ty_e + 1] - edges[ty_e]
+                grow_t = self._gd_tile_grow.get((tx_e, ty_e))
+                if grow_t is not None:
+                    u_g = max(0.0, (now - grow_t) / gd_gfx.GD_TILE_GROW_DURATION)
+                    ease_g = 1.0 - (1.0 - u_g) ** 3
+                    sc_g = gd_gfx.GD_TILE_GROW_START_SCALE + (1.0 - gd_gfx.GD_TILE_GROW_START_SCALE) * ease_g
+                    gw = max(2, int(round(cw * sc_g)))
+                    gh = max(2, int(round(ch * sc_g)))
+                    gcx = draw_bx + edges[tx_e] + cw // 2
+                    gcy = draw_by + edges[ty_e] + ch // 2
+                    self.surface.fill(gd_gfx.GD_ENEMY_GREEN_BASE, pygame.Rect(gcx - gw // 2, gcy - gh // 2, gw, gh))
+                else:
+                    self.surface.fill(gd_gfx.GD_ENEMY_GREEN_BASE, pygame.Rect(draw_bx + edges[tx_e], draw_by + edges[ty_e], cw, ch))
+
+            if zoomed:
+                for ty in range(vy0, vy1):
+                    for tx in range(vx0, vx1):
+                        if (tx, ty) in self.gd_enemy_tiles:
+                            _draw_enemy_cell(tx, ty)
+            else:
+                for tx, ty in self.gd_enemy_tiles:
+                    if 0 <= tx < n and 0 <= ty < n:
+                        _draw_enemy_cell(tx, ty)
 
             # Pending cascading tile-rip tiles remain visually intact in their cell until their BFS start_at arrives
             alive_rips: list[dict[str, Any]] = []
@@ -4720,10 +4800,19 @@ class MazeBattleApp:
                 srect = pygame.Rect(draw_bx + edges[px_p], draw_by + edges[py_p], cw, ch).inflate(dx_s * 2, dy_s * 2).clip(board_bounds)
                 self.surface.fill(col_g, srect)
 
-            # 4b. Hazard-Stripe POI Zones rendered UNDER crisp white maze walls (NO square border!)
+            # 4b. Hazard-Stripe POI Zones rendered UNDER crisp white maze walls (viewport-culled when zoomed)
+            visible_pois: list[dict[str, Any]] = []
             for poi in self.gd_pois:
-                if isinstance(poi, dict):
-                    gd_gfx.draw_poi_hazard_zone(self.surface, draw_bx, draw_by, edges, n, poi, now=now)
+                if not isinstance(poi, dict):
+                    continue
+                if zoomed:
+                    gx_v = int(poi.get("x", 0))
+                    gy_v = int(poi.get("y", 0))
+                    half_v = max(1, int(poi.get("span", 3))) // 2
+                    if (gx_v + half_v + 1) < vx0 or (gx_v - half_v) > vx1 or (gy_v + half_v + 1) < vy0 or (gy_v - half_v) > vy1:
+                        continue
+                visible_pois.append(poi)
+                gd_gfx.draw_poi_hazard_zone(self.surface, draw_bx, draw_by, edges, n, poi, now=now)
 
             # 5. Connected White-Line Walls (cached at 1.0x, crisp direct draw when zoomed)
             if not zoomed:
@@ -4772,9 +4861,8 @@ class MazeBattleApp:
                     pygame.draw.rect(self.surface, gd_gfx.GD_HEAL_GREEN, br, 1)
 
             # 7. Centered Minesweeper Flag + HP/Capture Bar rendered cleanly ON TOP of white walls
-            for poi in self.gd_pois:
-                if isinstance(poi, dict):
-                    gd_gfx.draw_poi_flag_and_bar(self.surface, draw_bx, draw_by, edges, n, poi)
+            for poi in visible_pois:
+                gd_gfx.draw_poi_flag_and_bar(self.surface, draw_bx, draw_by, edges, n, poi)
 
             # 8. Red Coins on Map (blinking at ~5 Hz when in final 5s despawn warning window)
             coin_r = max(4, min(8, int(round(cell_px * 0.34))))
@@ -4931,6 +5019,7 @@ class MazeBattleApp:
             scaled_px,
             eff_zoom,
             n,
+            now=now,
             right_edge_x=self.win_w - 16,
             mm_size=gd_mm_px,
         )

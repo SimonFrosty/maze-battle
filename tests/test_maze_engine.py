@@ -1137,10 +1137,34 @@ class EscapeMasterModeTests(unittest.TestCase):
         for i in range(4):
             self.assertEqual(match.apply_move("p0", "UP", now=t0 + 0.001 * (i + 1), enforce_cooldown=True), [])
 
-        # All 3 burst tokens remain available for 3 immediate valid RIGHT steps
-        for i in range(3):
+        # All 6 burst tokens remain available for 6 immediate valid RIGHT steps; 7th is rate-limited
+        for i in range(6):
             match.apply_move("p0", "RIGHT", now=t0 + 0.006 + 0.001 * i, enforce_cooldown=True)
-        self.assertEqual((p0.x, p0.y), (3, 0))
+        self.assertEqual((p0.x, p0.y), (6, 0))
+        match.apply_move("p0", "RIGHT", now=t0 + 0.012, enforce_cooldown=True)
+        self.assertEqual((p0.x, p0.y), (6, 0))
+
+    def test_move_token_bucket_burst_cap_6_accepts_5_move_jitter_burst_without_drops(self):
+        match = maze_engine.MazeMatch(
+            {"gamemode": protocol.MODE_TILES, "grid_size": 20, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120},
+            _make_players(2),
+            seed=504,
+        )
+        match.walls = [[0] * 20 for _ in range(20)]
+        p0 = next(p for p in match.players if p.player_id == "p0")
+        p0.x, p0.y = 0, 0
+        self.assertAlmostEqual(p0.move_tokens, 6.0, places=5)
+        t0 = match.start_time
+
+        # A 5-move relay jitter burst arriving within 5ms must execute with 0 drops
+        for i in range(5):
+            match.apply_move("p0", "RIGHT", now=t0 + 0.001 * (i + 1), enforce_cooldown=True)
+        self.assertEqual((p0.x, p0.y), (5, 0))
+
+        # After 1.0s idle, bucket refills at 15/s capped at 6.0 (allows 6 rapid steps, blocks 7th)
+        for i in range(7):
+            match.apply_move("p0", "RIGHT", now=t0 + 1.100 + 0.001 * i, enforce_cooldown=True)
+        self.assertEqual((p0.x, p0.y), (11, 0))
 
 
 if __name__ == "__main__":

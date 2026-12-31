@@ -28,7 +28,7 @@ class PlayerState:
     score: int = 0
     escaped: bool = False
     escape_ms: int | None = None
-    move_tokens: float = 3.0
+    move_tokens: float = 6.0
     last_move_at: float | None = None
 
 
@@ -746,7 +746,7 @@ class MazeMatch:
         if enforce_cooldown:
             if player.last_move_at is not None:
                 dt = max(0.0, self._last_now - player.last_move_at)
-                player.move_tokens = min(3.0, player.move_tokens + dt * 15.0)
+                player.move_tokens = min(6.0, player.move_tokens + dt * 15.0)
             player.last_move_at = self._last_now
             if player.move_tokens < 1.0:
                 return []

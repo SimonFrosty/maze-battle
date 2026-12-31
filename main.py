@@ -3,12 +3,51 @@ from __future__ import annotations
 
 import atexit
 import ctypes
+from datetime import datetime, timezone
 import os
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 APP_USER_MODEL_ID = "Antigravity.MazeBattle.TerminalMultiplayer.1"
+
+
+def _write_crash_log(exc: BaseException) -> Path:
+    """Append a timestamped crash report with runtime versions to crash.log next to main.py."""
+    log_path = Path(__file__).resolve().parent / "crash.log"
+    try:
+        import protocol
+
+        app_ver = getattr(protocol, "APP_VERSION", "unknown")
+    except Exception:
+        app_ver = "unknown"
+    try:
+        import pygame
+
+        pygame_ver = getattr(pygame, "__version__", "unknown")
+    except Exception:
+        pygame_ver = "not-installed"
+    try:
+        import websockets
+
+        ws_ver = getattr(websockets, "__version__", "unknown")
+    except Exception:
+        ws_ver = "not-installed"
+
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    header = (
+        f"=== Maze Battle Crash Report ({ts}) ===\n"
+        f"App: {app_ver} | Python: {sys.version.split()[0]} | "
+        f"pygame: {pygame_ver} | websockets: {ws_ver}\n"
+    )
+    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    try:
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(header + tb + "\n")
+    except Exception:
+        pass
+    return log_path
 
 
 def _run_startup_update_check() -> bool:
@@ -62,17 +101,26 @@ def main() -> int:
     _inject_tool_paths()
     if _run_startup_update_check():
         return 0
-    from ui_app import MazeBattleApp
-
-    app = MazeBattleApp()
-    atexit.register(app.shutdown)
+    app = None
     try:
+        from ui_app import MazeBattleApp
+
+        app = MazeBattleApp()
+        atexit.register(app.shutdown)
         app.run()
         return 0
     except KeyboardInterrupt:
         return 0
+    except Exception as exc:
+        log_path = _write_crash_log(exc)
+        print(f"[Maze Battle] Fatal error logged to: {log_path}", file=sys.stderr)
+        return 1
     finally:
-        app.shutdown()
+        if app is not None:
+            try:
+                app.shutdown()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

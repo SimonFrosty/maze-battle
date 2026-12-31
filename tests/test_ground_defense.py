@@ -2284,6 +2284,98 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertEqual(assassin2.level, 1)
         self.assertIn(ally_unit, m2.units)
 
+    def test_move_token_bucket_burst_cap_6_and_pulse_path_delta_pruning(self) -> None:
+        match = self._open_match(num_players=1, difficulty=protocol.GD_DIFF_EASY, seed=88)
+        t0 = match.start_time
+        p1 = match.players[0]
+        p1.x, p1.y = 2, 17
+        self.assertAlmostEqual(p1.move_tokens, 6.0, places=5)
+
+        # 1. A 5-move jitter burst arriving within 5ms executes with 0 drops; 6th executes; 7th is rate-limited
+        for i in range(5):
+            match.apply_move("p1", "RIGHT", now=t0 + 0.001 * (i + 1), enforce_cooldown=True)
+        self.assertEqual((p1.x, p1.y), (7, 17))
+        match.apply_move("p1", "RIGHT", now=t0 + 0.006, enforce_cooldown=True)
+        self.assertEqual((p1.x, p1.y), (8, 17))
+        match.apply_move("p1", "RIGHT", now=t0 + 0.007, enforce_cooldown=True)
+        self.assertEqual((p1.x, p1.y), (8, 17))
+
+        # After 1.0s idle, bucket refills capped at 6.0
+        for i in range(7):
+            match.apply_move("p1", "RIGHT", now=t0 + 1.100 + 0.001 * i, enforce_cooldown=True)
+        self.assertEqual((p1.x, p1.y), (14, 17))
+
+        # 2. Pulse path delta optimization: 1st STATE_UPDATE includes flat_path (len 3),
+        #    2nd sends compact [pid, prog] (len 2), retired pulse IDs are pruned, and GAME_START sends full paths.
+        match.pulses.clear()
+        match._sent_pulse_ids.clear()
+        e_poi = next(p for p in match.pois if p.owner == "ENEMY")
+        pl1 = gd.NeoplasmPulse(
+            pid=101,
+            poi_id=e_poi.id,
+            path=[(e_poi.x, e_poi.y), (e_poi.x - 1, e_poi.y), (e_poi.x - 2, e_poi.y)],
+            flat_path=[e_poi.x, e_poi.y, e_poi.x - 1, e_poi.y, e_poi.x - 2, e_poi.y],
+            target=(e_poi.x - 2, e_poi.y),
+            start_at=t0 + 1.0,
+            duration=2.0,
+        )
+        pl2 = gd.NeoplasmPulse(
+            pid=102,
+            poi_id=e_poi.id,
+            path=[(e_poi.x, e_poi.y), (e_poi.x, e_poi.y + 1)],
+            flat_path=[e_poi.x, e_poi.y, e_poi.x, e_poi.y + 1],
+            target=(e_poi.x, e_poi.y + 1),
+            start_at=t0 + 1.0,
+            duration=2.0,
+        )
+        match.pulses.extend([pl1, pl2])
+        match._sync_clock(t0 + 1.2)
+
+        # First STATE_UPDATE: full 3-element tuples with flat_path
+        st1 = match.get_state_payload()
+        self.assertEqual(len(st1["gd"]["pulses"]), 2)
+        self.assertEqual(len(st1["gd"]["pulses"][0]), 3)
+        self.assertEqual(len(st1["gd"]["pulses"][1]), 3)
+        self.assertEqual(st1["gd"]["pulses"][0][2], pl1.flat_path)
+        self.assertEqual(match._sent_pulse_ids, {101, 102})
+
+        # Second STATE_UPDATE while both still active: compact 2-element [pid, prog] tuples
+        match._sync_clock(t0 + 1.4)
+        st2 = match.get_state_payload()
+        self.assertEqual(len(st2["gd"]["pulses"]), 2)
+        self.assertEqual(len(st2["gd"]["pulses"][0]), 2)
+        self.assertEqual(len(st2["gd"]["pulses"][1]), 2)
+        self.assertEqual(st2["gd"]["pulses"][0][0], 101)
+        self.assertGreater(st2["gd"]["pulses"][0][1], st1["gd"]["pulses"][0][1])
+
+        # Retire pl1 and introduce pl3: pl2 stays len 2, pl3 is len 3, and 101 is pruned from _sent_pulse_ids
+        pl3 = gd.NeoplasmPulse(
+            pid=103,
+            poi_id=e_poi.id,
+            path=[(e_poi.x, e_poi.y), (e_poi.x + 1, e_poi.y)],
+            flat_path=[e_poi.x, e_poi.y, e_poi.x + 1, e_poi.y],
+            target=(e_poi.x + 1, e_poi.y),
+            start_at=t0 + 1.4,
+            duration=2.0,
+        )
+        match.pulses = [pl2, pl3]
+        # Peek with clear_deltas=False must NOT consume pl3's first-send path
+        peek = match.get_state_payload(clear_deltas=False)
+        self.assertEqual(len(peek["gd"]["pulses"][1]), 3)
+        self.assertNotIn(103, match._sent_pulse_ids)
+
+        st3 = match.get_state_payload()
+        by_pid = {p[0]: p for p in st3["gd"]["pulses"]}
+        self.assertEqual(len(by_pid[102]), 2)
+        self.assertEqual(len(by_pid[103]), 3)
+        self.assertEqual(by_pid[103][2], pl3.flat_path)
+        self.assertEqual(match._sent_pulse_ids, {102, 103})
+        self.assertNotIn(101, match._sent_pulse_ids)
+
+        # GAME_START (get_initial_payload) always sends full 3-element tuples for any active pulses
+        init_p = match.get_initial_payload()
+        self.assertTrue(all(len(p) == 3 for p in init_p["state"]["gd"]["pulses"]))
+
 
 class GroundDefensePerformanceBenchmarkTests(unittest.TestCase):
     def test_ground_defense_120_unit_tick_performance_and_packet_size(self) -> None:

@@ -151,7 +151,7 @@ test("GET /health returns 200 JSON service info", async () => {
   assert.deepEqual(body, {
     ok: true,
     service: "maze-battle-relay",
-    version: "1.3.11",
+    version: "1.4.3",
   });
 });
 
