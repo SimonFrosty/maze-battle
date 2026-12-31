@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.4.3</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.4.4</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -1693,7 +1693,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.3</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.4</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-settings">[ SETTINGS ]</button>
@@ -1706,7 +1706,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.4.3 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
+        <p class="hero-sub">WEB CLIENT v1.4.4 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
       </div>
 
       <div class="panel">
@@ -1934,9 +1934,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.4.3)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.4.4)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.4.3";
+    const APP_VERSION = "v1.4.4";
     const PROTOCOL_VERSION = 1;
     const DEFAULT_RELAY_URL = "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev";
     const MB2_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -2111,6 +2111,13 @@
       { key: "coverage", label: "TILES", def: false, fmt: (s) => `E ${Number(s.enemy_tile_pct ?? 0).toFixed(1)}% | A ${Number(s.ally_tile_pct ?? 0).toFixed(1)}%` },
       { key: "economy", label: "ECON", def: false, fmt: (s) => `${Number(s.yellow_pool_rate ?? 0).toFixed(1)}Y/s | RED ${Number(s.next_red_coin_sec ?? 0).toFixed(1)}s` },
       { key: "server_perf", label: "ENG", def: false, fmt: (d) => `${Number(d.tick_ms || 0).toFixed(2)}ms | ${String(d.maze_kind || "V2").slice(0, 7)}` },
+      {
+        key: "net",
+        label: "NET",
+        def: true,
+        localOnly: true,
+        fmt: () => `${state.rttMs === null ? "--" : Math.round(state.rttMs)}MS [${state.transportMode}]`,
+      },
     ];
 
     const DENSITY_SPARSE = "SPARSE";
@@ -2180,7 +2187,13 @@
     const YOU_FADE_SEC = 1.6;
     const GO_ANIM_SEC = 0.65;
     const ESC_CONFIRM_MS = 1500;
-    const PING_INTERVAL_MS = 15000;
+    const PING_INTERVAL_MS = 2000;
+    const RTC_ICE_SERVERS = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
+    const RTC_OPEN_TIMEOUT_MS = 6000;
+    const RTC_SIGNALING_TYPES = new Set(["RTC_OFFER", "RTC_ANSWER", "RTC_ICE", "JOIN"]);
+    const PENDING_MOVE_CAP = 16;
+    const PENDING_MOVE_TTL_MS = 1500;
+    const VIS_GLIDE_RATE = 24;
 
     const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
     const TOKEN_RE = /^[A-Z0-9]{6,32}$/;
@@ -3384,8 +3397,20 @@
       fruitSpawnAnims: new Map(), // "x,y" -> startSec
       fruitCollectAnims: [], // {x, y, startSec, color}
 
+      // Transport & telemetry (v1.4.4 WebRTC P2P + PING/PONG)
+      transportMode: "RELAY",
+      isLoopbackConn: false,
+      rtcPc: null,
+      rtcDc: null,
+      rtcTimeout: null,
+      rttMs: null,
+
       // Prediction, held inputs & ESC double-tap
-      predChain: [],
+      moveSeq: 0,
+      lastStateSeq: 0,
+      pendingMoves: [],
+      visPlayerPos: new Map(),
+      visLastFrameSec: null,
       heldMoveKeys: [],
       moveRepeatNextAt: 0,
       spaceHeld: false,
@@ -3607,6 +3632,45 @@
     // ------------------------------------------------------------------
     // Networking
     // ------------------------------------------------------------------
+    function resetMovePrediction() {
+      state.moveSeq = 0;
+      state.lastStateSeq = 0;
+      state.pendingMoves = [];
+      state.visPlayerPos.clear();
+      state.visLastFrameSec = null;
+    }
+
+    function teardownRtc() {
+      clearTimeout(state.rtcTimeout);
+      state.rtcTimeout = null;
+      if (state.rtcDc) {
+        const dc = state.rtcDc;
+        state.rtcDc = null;
+        dc.onopen = null;
+        dc.onmessage = null;
+        dc.onclose = null;
+        dc.onerror = null;
+        try {
+          dc.close();
+        } catch (err) {
+          void err;
+        }
+      }
+      if (state.rtcPc) {
+        const pc = state.rtcPc;
+        state.rtcPc = null;
+        pc.onicecandidate = null;
+        pc.onconnectionstatechange = null;
+        try {
+          pc.close();
+        } catch (err) {
+          void err;
+        }
+      }
+      state.transportMode = state.isLoopbackConn ? "LOCAL" : "RELAY";
+      if (state.screen === "GAME") renderDevConsole();
+    }
+
     function cleanupConnection() {
       clearInterval(state.pingTimer);
       clearTimeout(state.handshakeTimer);
@@ -3615,6 +3679,11 @@
       state.busy = false;
       state.connected = false;
       state.escConfirmUntil = 0;
+
+      teardownRtc();
+      state.rttMs = null;
+      state.isLoopbackConn = false;
+      state.transportMode = "RELAY";
 
       if (state.ws) {
         const ws = state.ws;
@@ -3627,7 +3696,9 @@
           if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
             ws.close(1000, "Client left room");
           }
-        } catch (_) {}
+        } catch (err) {
+          void err;
+        }
       }
 
       state.localPlayerId = null;
@@ -3636,6 +3707,7 @@
       state.roomCode = "";
       state.localRoomCode = "";
       state.lobbyDevMode = false;
+      resetMovePrediction();
       clearHeldInputs();
       resetLiveLeaderboard();
       resetGdState();
@@ -3664,12 +3736,130 @@
       }
     }
 
-    function sendPacket(obj) {
+    function sendWsPacket(obj) {
       if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return false;
       const json = JSON.stringify(obj);
-      if (new TextEncoder().encode(json).length > MAX_PACKET_BYTES) return false;
+      const maxBytes = obj && RTC_SIGNALING_TYPES.has(obj.type) ? 65536 : MAX_PACKET_BYTES;
+      if (new TextEncoder().encode(json).length > maxBytes) return false;
       state.ws.send(json);
       return true;
+    }
+
+    function sendPacket(obj) {
+      const isSignaling = Boolean(obj && RTC_SIGNALING_TYPES.has(obj.type));
+      if (!isSignaling && state.rtcDc && state.rtcDc.readyState === "open") {
+        const json = JSON.stringify(obj);
+        if (new TextEncoder().encode(json).length > MAX_PACKET_BYTES) return false;
+        try {
+          state.rtcDc.send(json);
+          return true;
+        } catch (err) {
+          void err;
+          teardownRtc();
+        }
+      }
+      return sendWsPacket(obj);
+    }
+
+    function handleIncomingRawFrame(rawData) {
+      if (typeof rawData !== "string") return;
+      if (rawData.length > 1048576) {
+        leaveRoom("Server frame exceeded 1 MB safety limit.");
+        return;
+      }
+      let pkt;
+      try {
+        pkt = JSON.parse(rawData);
+      } catch (err) {
+        void err;
+        return;
+      }
+      if (!pkt || typeof pkt !== "object" || typeof pkt.type !== "string") return;
+      handleServerPacket(pkt);
+    }
+
+    function startWebRtcUpgrade() {
+      if (typeof RTCPeerConnection !== "function" || state.isLoopbackConn || !state.connected) return;
+      teardownRtc();
+      let pc;
+      let dc;
+      try {
+        pc = new RTCPeerConnection({ iceServers: RTC_ICE_SERVERS });
+        dc = pc.createDataChannel("maze-battle", { ordered: true });
+      } catch (err) {
+        void err;
+        teardownRtc();
+        return;
+      }
+      state.rtcPc = pc;
+      state.rtcDc = dc;
+
+      state.rtcTimeout = setTimeout(() => {
+        if (state.rtcPc === pc && (!state.rtcDc || state.rtcDc.readyState !== "open")) {
+          teardownRtc();
+        }
+      }, RTC_OPEN_TIMEOUT_MS);
+
+      pc.onicecandidate = (ev) => {
+        if (state.rtcPc !== pc) return;
+        if (ev && ev.candidate && ev.candidate.candidate) {
+          sendWsPacket({
+            type: "RTC_ICE",
+            candidate: ev.candidate.candidate,
+            sdpMid: ev.candidate.sdpMid ?? null,
+            sdpMLineIndex: ev.candidate.sdpMLineIndex ?? null,
+          });
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (state.rtcPc !== pc) return;
+        if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+          teardownRtc();
+        }
+      };
+
+      dc.onopen = () => {
+        if (state.rtcDc !== dc) return;
+        clearTimeout(state.rtcTimeout);
+        state.rtcTimeout = null;
+        state.transportMode = "P2P";
+        if (state.screen === "GAME") renderDevConsole();
+      };
+
+      dc.onmessage = (evt) => {
+        if (state.rtcDc !== dc) return;
+        handleIncomingRawFrame(evt ? evt.data : null);
+      };
+
+      dc.onclose = () => {
+        if (state.rtcDc !== dc) return;
+        teardownRtc();
+      };
+
+      dc.onerror = () => {
+        if (state.rtcDc !== dc) return;
+        teardownRtc();
+      };
+
+      Promise.resolve()
+        .then(() => pc.createOffer())
+        .then((offer) => {
+          if (state.rtcPc !== pc) return null;
+          return Promise.resolve(pc.setLocalDescription(offer)).then(() => offer);
+        })
+        .then((offer) => {
+          if (!offer || state.rtcPc !== pc) return;
+          sendWsPacket({
+            type: "RTC_OFFER",
+            sdp: offer.sdp,
+            sdp_type: offer.type || "offer",
+          });
+        })
+        .catch((err) => {
+          void err;
+          if (state.rtcPc === pc) teardownRtc();
+        });
     }
 
     function connectToRoom() {
@@ -3729,6 +3919,10 @@
       state.ws = ws;
       state.roomCode = decoded.roomCode || rawCode;
       state.tunnelActive = decoded.kind === "tunnel" || decoded.kind === "relay";
+      const isLoopbackUrl = /^wss?:\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(decoded.wsUrl || "");
+      state.isLoopbackConn = isLoopback || isLoopbackUrl;
+      state.transportMode = state.isLoopbackConn ? "LOCAL" : "RELAY";
+      state.rttMs = null;
 
       state.handshakeTimer = setTimeout(() => {
         if (!state.connected && state.ws === ws) {
@@ -3749,19 +3943,7 @@
 
       ws.onmessage = (evt) => {
         if (state.ws !== ws) return;
-        if (typeof evt.data !== "string") return;
-        if (evt.data.length > 1048576) {
-          leaveRoom("Server frame exceeded 1 MB safety limit.");
-          return;
-        }
-        let pkt;
-        try {
-          pkt = JSON.parse(evt.data);
-        } catch (_) {
-          return;
-        }
-        if (!pkt || typeof pkt !== "object" || typeof pkt.type !== "string") return;
-        handleServerPacket(pkt);
+        handleIncomingRawFrame(evt ? evt.data : null);
       };
 
       ws.onerror = () => {
@@ -3800,8 +3982,35 @@
           }
           clearInterval(state.pingTimer);
           state.pingTimer = setInterval(() => {
-            sendPacket({ type: "PING", ts: Date.now() });
+            sendPacket({ type: "PING", t: performance.now() });
           }, PING_INTERVAL_MS);
+          if (pkt.webrtc === true && typeof RTCPeerConnection === "function" && !state.isLoopbackConn) {
+            startWebRtcUpgrade();
+          }
+          break;
+        }
+        case "RTC_ANSWER": {
+          const pc = state.rtcPc;
+          if (pc && typeof pkt.sdp === "string") {
+            Promise.resolve(pc.setRemoteDescription({ type: pkt.sdp_type || "answer", sdp: pkt.sdp }))
+              .catch((err) => {
+                void err;
+                if (state.rtcPc === pc) teardownRtc();
+              });
+          }
+          break;
+        }
+        case "RTC_ICE": {
+          const pc = state.rtcPc;
+          if (pc && typeof pkt.candidate === "string" && pkt.candidate) {
+            Promise.resolve(pc.addIceCandidate({
+              candidate: pkt.candidate,
+              sdpMid: pkt.sdpMid ?? null,
+              sdpMLineIndex: pkt.sdpMLineIndex ?? null,
+            })).catch((err) => {
+              void err;
+            });
+          }
           break;
         }
         case "LOBBY_STATE": {
@@ -3829,8 +4038,15 @@
           }
           break;
         }
-        case "PONG":
+        case "PONG": {
+          const sentT = Number(pkt.t);
+          if (Number.isFinite(sentT)) {
+            const sample = Math.max(0, performance.now() - sentT);
+            state.rttMs = state.rttMs === null ? sample : (0.7 * state.rttMs + 0.3 * sample);
+            if (state.screen === "GAME") renderDevConsole();
+          }
           break;
+        }
       }
     }
 
@@ -3857,7 +4073,7 @@
       stopGameLoop();
       clearHeldInputs();
       state.escConfirmUntil = 0;
-      state.predChain = [];
+      resetMovePrediction();
       state.serverCountdown = 0;
       state.goAnimStart = null;
       state.youFadeStart = null;
@@ -4209,7 +4425,7 @@
       state.paintedCacheKey = "";
       state.paintedDirtyQueue = [];
       state.escConfirmUntil = 0;
-      state.predChain = [];
+      resetMovePrediction();
       clearHeldInputs();
       state.serverCountdown = 0;
       state.lastCountdownDigit = 0;
@@ -4269,6 +4485,12 @@
     }
 
     function applyStateUpdate(pkt, initial) {
+      const sseq = Number(pkt.state_seq) || 0;
+      if (sseq > 0) {
+        if (sseq <= state.lastStateSeq) return;
+        state.lastStateSeq = sseq;
+      }
+
       const now = performance.now() / 1000;
       const prevFruits = new Set(state.fruits.map((f) => `${f.x},${f.y}`));
 
@@ -4302,14 +4524,15 @@
       const pidToSlot = new Map(state.gamePlayers.map((p) => [p.player_id, Number(p.slot || 0)]));
       const me = localGamePlayer();
       const mySlot = me && me.slot != null ? Number(me.slot) : null;
-      if (me && state.predChain.length > 0) {
-        const sx = Number(me.x || 0);
-        const sy = Number(me.y || 0);
-        const ackIdx = state.predChain.findIndex(([px, py]) => px === sx && py === sy);
-        if (ackIdx >= 0) {
-          state.predChain = state.predChain.slice(ackIdx + 1).filter(([, , exp]) => exp > now);
-        } else if (state.predChain[0][2] <= now) {
-          state.predChain = [];
+      if (me && state.pendingMoves.length > 0) {
+        if (me.escaped || me.knocked_out) {
+          state.pendingMoves = [];
+        } else {
+          const ackSeq = Number(me.last_move_seq || 0);
+          state.pendingMoves = state.pendingMoves.filter((m) => m.seq > ackSeq);
+          if (state.pendingMoves.length > 0 && (performance.now() - state.pendingMoves[0].sentAt) > PENDING_MOVE_TTL_MS) {
+            state.pendingMoves = [];
+          }
         }
       }
       if (state.gamemode === MODE_GROUND && me && typeof me.aim_dir === "string" && DIRECTIONS[me.aim_dir]) {
@@ -4991,7 +5214,7 @@
         for (const row of state.devConsoleRows) {
           const on = Boolean(state.devStatToggles[row.spec.key]);
           row.checkEl.textContent = on ? "[x]" : "[ ]";
-          row.valEl.textContent = ds ? row.spec.fmt(ds) : "---";
+          row.valEl.textContent = (ds || row.spec.localOnly) ? row.spec.fmt(ds || {}) : "---";
           row.btn.classList.toggle("is-on", on);
         }
       } else {
@@ -5001,7 +5224,7 @@
           if (!state.devStatToggles[spec.key]) continue;
           const line = document.createElement("div");
           line.className = "gd-dev-pin-line";
-          line.textContent = `${spec.label}: ${ds ? spec.fmt(ds) : "---"}`;
+          line.textContent = `${spec.label}: ${(ds || spec.localOnly) ? spec.fmt(ds || {}) : "---"}`;
           el.gdDevPinned.appendChild(line);
           count += 1;
         }
@@ -5336,7 +5559,7 @@
     function handleGameOver(pkt) {
       state.gameOverData = pkt;
       state.escConfirmUntil = 0;
-      state.predChain = [];
+      resetMovePrediction();
       state.gdPulsePaths.clear();
       const gm = pkt.gamemode || state.gamemode;
       const board = Array.isArray(pkt.leaderboard) ? pkt.leaderboard : [];
@@ -5783,17 +6006,64 @@
       const now = performance.now() / 1000;
       state.lastBoardRect = { bx, by, boardPx, n };
 
-      // Camera target (True Center on local player when lock_player; board center when full_maze)
+      // Smooth sub-tile glide for all players (local uses sequence-predicted tile)
+      const visDt = state.visLastFrameSec === null ? 0 : Math.max(0, Math.min(0.1, now - state.visLastFrameSec));
+      state.visLastFrameSec = now;
+      const visAlpha = visDt > 0 ? (1 - Math.exp(-visDt * VIS_GLIDE_RATE)) : 1;
+      const targetTileByPid = new Map();
+      const activeVisPids = new Set();
+      for (const p of state.gamePlayers) {
+        const pid = String(p.player_id ?? "");
+        activeVisPids.add(pid);
+        let tx;
+        let ty;
+        if (p.player_id === state.localPlayerId) {
+          const pred = computePredictedLocalPos(p);
+          tx = Math.max(0, Math.min(n - 1, pred[0]));
+          ty = Math.max(0, Math.min(n - 1, pred[1]));
+        } else {
+          tx = Math.max(0, Math.min(n - 1, Number(p.x || 0)));
+          ty = Math.max(0, Math.min(n - 1, Number(p.y || 0)));
+        }
+        targetTileByPid.set(pid, [tx, ty]);
+        let vis = state.visPlayerPos.get(pid);
+        if (!vis) {
+          vis = { x: tx, y: ty };
+          state.visPlayerPos.set(pid, vis);
+        } else {
+          const dx = tx - vis.x;
+          const dy = ty - vis.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 2.5 || dist < 0.005) {
+            vis.x = tx;
+            vis.y = ty;
+          } else if (visDt > 0) {
+            vis.x += dx * visAlpha;
+            vis.y += dy * visAlpha;
+            if (Math.hypot(tx - vis.x, ty - vis.y) < 0.005) {
+              vis.x = tx;
+              vis.y = ty;
+            }
+          }
+        }
+      }
+      for (const pid of Array.from(state.visPlayerPos.keys())) {
+        if (!activeVisPids.has(pid)) state.visPlayerPos.delete(pid);
+      }
+
+      // Camera target (True Center on local predicted player when lock_player; board center when full_maze)
       const viewCx = isZoomed ? canvasW / 2 : bx + boardPx / 2;
       const viewCy = isZoomed ? canvasH / 2 : by + boardPx / 2;
       let targetCamX = bx + boardPx / 2;
       let targetCamY = by + boardPx / 2;
       const meForCam = localGamePlayer();
       if (state.cameraMode === "lock_player" && isZoomed && meForCam) {
-        const mxTile = Math.max(0, Math.min(n - 1, Number(meForCam.x || 0)));
-        const myTile = Math.max(0, Math.min(n - 1, Number(meForCam.y || 0)));
-        targetCamX = bx + (edges[mxTile] + edges[mxTile + 1]) / 2;
-        targetCamY = by + (edges[myTile] + edges[myTile + 1]) / 2;
+        const [mxTile, myTile] = targetTileByPid.get(String(meForCam.player_id ?? "")) || [
+          Math.max(0, Math.min(n - 1, Number(meForCam.x || 0))),
+          Math.max(0, Math.min(n - 1, Number(meForCam.y || 0))),
+        ];
+        targetCamX = bx + (mxTile + 0.5) * cellPx;
+        targetCamY = by + (myTile + 0.5) * cellPx;
       }
 
       const camDt = state.cameraLastFrameSec === null ? 0 : Math.max(0, Math.min(0.1, now - state.cameraLastFrameSec));
@@ -6297,16 +6567,21 @@
       let meCell = null;
       for (const p of ordered) {
         if (state.gamemode === MODE_ESCAPE && p.escaped) continue;
-        const px = Number(p.x);
-        const py = Number(p.y);
+        const pid = String(p.player_id ?? "");
+        const targetTile = targetTileByPid.get(pid);
+        const px = targetTile ? targetTile[0] : Number(p.x);
+        const py = targetTile ? targetTile[1] : Number(p.y);
         if (px < 0 || px >= n || py < 0 || py >= n) continue;
 
         const cKey = `${px},${py}`;
         const idxOnTile = coordCounts.get(cKey) || 0;
         coordCounts.set(cKey, idxOnTile + 1);
 
-        let cx = bx + (edges[px] + edges[px + 1]) / 2;
-        let cy = by + (edges[py] + edges[py + 1]) / 2;
+        const vis = state.visPlayerPos.get(pid);
+        const vx = vis ? vis.x : px;
+        const vy = vis ? vis.y : py;
+        let cx = bx + (vx + 0.5) * cellPx;
+        let cy = by + (vy + 0.5) * cellPx;
         const isYou = p.player_id === state.localPlayerId;
         if (isYou) meCell = [px, py];
 
@@ -6526,6 +6801,30 @@
       return true;
     }
 
+    function computePredictedLocalPos(me) {
+      if (!me) return [0, 0];
+      let x = Number(me.x || 0);
+      let y = Number(me.y || 0);
+      if (
+        state.serverCountdown > 0 ||
+        me.escaped ||
+        me.knocked_out ||
+        state.pendingMoves.length === 0 ||
+        state.walls.length !== state.gridSize
+      ) {
+        return [x, y];
+      }
+      for (let i = 0; i < state.pendingMoves.length; i++) {
+        const dir = state.pendingMoves[i].direction;
+        if (canStepFrom(x, y, dir)) {
+          const [dx, dy] = DIRECTIONS[dir];
+          x += dx;
+          y += dy;
+        }
+      }
+      return [x, y];
+    }
+
     function sendMove(dir, nowSec = performance.now() / 1000) {
       if (state.screen !== "GAME" || !state.connected) return;
       if (state.serverCountdown > 0) return;
@@ -6534,21 +6833,9 @@
       const delta = DIRECTIONS[dir];
       if (!delta) return;
 
-      const now = nowSec;
       if (me && state.walls.length === state.gridSize) {
-        const sx = Number(me.x || 0);
-        const sy = Number(me.y || 0);
-        if (state.predChain.length > 0 && state.predChain[0][2] <= now) {
-          state.predChain = [];
-        }
-        const [px, py] = state.predChain.length > 0 ? state.predChain[state.predChain.length - 1] : [sx, sy];
-        if (state.predChain.length < 3 && canStepFrom(px, py, dir)) {
-          state.predChain.push([px + delta[0], py + delta[1], now + 0.25]);
-          sfx.play("move");
-        } else if ((px !== sx || py !== sy) && canStepFrom(sx, sy, dir)) {
-          state.predChain = [[sx + delta[0], sy + delta[1], now + 0.25]];
-          sfx.play("move");
-        } else if (state.predChain.length >= 3 && canStepFrom(px, py, dir)) {
+        const [px, py] = computePredictedLocalPos(me);
+        if (canStepFrom(px, py, dir)) {
           sfx.play("move");
         } else {
           // Wall-bump SFX feedback only — never drop MOVE packets; let host validate authoritatively
@@ -6558,7 +6845,12 @@
         sfx.play("move");
       }
 
-      sendPacket({ type: "MOVE", direction: dir });
+      state.moveSeq += 1;
+      if (state.pendingMoves.length < PENDING_MOVE_CAP) {
+        state.pendingMoves.push({ seq: state.moveSeq, direction: dir, sentAt: performance.now() });
+      }
+
+      sendPacket({ type: "MOVE", direction: dir, seq: state.moveSeq });
     }
 
     function sendAim(dir, fromMouse = false) {
@@ -7378,8 +7670,9 @@
       const my = cy - rect.top;
       const world = screenToWorldBoard(mx, my);
       const cell = br.boardPx / br.n;
-      const pCx = br.bx + (Number(me.x || 0) + 0.5) * cell;
-      const pCy = br.by + (Number(me.y || 0) + 0.5) * cell;
+      const [predX, predY] = computePredictedLocalPos(me);
+      const pCx = br.bx + (predX + 0.5) * cell;
+      const pCy = br.by + (predY + 0.5) * cell;
       const dx = world.x - pCx;
       const dy = world.y - pCy;
       if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;

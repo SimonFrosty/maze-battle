@@ -151,7 +151,7 @@ test("GET /health returns 200 JSON service info", async () => {
   assert.deepEqual(body, {
     ok: true,
     service: "maze-battle-relay",
-    version: "1.4.3",
+    version: "1.4.4",
   });
 });
 
@@ -461,4 +461,110 @@ test("webSocketClose completes close handshake and normalizes reserved codes to 
   const g2 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), env)).webSocket._peer;
   await room.webSocketClose(g2, 4002, "leaving", true);
   assert.deepEqual(g2.closed, { code: 4002, reason: "leaving" });
+});
+
+test("WebRTC signaling (RTC_OFFER, RTC_ANSWER, RTC_ICE) and PING/PONG forward untouched up to 64KB", async () => {
+  const env = createEnv();
+  const hostRes = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": VALID_SECRET }),
+    env
+  );
+  const hostServerWs = hostRes.webSocket._peer;
+  const { room } = env._rooms.get(VALID_ROOM);
+
+  const g1 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), env)).webSocket._peer;
+  const g2 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), env)).webSocket._peer;
+  const cid1 = JSON.parse(hostServerWs.sent[0]).cid;
+
+  // Guest -> Host: ~24 KB RTC_OFFER (exceeds 4 KB normal cap, within 64 KB signaling cap)
+  const offerPayload = JSON.stringify({
+    type: "RTC_OFFER",
+    sdp: "v=0\r\n" + "a=candidate:1 1 UDP 2122252543 192.0.2.1 54321 typ host\r\n".repeat(400),
+  });
+  assert.ok(Buffer.byteLength(offerPayload, "utf8") > 4096);
+  assert.ok(Buffer.byteLength(offerPayload, "utf8") < 65536);
+
+  await room.webSocketMessage(g1, offerPayload);
+  assert.equal(g1.closed, null);
+  assert.deepEqual(JSON.parse(hostServerWs.sent[2]), {
+    relay: "peer_msg",
+    cid: cid1,
+    data: offerPayload,
+  });
+
+  // Host -> Guest: ~24 KB RTC_ANSWER targeted to cid1 only
+  const answerPayload = JSON.stringify({
+    type: "RTC_ANSWER",
+    sdp: "v=0\r\n" + "a=candidate:2 1 UDP 2122252543 198.51.100.2 54322 typ host\r\n".repeat(400),
+  });
+  await room.webSocketMessage(
+    hostServerWs,
+    JSON.stringify({ relay: "send", cid: cid1, data: answerPayload })
+  );
+  assert.deepEqual(g1.sent, [answerPayload]);
+  assert.deepEqual(g2.sent, []);
+
+  // Bidirectional RTC_ICE + PING/PONG pass untouched
+  const guestIce = JSON.stringify({
+    type: "RTC_ICE",
+    candidate: "candidate:1 1 udp 2113937151 192.0.2.1 55555 typ host",
+    sdpMid: "0",
+    sdpMLineIndex: 0,
+  });
+  await room.webSocketMessage(g1, guestIce);
+  assert.deepEqual(JSON.parse(hostServerWs.sent[3]), {
+    relay: "peer_msg",
+    cid: cid1,
+    data: guestIce,
+  });
+
+  const hostIce = JSON.stringify({
+    type: "RTC_ICE",
+    candidate: "candidate:2 1 udp 2113937151 198.51.100.2 55556 typ host",
+    sdpMid: "0",
+    sdpMLineIndex: 0,
+  });
+  await room.webSocketMessage(
+    hostServerWs,
+    JSON.stringify({ relay: "send", cid: cid1, data: hostIce })
+  );
+  assert.equal(g1.sent[1], hostIce);
+
+  const pingMsg = JSON.stringify({ type: "PING", ts: 123456 });
+  const pongMsg = JSON.stringify({ type: "PONG", ts: 123456 });
+  await room.webSocketMessage(g1, pingMsg);
+  assert.deepEqual(JSON.parse(hostServerWs.sent[4]), {
+    relay: "peer_msg",
+    cid: cid1,
+    data: pingMsg,
+  });
+  await room.webSocketMessage(
+    hostServerWs,
+    JSON.stringify({ relay: "send", cid: cid1, data: pongMsg })
+  );
+  assert.equal(g1.sent[2], pongMsg);
+});
+
+test("oversized WebRTC signaling (>64KB) and non-signaling JSON (>4KB) close guest with 1009", async () => {
+  const env = createEnv();
+  const hostRes = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": VALID_SECRET }),
+    env
+  );
+  const hostServerWs = hostRes.webSocket._peer;
+  const { room } = env._rooms.get(VALID_ROOM);
+
+  // Oversized RTC_OFFER (> 64 KB) -> 1009
+  const g1 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), env)).webSocket._peer;
+  const cid1 = JSON.parse(hostServerWs.sent[0]).cid;
+  const hugeOffer = JSON.stringify({ type: "RTC_OFFER", sdp: "x".repeat(65537) });
+  await room.webSocketMessage(g1, hugeOffer);
+  assert.equal(g1.closed?.code, 1009);
+  assert.deepEqual(JSON.parse(hostServerWs.sent[1]), { relay: "peer_close", cid: cid1 });
+
+  // Non-signaling JSON > 4 KB -> still rejected with 1009
+  const g2 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), env)).webSocket._peer;
+  const bigMove = JSON.stringify({ type: "MOVE", pad: "x".repeat(4100) });
+  await room.webSocketMessage(g2, bigMove);
+  assert.equal(g2.closed?.code, 1009);
 });

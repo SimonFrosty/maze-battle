@@ -652,13 +652,14 @@ class HeadlessUIAppTests(unittest.TestCase):
         )
         self.assertNotIn("game_start", played)
 
-        # 3. Prediction drift test (Audit #3): suppose continuous RIGHT taps at t=5.00, 5.15, 5.28, 5.40 are all dropped by server
-        # (server stays at (0,0)). Old sliding window drifted to x=4; fixed-expiry _pred_chain auto-resets when 5.00 expires at 5.25!
+        # 3. Prediction expiry test (Audit #3): suppose continuous RIGHT taps at t=5.00, 5.15, 5.28, 5.40 are all dropped by server
+        # (server stays at (0,0) with last_move_seq=0). Once >1.5s passes after the last unconfirmed tap, STATE_UPDATE prunes _pending_moves back to (0, 0).
         self.app._countdown_end_at = 0.0
         for tap_t in (5.00, 5.15, 5.28, 5.40):
             self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=tap_t)
-        self.assertLessEqual(self.app._pred_chain[-1][0], 2)
-        # Once 0.25s passes after the last unconfirmed tap, STATE_UPDATE clears _pred_chain back to (0, 0)
+        self.assertEqual(len(self.app._pending_moves), 4)
+        self.assertEqual(self.app._predicted_local_pos(self.app._local_game_player(), 5.41), (4, 0))
+        # Once 1.5s passes after the last unconfirmed tap, STATE_UPDATE clears _pending_moves back to (0, 0)
         self.app._apply_state_update(
             {
                 "type": "STATE_UPDATE",
@@ -666,18 +667,19 @@ class HeadlessUIAppTests(unittest.TestCase):
                 "countdown_sec": 0.0,
                 "elapsed_ms": 5000,
                 "players": [
-                    {"player_id": "p1", "username": "Alice", "slot": 0, "x": 0, "y": 0, "score": 1, "escaped": False, "escape_ms": None},
+                    {"player_id": "p1", "username": "Alice", "slot": 0, "x": 0, "y": 0, "score": 1, "escaped": False, "escape_ms": None, "last_move_seq": 0},
                 ],
                 "fruits": [],
                 "waves_left": 0,
                 "unpainted_left": 24,
                 "events": [],
             },
-            now=5.66,
+            now=6.95,
         )
+        self.assertEqual(self.app._pending_moves, [])
         played.clear()
         # Pressing DOWN at (0, 0) where WALL_DOWN exists MUST play "move_fail" (not ghost-step from (1, 0)!)
-        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=5.68)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=6.96)
         self.assertEqual(played, ["move_fail"])
 
     def test_dim_tile_opacity_reduced_and_bright_standing_tile_pops(self) -> None:
@@ -3960,15 +3962,15 @@ class HeadlessUIAppTests(unittest.TestCase):
         )
         played.clear()
         moves_sent.clear()
-        # Fill _pred_chain to max length 3 with 3 RIGHT taps, then immediate DOWN on an L-turn (where (0,0) has WALL_DOWN -> old code dropped DOWN!)
+        # Tap DOWN into WALL_DOWN at (0,0) -> plays move_fail yet still sends MOVE; then 3 RIGHT + DOWN + RIGHT all send!
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=10.05)
+        self.assertIn("move_fail", played)
         for i in range(3):
             self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=10.1 + i * 0.03)
-        self.assertEqual(len(self.app._pred_chain), 3)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=10.20)
-        # Also verify an additional RIGHT tap when _pred_chain is full still sends MOVE
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=10.23)
-        self.assertEqual(moves_sent, ["RIGHT", "RIGHT", "RIGHT", "DOWN", "RIGHT"])
-        self.assertIn("move_fail", played)
+        self.assertEqual(len(self.app._pending_moves), 6)
+        self.assertEqual(moves_sent, ["DOWN", "RIGHT", "RIGHT", "RIGHT", "DOWN", "RIGHT"])
 
         # 2. Compact 2-element [pid, prog] Ground Defense pulse updates reuse cached flat_path and render properly
         path_flat = [2, 5, 3, 5, 4, 5, 5, 5, 6, 5]
@@ -4105,6 +4107,285 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app._handle_lobby_state({"type": "LOBBY_STATE", "room_code": None, "players": None, "settings": None})
         self.assertEqual(self.app.lobby_players, [])
         self.app.render_frame(25.1)
+
+    def test_v144_you_callout_alpha_clamp_never_crashes_and_countdown_snap(self) -> None:
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 120,
+                "countdown_sec": 3.0,
+                "initial_painted": [],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 120.0,
+                    "countdown_sec": 3.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Guest", "slot": 0, "x": 2, "y": 2, "score": 0, "escaped": False, "escape_ms": None}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 100,
+                    "events": [],
+                },
+            },
+            now=10.0,
+        )
+        # Replicate guest-join countdown snap: server reports countdown_sec=0 while local _countdown_end_at=13.0 > now=10.5
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 119.5,
+                "countdown_sec": 0.0,
+                "elapsed_ms": 500,
+                "players": [{"player_id": "p1", "username": "Guest", "slot": 0, "x": 2, "y": 2, "score": 0, "escaped": False, "escape_ms": None}],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 100,
+                "events": [],
+            },
+            now=10.5,
+        )
+        self.assertAlmostEqual(self.app._you_callout_fade_end, 10.5 + 1.6, places=4)
+
+        # Directly force extreme out-of-range fade_end (> 1.6s ahead and < 0) and verify _render_you_callout never raises ValueError
+        me = self.app._local_game_player()
+        edges = [round(i * 400 / 10) for i in range(11)]
+        self.app._countdown_end_at = 10.0
+        self.app._you_callout_fade_end = 15.0  # fade_rem = (15.0 - 10.5) / 1.6 = 2.8125 -> previously alpha=717 -> ValueError!
+        self.app._render_you_callout(me, 20, 80, edges, 10, 40.0, 60, 700, now=10.5)
+        self.app._you_callout_fade_end = 9.0  # < 0
+        self.app._render_you_callout(me, 20, 80, edges, 10, 40.0, 60, 700, now=10.5)
+        self.app._you_callout_fade_end = 11.3  # mid-fade
+        self.app._render_you_callout(me, 20, 80, edges, 10, 40.0, 60, 700, now=10.5)
+
+    def test_v144_seq_prediction_reconciliation_camera_and_subtile_glide(self) -> None:
+        import pygame
+
+        sent_moves: list[tuple[str, int | None]] = []
+
+        class SeqStubClient:
+            def __init__(self) -> None:
+                self.rtt_ms = 42.0
+                self.transport_mode = "P2P"
+
+            def send_move(self, direction: str, seq: int | None = None) -> None:
+                sent_moves.append((direction, seq))
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = SeqStubClient()
+        self.app.local_player_id = "p1"
+        self.app.user_settings["camera"]["mode"] = "lock_player"
+        self.app.user_settings["camera"]["default_zoom"] = 2.0
+        self.app.user_settings["camera"]["smooth_follow"] = False
+
+        walls = [[0] * 10 for _ in range(10)]
+        walls[1][1] |= protocol.WALL_RIGHT
+        walls[1][2] |= protocol.WALL_LEFT
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 10,
+                "walls": walls,
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 120,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 120.0,
+                    "elapsed_ms": 0,
+                    "players": [
+                        {"player_id": "p1", "username": "Guest", "slot": 0, "x": 0, "y": 0, "score": 0, "escaped": False, "escape_ms": None, "last_move_seq": 0},
+                        {"player_id": "p2", "username": "Host", "slot": 1, "x": 5, "y": 5, "score": 0, "escaped": False, "escape_ms": None, "last_move_seq": 0},
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 100,
+                    "events": [],
+                },
+            },
+            now=20.0,
+        )
+        self.assertEqual(self.app._move_seq, 0)
+        self.assertEqual(self.app._pending_moves, [])
+        self.assertEqual(self.app._vis_player_pos, {})
+
+        # First render seeds visual positions at (0.0, 0.0) and (5.0, 5.0)
+        self.app.render_frame(20.0)
+        self.assertEqual(self.app._vis_player_pos["p1"], (0.0, 0.0))
+        self.assertEqual(self.app._vis_player_pos["p2"], (5.0, 5.0))
+
+        # Send RIGHT (seq=1) then DOWN (seq=2) then RIGHT into wall at (1,1) (seq=3) before any server ack
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=20.02)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=20.04)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=20.06)
+        self.assertEqual(sent_moves, [("RIGHT", 1), ("DOWN", 2), ("RIGHT", 3)])
+        # Wall at (1,1) blocks seq=3, so predicted tile is (1, 1)
+        self.assertEqual(self.app._predicted_local_pos(self.app._local_game_player(), 20.06), (1, 1))
+
+        # Render 16ms later: sub-tile glide moves smoothly between (0,0) and (1,1), camera follows predicted (1.5, 1.5)
+        self.app.render_frame(20.076)
+        vx, vy = self.app._vis_player_pos["p1"]
+        self.assertGreater(vx, 0.0)
+        self.assertLess(vx, 1.0)
+        self.assertGreater(vy, 0.0)
+        self.assertLess(vy, 1.0)
+        self.assertAlmostEqual(self.app._cam_x, 1.5, places=3)
+        self.assertAlmostEqual(self.app._cam_y, 1.5, places=3)
+
+        # Partial ack (last_move_seq=1, state_seq=5, authoritative=(1, 0)): seq=1 pruned, seq=2 replayed -> predicted still (1, 1) (zero rubberband!)
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "state_seq": 5,
+                "remaining_sec": 119.8,
+                "elapsed_ms": 200,
+                "players": [
+                    {"player_id": "p1", "username": "Guest", "slot": 0, "x": 1, "y": 0, "score": 1, "escaped": False, "escape_ms": None, "last_move_seq": 1},
+                    {"player_id": "p2", "username": "Host", "slot": 1, "x": 9, "y": 5, "score": 1, "escaped": False, "escape_ms": None, "last_move_seq": 1},
+                ],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 98,
+                "events": [],
+            },
+            now=20.10,
+        )
+        self.assertEqual(self.app._last_state_seq, 5)
+        self.assertEqual([s for s, _, _ in self.app._pending_moves], [2, 3])
+        self.assertEqual(self.app._predicted_local_pos(self.app._local_game_player(), 20.10), (1, 1))
+
+        # Stale out-of-order STATE_UPDATE (state_seq=3 <= 5) must be dropped completely
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "state_seq": 3,
+                "remaining_sec": 119.9,
+                "elapsed_ms": 100,
+                "players": [
+                    {"player_id": "p1", "username": "Guest", "slot": 0, "x": 0, "y": 0, "score": 0, "escaped": False, "escape_ms": None, "last_move_seq": 0},
+                    {"player_id": "p2", "username": "Host", "slot": 1, "x": 5, "y": 5, "score": 0, "escaped": False, "escape_ms": None, "last_move_seq": 0},
+                ],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 100,
+                "events": [],
+            },
+            now=20.11,
+        )
+        self.assertEqual(self.app._last_state_seq, 5)
+        self.assertEqual(self.app._local_game_player()["x"], 1)
+
+        # Remote player jumped 4 tiles (>2.5) -> snaps immediately on next render
+        self.app.render_frame(20.12)
+        self.assertEqual(self.app._vis_player_pos["p2"], (9.0, 5.0))
+
+        # Pending moves cap at 16 WITHOUT evicting oldest pending move (seq=2 stays at head!), while all sends still fire
+        for i in range(20):
+            self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=20.2 + i * 0.01)
+        self.assertEqual(len(self.app._pending_moves), 16)
+        self.assertEqual(self.app._pending_moves[0][0], 2)
+        self.assertEqual(self.app._pending_moves[-1][0], 17)
+        self.assertEqual(len(sent_moves), 23)
+        self.assertEqual(sent_moves[-1][1], 23)
+
+        # Returning to lobby resets prediction, state_seq & visual glide state
+        self.app._handle_lobby_state({"type": "LOBBY_STATE", "room_code": "MB2-TEST01", "players": [], "settings": protocol.default_lobby_settings()})
+        self.assertEqual(self.app._move_seq, 0)
+        self.assertEqual(self.app._last_state_seq, 0)
+        self.assertEqual(self.app._pending_moves, [])
+        self.assertEqual(self.app._vis_player_pos, {})
+
+    def test_v144_dev_hud_live_ping_and_transport_telemetry(self) -> None:
+        class TelemetryStubClient:
+            def __init__(self, rtt_ms: float | None, transport_mode: str) -> None:
+                self.rtt_ms = rtt_ms
+                self.transport_mode = transport_mode
+
+            def close(self) -> None:
+                pass
+
+        self.assertEqual(ui_app._format_net_telemetry(TelemetryStubClient(42.2, "P2P")), "42MS [P2P]")
+        self.assertEqual(ui_app._format_net_telemetry(TelemetryStubClient(107.0, "RELAY")), "107MS [RELAY]")
+        self.assertEqual(ui_app._format_net_telemetry(TelemetryStubClient(0.4, "LOCAL")), "<1MS [LOCAL]")
+        self.assertEqual(ui_app._format_net_telemetry(TelemetryStubClient(None, "LOCAL")), "<1MS [LOCAL]")
+        self.assertEqual(ui_app._format_net_telemetry(TelemetryStubClient(None, "RELAY")), "-- [RELAY]")
+
+        # Ground Defense [ DEV ] panel displays NET row in both collapsed and open views
+        self.app.client = TelemetryStubClient(42.0, "P2P")
+        self.app.dev_mode = True
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 15,
+                "walls": [[0] * 15 for _ in range(15)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "gd_difficulty": protocol.GD_DIFF_MEDIUM,
+                "initial_painted": [],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 1000,
+                    "players": [
+                        {
+                            "player_id": "p1",
+                            "username": "Host",
+                            "slot": 0,
+                            "x": 7,
+                            "y": 7,
+                            "hp": 100,
+                            "lives": 3,
+                            "yellow_coins": 0,
+                            "red_coins": 0,
+                            "knocked_out": False,
+                            "aim_dir": "RIGHT",
+                            "medkit_cd": 0.0,
+                            "ally_buy_cd": 0.0,
+                        },
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                    "dev_stats": {"atk_pct": 50, "cap_pct": 50},
+                },
+            },
+            now=1.0,
+        )
+        drawn_texts: list[str] = []
+        orig_draw_text = self.app._draw_text
+
+        def _cap(text: str, *args, **kwargs):
+            drawn_texts.append(text)
+            return orig_draw_text(text, *args, **kwargs)
+
+        setattr(self.app, "_draw_text", _cap)
+        self.app._dev_console_open = False
+        self.app.render_frame(1.1)
+        self.assertIn("NET", drawn_texts)
+        self.assertIn("42MS [P2P]", drawn_texts)
+
+        drawn_texts.clear()
+        self.app._dev_console_open = True
+        self.app.render_frame(1.2)
+        self.assertIn("NET", drawn_texts)
+        self.assertIn("42MS [P2P]", drawn_texts)
 
 
 if __name__ == "__main__":

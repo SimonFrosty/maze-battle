@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 const SERVICE_NAME = "maze-battle-relay";
-const VERSION = "1.4.3";
+const VERSION = "1.4.4";
 
 // Uppercase 6-char Crockford Base32 (excludes I, L, O, U)
 const ROOM_ID_RE = /^[0-9A-HJKMNP-TV-Z]{6}$/;
@@ -14,12 +14,28 @@ const MIN_HOST_SECRET_LEN = 16;
 const MAX_HOST_SECRET_LEN = 128;
 const MAX_GUESTS = 12;
 const MAX_GUEST_BYTES = 4096;
+const MAX_GUEST_SIGNAL_BYTES = 65536; // 64 KB cap for WebRTC SDP/ICE signaling
 const MAX_HOST_BYTES = 1048576; // 1 MB
 const GUEST_RATE_LIMIT_MAX = 120;
 const GUEST_RATE_LIMIT_WINDOW_MS = 1000;
 const MAX_CLOSE_REASON_BYTES = 123;
+const RTC_SIGNAL_TYPES = new Set(["RTC_OFFER", "RTC_ANSWER", "RTC_ICE"]);
 
 const textEncoder = new TextEncoder();
+
+function isRtcSignalingMessage(message) {
+  try {
+    const parsed = JSON.parse(message);
+    return (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      typeof parsed.type === "string" &&
+      RTC_SIGNAL_TYPES.has(parsed.type)
+    );
+  } catch {
+    return false;
+  }
+}
 
 function isAllowedOrigin(origin) {
   return ALLOWED_ORIGIN_RE.test(origin);
@@ -156,9 +172,11 @@ export class MazeRoom extends DurableObject {
 
     const byteLength = textEncoder.encode(message).byteLength;
     if (byteLength > MAX_GUEST_BYTES) {
-      this.#safeClose(ws, 1009, "Message too large");
-      this.#notifyGuestClosed(cid);
-      return;
+      if (byteLength > MAX_GUEST_SIGNAL_BYTES || !isRtcSignalingMessage(message)) {
+        this.#safeClose(ws, 1009, "Message too large");
+        this.#notifyGuestClosed(cid);
+        return;
+      }
     }
 
     const now = Date.now();

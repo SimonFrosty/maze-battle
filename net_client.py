@@ -26,6 +26,26 @@ from websockets.uri import parse_uri
 
 import protocol
 
+try:
+    from aiortc import (
+        RTCConfiguration,
+        RTCIceServer,
+        RTCPeerConnection,
+        RTCSessionDescription,
+    )
+    from aiortc.sdp import candidate_from_sdp
+
+    HAS_WEBRTC = True
+except Exception:
+    HAS_WEBRTC = False
+
+_WEBRTC_STUN_URLS = (
+    "stun:stun.cloudflare.com:3478",
+    "stun:stun.l.google.com:19302",
+)
+_WEBRTC_UPGRADE_TIMEOUT_SEC = 6.0
+_PING_INTERVAL_SEC = 2.0
+
 # 1 MB incoming frame cap on client so 100x100 GAME_START wall grids pass cleanly.
 CLIENT_MAX_FRAME_BYTES = 1_048_576
 
@@ -194,6 +214,10 @@ def resolve_host_doh(hostname: str, timeout: float = 2.5) -> list[str]:
     return query_host_doh(hostname, timeout=timeout)[0]
 
 
+def _is_loopback_host(hostname: str) -> bool:
+    return hostname in ("127.0.0.1", "localhost", "::1")
+
+
 def _has_configured_proxy(ws_url: str, proxy_opt: bool | None) -> bool:
     if proxy_opt is None:
         return False
@@ -236,11 +260,16 @@ class GameClient:
         self.room_code: str = ""
         self.local_room_code: str = ""
         self.connected: bool = False
+        self.rtt_ms: float | None = None
+        self.transport_mode: str = "RELAY"
 
         self._incoming: queue.Queue[dict[str, Any]] = queue.Queue()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._outbox: asyncio.Queue[str | None] | None = None
         self._ws: ClientConnection | None = None
+        self._rtc_pc: Any = None
+        self._rtc_dc: Any = None
+        self._rtc_answer_future: asyncio.Future[dict[str, Any]] | None = None
         self._thread: threading.Thread | None = None
         self._closed: bool = False
         self._lock = threading.Lock()
@@ -260,10 +289,12 @@ class GameClient:
         clean_username = protocol.sanitize_username(username)
         target = (room_code_or_ws_url or "").strip()
 
+        is_relay_target = False
         if token is None:
             decoded = protocol.decode_room_code(target)
             ws_url = decoded["ws_url"]
             clean_token = decoded["token"]
+            is_relay_target = decoded.get("kind") == "relay"
         elif target.lower().startswith(("ws://", "wss://")):
             ws_url = target
             clean_token = token.strip().upper()
@@ -271,10 +302,13 @@ class GameClient:
             decoded = protocol.decode_room_code(target)
             ws_url = decoded["ws_url"]
             clean_token = token.strip().upper()
+            is_relay_target = decoded.get("kind") == "relay"
 
         with self._lock:
             self._closed = False
             self.connected = False
+            self.rtt_ms = None
+            self.transport_mode = "RELAY"
             self._incoming = queue.Queue()
 
         handshake_evt = threading.Event()
@@ -282,7 +316,7 @@ class GameClient:
 
         self._thread = threading.Thread(
             target=self._run_loop,
-            args=(ws_url, clean_username, clean_token, host_secret, timeout, handshake_evt, handshake_box),
+            args=(ws_url, clean_username, clean_token, host_secret, is_relay_target, timeout, handshake_evt, handshake_box),
             name="MazeBattleClientLoop",
             daemon=True,
         )
@@ -299,10 +333,13 @@ class GameClient:
 
         return handshake_box["welcome"]
 
-    def send_move(self, direction: str) -> None:
+    def send_move(self, direction: str, seq: int | None = None) -> None:
         if direction not in protocol.DIRECTIONS:
             raise protocol.ProtocolError("VALIDATION_ERROR", f"Invalid move direction: {direction!r}")
-        self._enqueue({"type": "MOVE", "direction": direction})
+        pkt: dict[str, Any] = {"type": "MOVE", "direction": direction}
+        if seq is not None:
+            pkt["seq"] = int(seq)
+        self._enqueue(pkt)
 
     def send_aim(self, direction: str) -> None:
         if direction not in protocol.DIRECTIONS:
@@ -387,6 +424,7 @@ class GameClient:
         username: str,
         token: str,
         host_secret: str | None,
+        is_relay_target: bool,
         timeout: float,
         handshake_evt: threading.Event,
         handshake_box: dict[str, Any],
@@ -396,7 +434,9 @@ class GameClient:
         self._loop = loop
         try:
             loop.run_until_complete(
-                self._session_async(ws_url, username, token, host_secret, timeout, handshake_evt, handshake_box)
+                self._session_async(
+                    ws_url, username, token, host_secret, is_relay_target, timeout, handshake_evt, handshake_box
+                )
             )
         finally:
             pending = asyncio.all_tasks(loop)
@@ -499,6 +539,7 @@ class GameClient:
         username: str,
         token: str,
         host_secret: str | None,
+        is_relay_target: bool,
         timeout: float,
         handshake_evt: threading.Event,
         handshake_box: dict[str, Any],
@@ -506,8 +547,11 @@ class GameClient:
         outbox: asyncio.Queue[str | None] = asyncio.Queue()
         self._outbox = outbox
         hostname = (urllib.parse.urlparse(ws_url).hostname or "").lower()
-        is_loopback = hostname in ("127.0.0.1", "localhost", "::1")
+        is_loopback = _is_loopback_host(hostname)
+        is_local_direct = is_loopback and not is_relay_target
         proxy_opt: bool | None = None if is_loopback else True
+        ping_task: asyncio.Task[None] | None = None
+        rtc_task: asyncio.Task[None] | None = None
 
         # websockets 17.4 asyncio client:
         # Source: https://websockets.readthedocs.io/en/stable/reference/asyncio/client.html#websockets.asyncio.client.connect
@@ -550,9 +594,14 @@ class GameClient:
                 self.is_host = bool(first_pkt.get("is_host"))
                 self.room_code = str(first_pkt.get("room_code", ""))
                 self.local_room_code = str(first_pkt.get("local_room_code", ""))
+                self.transport_mode = "LOCAL" if is_local_direct else "RELAY"
                 self.connected = True
                 handshake_box["welcome"] = first_pkt
                 handshake_evt.set()
+
+                ping_task = asyncio.create_task(self._ping_loop(outbox))
+                if self._should_attempt_p2p(is_loopback, first_pkt):
+                    rtc_task = asyncio.create_task(self._upgrade_p2p_async(outbox))
 
                 await asyncio.gather(
                     self._reader_loop(ws, outbox),
@@ -610,11 +659,183 @@ class GameClient:
             elif not self._closed:
                 self._push_disconnected(str(exc) or "Connection closed by host.")
         finally:
+            for task in (ping_task, rtc_task):
+                if task is not None and not task.done():
+                    task.cancel()
+            await self._close_rtc_async()
             self._ws = None
             self.connected = False
             if not handshake_evt.is_set():
                 handshake_box["error"] = protocol.ProtocolError("CONNECTION_FAILED", "Connection closed unexpectedly.")
                 handshake_evt.set()
+
+    def _should_attempt_p2p(self, is_loopback: bool, welcome_pkt: dict[str, Any]) -> bool:
+        return HAS_WEBRTC and (not is_loopback) and bool(welcome_pkt.get("webrtc"))
+
+    def _dc_open(self) -> bool:
+        dc = self._rtc_dc
+        return dc is not None and getattr(dc, "readyState", None) == "open"
+
+    async def _close_rtc_async(self) -> None:
+        fut = self._rtc_answer_future
+        self._rtc_answer_future = None
+        if fut is not None and not fut.done():
+            fut.cancel()
+        dc = self._rtc_dc
+        pc = self._rtc_pc
+        self._rtc_dc = None
+        self._rtc_pc = None
+        if self.transport_mode == "P2P":
+            self.transport_mode = "RELAY"
+        if dc is not None:
+            try:
+                dc.close()
+            except Exception:
+                pass
+        if pc is not None:
+            try:
+                await pc.close()
+            except Exception:
+                pass
+
+    async def _ping_loop(self, outbox: asyncio.Queue[str | None]) -> None:
+        try:
+            while self.connected and not self._closed:
+                outbox.put_nowait(protocol.encode_packet({"type": protocol.PING, "t": time.monotonic()}))
+                await asyncio.sleep(_PING_INTERVAL_SEC)
+        except asyncio.CancelledError:
+            return
+
+    async def _upgrade_p2p_async(self, outbox: asyncio.Queue[str | None]) -> None:
+        if not HAS_WEBRTC or self._closed:
+            return
+        pc: Any = None
+        try:
+            deadline = time.monotonic() + _WEBRTC_UPGRADE_TIMEOUT_SEC
+            config = RTCConfiguration(iceServers=[RTCIceServer(urls=list(_WEBRTC_STUN_URLS))])
+            pc = RTCPeerConnection(configuration=config)
+            self._rtc_pc = pc
+
+            dc = pc.createDataChannel("maze-battle", ordered=True)
+            open_evt = asyncio.Event()
+
+            @dc.on("open")
+            def _on_open() -> None:
+                if not self._closed and self._rtc_pc is pc:
+                    self._rtc_dc = dc
+                    self.transport_mode = "P2P"
+                    open_evt.set()
+
+            @dc.on("close")
+            def _on_close() -> None:
+                if self._rtc_dc is dc:
+                    self._rtc_dc = None
+                    if self.transport_mode == "P2P":
+                        self.transport_mode = "RELAY"
+
+            @dc.on("message")
+            def _on_message(message: str | bytes) -> None:
+                if not self._closed:
+                    self._handle_incoming_raw(message)
+
+            @pc.on("connectionstatechange")
+            def _on_state_change() -> None:
+                if getattr(pc, "connectionState", "") in ("failed", "closed", "disconnected"):
+                    if self._rtc_pc is pc:
+                        self._rtc_dc = None
+                        if self.transport_mode == "P2P":
+                            self.transport_mode = "RELAY"
+
+            offer = await pc.createOffer()
+            await pc.setLocalDescription(offer)
+
+            if getattr(pc, "iceGatheringState", "complete") != "complete":
+                gathered = asyncio.Event()
+
+                @pc.on("icegatheringstatechange")
+                def _on_gather() -> None:
+                    if getattr(pc, "iceGatheringState", "") == "complete":
+                        gathered.set()
+
+                rem = max(0.2, deadline - time.monotonic())
+                try:
+                    await asyncio.wait_for(gathered.wait(), timeout=min(rem, 3.0))
+                except asyncio.TimeoutError:
+                    pass
+
+            if self._closed or not self.connected or pc.localDescription is None:
+                await self._close_rtc_async()
+                return
+
+            loop = asyncio.get_running_loop()
+            ans_fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+            self._rtc_answer_future = ans_fut
+            outbox.put_nowait(
+                protocol.encode_packet(
+                    {
+                        "type": protocol.RTC_OFFER,
+                        "sdp": pc.localDescription.sdp,
+                        "sdp_type": pc.localDescription.type,
+                    }
+                )
+            )
+
+            rem = max(0.1, deadline - time.monotonic())
+            ans_pkt = await asyncio.wait_for(ans_fut, timeout=rem)
+            ans_sdp = ans_pkt.get("sdp")
+            if not isinstance(ans_sdp, str) or not ans_sdp:
+                await self._close_rtc_async()
+                return
+
+            await pc.setRemoteDescription(
+                RTCSessionDescription(sdp=ans_sdp, type=str(ans_pkt.get("sdp_type", "answer")))
+            )
+            rem = max(0.1, deadline - time.monotonic())
+            await asyncio.wait_for(open_evt.wait(), timeout=rem)
+        except asyncio.CancelledError:
+            await self._close_rtc_async()
+            return
+        except Exception:
+            await self._close_rtc_async()
+
+    async def _add_rtc_ice(self, pkt: dict[str, Any]) -> None:
+        if not HAS_WEBRTC or self._rtc_pc is None:
+            return
+        cand_raw = pkt.get("candidate")
+        if not isinstance(cand_raw, str) or not cand_raw.strip():
+            return
+        try:
+            cand_sdp = cand_raw[len("candidate:"):] if cand_raw.startswith("candidate:") else cand_raw
+            cand = candidate_from_sdp(cand_sdp)
+            cand.sdpMid = pkt.get("sdpMid")
+            cand.sdpMLineIndex = pkt.get("sdpMLineIndex")
+            await self._rtc_pc.addIceCandidate(cand)
+        except Exception:
+            pass
+
+    def _handle_incoming_raw(self, raw: str | bytes) -> None:
+        try:
+            pkt = _parse_server_packet(raw)
+        except protocol.ProtocolError:
+            return
+        pkt_type = pkt["type"]
+        if pkt_type == protocol.PONG:
+            t_val = pkt.get("t")
+            if isinstance(t_val, (int, float)) and not isinstance(t_val, bool):
+                sample_ms = (time.monotonic() - float(t_val)) * 1000.0
+                if 0.0 <= sample_ms < 60_000.0:
+                    self.rtt_ms = sample_ms if self.rtt_ms is None else (0.7 * self.rtt_ms + 0.3 * sample_ms)
+            return
+        if pkt_type == protocol.RTC_ANSWER:
+            fut = self._rtc_answer_future
+            if fut is not None and not fut.done():
+                fut.set_result(pkt)
+            return
+        if pkt_type == protocol.RTC_ICE:
+            if HAS_WEBRTC and self._rtc_pc is not None and self._loop is not None:
+                asyncio.create_task(self._add_rtc_ice(pkt))
+            return
+        self._incoming.put(pkt)
 
     async def _reader_loop(self, ws: ClientConnection, outbox: asyncio.Queue[str | None]) -> None:
         disconnect_reason = "Connection closed by host."
@@ -622,11 +843,7 @@ class GameClient:
             async for raw in ws:
                 if self._closed:
                     break
-                try:
-                    pkt = _parse_server_packet(raw)
-                except protocol.ProtocolError:
-                    continue
-                self._incoming.put(pkt)
+                self._handle_incoming_raw(raw)
         except ConnectionClosed as exc:
             disconnect_reason = exc.reason or f"Connection closed (code {exc.code})."
         except OSError as exc:
@@ -646,6 +863,15 @@ class GameClient:
                 except Exception:
                     pass
                 return
+            is_signaling = '"type":"RTC_' in msg
+            if not is_signaling and self._dc_open():
+                try:
+                    self._rtc_dc.send(msg)
+                    continue
+                except Exception:
+                    self._rtc_dc = None
+                    if self.transport_mode == "P2P":
+                        self.transport_mode = "RELAY"
             try:
                 await ws.send(msg)
             except (ConnectionClosed, OSError):

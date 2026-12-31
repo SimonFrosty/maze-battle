@@ -67,6 +67,7 @@ _SETTINGS_CONTROL_ROWS: tuple[tuple[str, str], ...] = (
 )
 
 _GD_DEV_STAT_SPECS: tuple[tuple[str, str, bool], ...] = (
+    ("net_ping", "NET", True),
     ("atk_cap", "RATIO", True),
     ("enemy_lvl", "E-LVL", True),
     ("stray_wave", "BATCH", True),
@@ -80,7 +81,22 @@ _GD_DEV_STAT_SPECS: tuple[tuple[str, str, bool], ...] = (
 )
 
 
-def _format_gd_dev_stat(key: str, stats: dict[str, Any] | None) -> str:
+def _format_net_telemetry(client: Any) -> str:
+    if client is None:
+        return "<1MS [LOCAL]"
+    mode = str(getattr(client, "transport_mode", "LOCAL") or "LOCAL").upper()
+    rtt = getattr(client, "rtt_ms", None)
+    if rtt is None:
+        return "<1MS [LOCAL]" if mode == "LOCAL" else f"-- [{mode}]"
+    rtt_val = float(rtt)
+    if rtt_val < 1.0:
+        return f"<1MS [{mode}]"
+    return f"{int(round(rtt_val))}MS [{mode}]"
+
+
+def _format_gd_dev_stat(key: str, stats: dict[str, Any] | None, client: Any = None) -> str:
+    if key == "net_ping":
+        return _format_net_telemetry(client)
     if not isinstance(stats, dict):
         return "--"
     if key == "atk_cap":
@@ -737,7 +753,11 @@ class MazeBattleApp:
         self.focused_id: str | None = "input_username"
         self.mouse_pos = (0, 0)
         self._esc_confirm_until = 0.0
-        self._pred_chain: list[tuple[int, int, float]] = []
+        self._move_seq: int = 0
+        self._last_state_seq: int = 0
+        self._pending_moves: list[tuple[int, str, float]] = []
+        self._vis_player_pos: dict[str, tuple[float, float]] = {}
+        self._vis_pos_last_ts: float | None = None
         self._held_move_keys: list[int] = []
         self._next_move_repeat_at: float = 0.0
         self._space_held: bool = False
@@ -939,9 +959,17 @@ class MazeBattleApp:
         self.local_room_code = ""
         self._lb_anim_state.clear()
         self._lb_last_render_t = None
+        self._reset_move_prediction()
         self._clear_held_inputs()
         self._reset_gd_state()
         self._sync_camera_from_settings(reset_live=True)
+
+    def _reset_move_prediction(self) -> None:
+        self._move_seq = 0
+        self._last_state_seq = 0
+        self._pending_moves.clear()
+        self._vis_player_pos.clear()
+        self._vis_pos_last_ts = None
 
     def _clear_held_inputs(self) -> None:
         self._held_move_keys.clear()
@@ -1293,7 +1321,7 @@ class MazeBattleApp:
             elif ptype == "GAME_OVER":
                 self.game_over_data = pkt
                 self._esc_confirm_until = 0.0
-                self._pred_chain.clear()
+                self._reset_move_prediction()
                 self._gd_pulse_paths.clear()
                 self._clear_held_inputs()
                 gm = pkt.get("gamemode", self.gamemode)
@@ -1347,7 +1375,7 @@ class MazeBattleApp:
         if self.screen != "LOBBY":
             if self.screen == "GAME":
                 self._esc_confirm_until = 0.0
-                self._pred_chain.clear()
+                self._reset_move_prediction()
                 self._countdown_end_at = 0.0
                 self._go_flash_until = 0.0
                 self._you_callout_fade_end = 0.0
@@ -1384,7 +1412,7 @@ class MazeBattleApp:
         self._mm_bg_key = None
         self._mm_dirty = True
         self._esc_confirm_until = 0.0
-        self._pred_chain.clear()
+        self._reset_move_prediction()
         self._lb_anim_state.clear()
         self._lb_last_render_t = None
         self._clear_held_inputs()
@@ -1428,6 +1456,12 @@ class MazeBattleApp:
             self.sfx.play("game_start")
 
     def _apply_state_update(self, pkt: dict[str, Any], now: float, initial: bool = False) -> None:
+        sseq = int(pkt.get("state_seq", 0) or 0)
+        if sseq > 0:
+            if sseq <= self._last_state_seq:
+                return
+            self._last_state_seq = sseq
+
         prev_fruit_coords = {(int(f["x"]), int(f["y"])) for f in self.fruits if "x" in f and "y" in f}
 
         self.remaining_sec = float(pkt.get("remaining_sec", self.remaining_sec))
@@ -1442,7 +1476,7 @@ class MazeBattleApp:
             if srv_cd <= 0.0 and self._countdown_end_at > now:
                 self._countdown_end_at = now
                 self._go_flash_until = now + 0.45
-                self._you_callout_fade_end = max(self._you_callout_fade_end, now + 1.6)
+                self._you_callout_fade_end = now + 1.6
             elif srv_cd > 0.0 and abs((now + srv_cd) - self._countdown_end_at) > 0.10:
                 self._countdown_end_at = now + srv_cd
                 self._go_flash_until = now + srv_cd + 0.45
@@ -1451,13 +1485,18 @@ class MazeBattleApp:
         pid_to_slot = {p.get("player_id"): int(p.get("slot", 0)) for p in self.game_players}
         me_after = self._local_game_player()
         my_slot = int(me_after["slot"]) if me_after and "slot" in me_after else None
-        if me_after and self._pred_chain:
-            sx, sy = int(me_after.get("x", 0)), int(me_after.get("y", 0))
-            ack_idx = next((i for i, (px, py, _) in enumerate(self._pred_chain) if (px, py) == (sx, sy)), -1)
-            if ack_idx >= 0:
-                self._pred_chain = [(px, py, exp) for px, py, exp in self._pred_chain[ack_idx + 1 :] if exp > now]
-            elif self._pred_chain[0][2] <= now:
-                self._pred_chain.clear()
+        if me_after and self._pending_moves:
+            if me_after.get("escaped") or me_after.get("knocked_out"):
+                self._pending_moves.clear()
+            else:
+                ack_seq = int(me_after.get("last_move_seq", 0) or 0)
+                self._pending_moves = [
+                    (seq, d, sent_at)
+                    for (seq, d, sent_at) in self._pending_moves
+                    if seq > ack_seq
+                ]
+                if self._pending_moves and (now - self._pending_moves[0][2]) > 1.5:
+                    self._pending_moves.clear()
         if self.gamemode == protocol.MODE_GROUND and me_after:
             srv_aim = me_after.get("aim_dir")
             if isinstance(srv_aim, str) and srv_aim in protocol.DIRECTIONS and (now - self._gd_local_aim_ts) > 0.15:
@@ -2027,14 +2066,15 @@ class MazeBattleApp:
             if float(self._settings_draft["camera"].get("default_zoom", 1.0)) > val:
                 self._settings_draft["camera"]["default_zoom"] = min(3.0, val)
 
-    def _gd_aim_from_mouse(self, pos: tuple[int, int]) -> str | None:
+    def _gd_aim_from_mouse(self, pos: tuple[int, int], now: float | None = None) -> str | None:
         me = self._local_game_player()
         if me is None or me.get("knocked_out"):
             return None
         n = self.grid_size
         if n <= 0:
             return None
-        px, py = int(me.get("x", -1)), int(me.get("y", -1))
+        ts = now if now is not None else (self._vis_pos_last_ts if self._vis_pos_last_ts is not None else time.monotonic())
+        px, py = self._predicted_local_pos(me, ts)
         if not (0 <= px < n and 0 <= py < n):
             return None
         draw_bx, draw_by, scaled_px, _ = self._last_cam_transform
@@ -2433,6 +2473,69 @@ class MazeBattleApp:
             return (self.walls[y0][x0] & bit) == 0
         return True
 
+    def _predicted_local_pos(self, me: dict[str, Any] | None, now: float) -> tuple[int, int]:
+        if me is None:
+            return (0, 0)
+        px, py = int(me.get("x", 0)), int(me.get("y", 0))
+        if (
+            not self._pending_moves
+            or now < self._countdown_end_at
+            or me.get("escaped")
+            or me.get("knocked_out")
+            or (now - self._pending_moves[0][2]) > 1.5
+        ):
+            return (px, py)
+        n = max(1, self.grid_size)
+        if not (0 <= px < n and 0 <= py < n):
+            return (px, py)
+        for _seq, direction, _sent_at in self._pending_moves:
+            if self._can_step_from(px, py, direction):
+                dx, dy = protocol.DIRECTIONS[direction]
+                px += dx
+                py += dy
+        return (px, py)
+
+    def _update_vis_player_positions(self, n: int, now: float) -> dict[str, tuple[float, float]]:
+        if self._vis_pos_last_ts is None:
+            dt = 0.0
+        else:
+            dt = max(0.0, min(0.1, now - self._vis_pos_last_ts))
+        self._vis_pos_last_ts = now
+
+        alpha = (1.0 - math.exp(-dt * 24.0)) if dt > 0.0 else 0.0
+        active_pids: set[str] = set()
+        for p in self.game_players:
+            pid = str(p.get("player_id", ""))
+            if not pid:
+                continue
+            if pid == self.local_player_id:
+                tx_i, ty_i = self._predicted_local_pos(p, now)
+            else:
+                tx_i, ty_i = int(p.get("x", -1)), int(p.get("y", -1))
+            if not (0 <= tx_i < n and 0 <= ty_i < n):
+                continue
+            active_pids.add(pid)
+            tx, ty = float(tx_i), float(ty_i)
+            cur = self._vis_player_pos.get(pid)
+            if cur is None:
+                self._vis_player_pos[pid] = (tx, ty)
+            else:
+                dx = tx - cur[0]
+                dy = ty - cur[1]
+                dist = math.hypot(dx, dy)
+                if dist > 2.5 or dist < 0.005:
+                    self._vis_player_pos[pid] = (tx, ty)
+                elif alpha > 0.0:
+                    nx = cur[0] + dx * alpha
+                    ny = cur[1] + dy * alpha
+                    if math.hypot(tx - nx, ty - ny) < 0.005:
+                        self._vis_player_pos[pid] = (tx, ty)
+                    else:
+                        self._vis_player_pos[pid] = (nx, ny)
+        for stale_pid in [k for k in self._vis_player_pos if k not in active_pids]:
+            self._vis_player_pos.pop(stale_pid, None)
+        return self._vis_player_pos
+
     def _send_move_key(self, key: int, now: float | None = None) -> None:
         if self.client is None or self.screen != "GAME":
             return
@@ -2448,24 +2551,26 @@ class MazeBattleApp:
             return
 
         if me is not None and len(self.walls) == self.grid_size:
-            sx, sy = int(me.get("x", 0)), int(me.get("y", 0))
-            if self._pred_chain and self._pred_chain[0][2] <= ts:
-                self._pred_chain.clear()
-            px, py = (self._pred_chain[-1][0], self._pred_chain[-1][1]) if self._pred_chain else (sx, sy)
-            dx, dy = protocol.DIRECTIONS[direction]
-            if len(self._pred_chain) < 3 and self._can_step_from(px, py, direction):
-                self._pred_chain.append((px + dx, py + dy, ts + 0.25))
-                self.sfx.play("move")
-            elif (px, py) != (sx, sy) and self._can_step_from(sx, sy, direction):
-                self._pred_chain = [(sx + dx, sy + dy, ts + 0.25)]
+            px, py = self._predicted_local_pos(me, ts)
+            if self._can_step_from(px, py, direction):
                 self.sfx.play("move")
             else:
                 self.sfx.play("move_fail")
         else:
             self.sfx.play("move")
 
+        self._move_seq += 1
+        seq = self._move_seq
+        if len(self._pending_moves) < 16:
+            self._pending_moves.append((seq, direction, ts))
+
         try:
-            self.client.send_move(direction)
+            self.client.send_move(direction, seq=seq)
+        except TypeError:
+            try:
+                self.client.send_move(direction)
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -4031,9 +4136,10 @@ class MazeBattleApp:
         vp = pygame.Rect(0, hud_bottom, self.win_w, max(120, self.win_h - hud_bottom))
         self._last_viewport_rect = vp
 
-        # True Center: target player's exact tile center without clamping to maze corners
-        tx = float(me.get("x", 0)) + 0.5
-        ty = float(me.get("y", 0)) + 0.5
+        # True Center: target player's predicted tile center without clamping to maze corners
+        pred_x, pred_y = self._predicted_local_pos(me, now)
+        tx = float(pred_x) + 0.5
+        ty = float(pred_y) + 0.5
         smooth = bool(cam_cfg.get("smooth_follow", True))
         if not self._cam_initialized or not smooth:
             self._cam_x = tx
@@ -4132,10 +4238,13 @@ class MazeBattleApp:
             for p in self.game_players:
                 if self.gamemode == protocol.MODE_ESCAPE and p.get("escaped"):
                     continue
-                px, py = int(p.get("x", -1)), int(p.get("y", -1))
+                is_you = p.get("player_id") == self.local_player_id
+                if is_you:
+                    px, py = self._predicted_local_pos(p, now)
+                else:
+                    px, py = int(p.get("x", -1)), int(p.get("y", -1))
                 if not (0 <= px < n and 0 <= py < n):
                     continue
-                is_you = p.get("player_id") == self.local_player_id
                 s_meta = slot_info(int(p.get("slot", 0)))
                 mx_p = mm_rect.x + int(round((px + 0.5) * scale))
                 my_p = mm_rect.y + int(round((py + 0.5) * scale))
@@ -4215,7 +4324,17 @@ class MazeBattleApp:
         self._add_button("btn_settings", set_btn_rect, "[ SETTINGS ]", self._open_settings, font_size=11)
         hud_right = set_btn_rect.left - 8
         if self.dev_mode:
-            self._draw_text("[DEV]", hud_right, hud_rect.centery, size=12, color=TEXT_WARN, bold=False, align="midright")
+            net_txt = _format_net_telemetry(self.client)
+            self._draw_text(
+                f"NET {net_txt} [DEV]",
+                hud_right,
+                hud_rect.centery,
+                size=11,
+                color=TEXT_WARN,
+                bold=False,
+                align="midright",
+                max_width=max(60, hud_right - hud_rect.centerx - 120),
+            )
 
         hud_bottom = hud_rect.bottom
 
@@ -4294,7 +4413,10 @@ class MazeBattleApp:
 
                 # 2b. Brightened Standing-Tile Highlight
                 for p in self.game_players:
-                    px, py = int(p.get("x", -1)), int(p.get("y", -1))
+                    if p.get("player_id") == self.local_player_id:
+                        px, py = self._predicted_local_pos(p, now)
+                    else:
+                        px, py = int(p.get("x", -1)), int(p.get("y", -1))
                     if 0 <= px < n and 0 <= py < n and (px, py) in self.painted:
                         painted_slot = self.painted[(px, py)]
                         self.surface.fill(
@@ -4364,6 +4486,7 @@ class MazeBattleApp:
             self.fruit_collect_anims = alive_collect
 
             # 5. Active Players (ALL players use their team color fill + crisp white outline)
+            vis_pos = self._update_vis_player_positions(n, now)
             wall_lw = max(1, min(4, round(cell_px * 0.11)))
             outline_w = 1 if cell_px < 11 else max(2, min(4, round(cell_px * 0.085)))
             player_r = max(2, int((cell_px - wall_lw) * 0.42) - (1 if outline_w >= 2 else 0))
@@ -4373,15 +4496,20 @@ class MazeBattleApp:
             for p in ordered_players:
                 if self.gamemode == protocol.MODE_ESCAPE and p.get("escaped"):
                     continue
-                px, py = int(p.get("x", -1)), int(p.get("y", -1))
+                pid = str(p.get("player_id", ""))
+                is_you = pid == self.local_player_id
+                if is_you:
+                    px, py = self._predicted_local_pos(p, now)
+                else:
+                    px, py = int(p.get("x", -1)), int(p.get("y", -1))
                 if not (0 <= px < n and 0 <= py < n):
                     continue
                 idx_on_tile = coord_counts.get((px, py), 0)
                 coord_counts[(px, py)] = idx_on_tile + 1
 
-                cx = draw_bx + (edges[px] + edges[px + 1]) // 2
-                cy = draw_by + (edges[py] + edges[py + 1]) // 2
-                is_you = p.get("player_id") == self.local_player_id
+                vx, vy = vis_pos.get(pid, (float(px), float(py)))
+                cx = draw_bx + int(round((vx + 0.5) * cell_px))
+                cy = draw_by + int(round((vy + 0.5) * cell_px))
                 if not is_you and idx_on_tile > 0 and cell_px >= 12:
                     offsets = ((-2, -2), (2, -2), (-2, 2), (2, 2))
                     ox, oy = offsets[idx_on_tile % len(offsets)]
@@ -4446,14 +4574,14 @@ class MazeBattleApp:
     ) -> None:
         if not me or now >= self._you_callout_fade_end:
             return
-        mx, my = int(me.get("x", -1)), int(me.get("y", -1))
+        mx, my = self._predicted_local_pos(me, now)
         if not (0 <= mx < n and 0 <= my < n):
             return
         if now <= self._countdown_end_at:
             you_alpha = 255
         else:
-            fade_rem = max(0.0, (self._you_callout_fade_end - now) / 1.6)
-            you_alpha = int(round(255 * fade_rem))
+            fade_rem = max(0.0, min(1.0, (self._you_callout_fade_end - now) / 1.6))
+            you_alpha = max(0, min(255, int(round(255 * fade_rem))))
         if you_alpha <= 0:
             return
         tw = max(4, edges[mx + 1] - edges[mx])
@@ -4940,17 +5068,23 @@ class MazeBattleApp:
                     gd_gfx.draw_ai_unit(self.surface, team_int, lvl, ucx, ucy, base_r, scale=1.0, alpha=1.0, unit_kind=ukind)
 
             # 10. Players (Team Shape + White Outline + Directional '^' Aim Caret, or KO marker)
+            vis_pos = self._update_vis_player_positions(n, now)
             wall_lw = max(1, min(4, round(cell_px * 0.11)))
             outline_w = 1 if cell_px < 11 else max(2, min(4, round(cell_px * 0.085)))
             player_r = max(3, int((cell_px - wall_lw) * 0.40) - (1 if outline_w >= 2 else 0))
             ordered_players = sorted(self.game_players, key=lambda p: 1 if p.get("player_id") == self.local_player_id else 0)
             for p in ordered_players:
-                px, py = int(p.get("x", -1)), int(p.get("y", -1))
+                pid = str(p.get("player_id", ""))
+                is_you = pid == self.local_player_id
+                if is_you:
+                    px, py = self._predicted_local_pos(p, now)
+                else:
+                    px, py = int(p.get("x", -1)), int(p.get("y", -1))
                 if not (0 <= px < n and 0 <= py < n):
                     continue
-                cx = draw_bx + (edges[px] + edges[px + 1]) // 2
-                cy = draw_by + (edges[py] + edges[py + 1]) // 2
-                is_you = p.get("player_id") == self.local_player_id
+                vx, vy = vis_pos.get(pid, (float(px), float(py)))
+                cx = draw_bx + int(round((vx + 0.5) * cell_px))
+                cy = draw_by + int(round((vy + 0.5) * cell_px))
                 s_meta = slot_info(int(p.get("slot", 0)))
                 is_ko = bool(p.get("knocked_out", False))
                 if is_ko:
@@ -5100,7 +5234,7 @@ class MazeBattleApp:
                 box_txt = "[x]" if checked else "[ ]"
                 self._draw_text(box_txt, row_rect.x + 4, row_rect.centery, size=11, color=TEXT_SUCCESS if checked else BORDER_DIM, bold=False, align="midleft")
                 self._draw_text(lbl, row_rect.x + 28, row_rect.centery, size=11, color=TEXT_ACCENT if checked else TEXT_MUTED, bold=False, align="midleft")
-                val_txt = _format_gd_dev_stat(key, stats)
+                val_txt = _format_gd_dev_stat(key, stats, client=self.client)
                 self._draw_text(
                     val_txt,
                     row_rect.right - 4,
@@ -5129,7 +5263,7 @@ class MazeBattleApp:
             for key, lbl in pinned:
                 cy = ry + row_h // 2
                 self._draw_text(lbl, box_rect.x + 6, cy, size=11, color=TEXT_WARN, bold=False, align="midleft")
-                val_txt = _format_gd_dev_stat(key, stats)
+                val_txt = _format_gd_dev_stat(key, stats, client=self.client)
                 self._draw_text(val_txt, box_rect.right - 6, cy, size=11, color=TEXT_PRIMARY, bold=False, align="midright", max_width=box_rect.width - 62)
                 ry += row_h
 

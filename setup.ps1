@@ -225,7 +225,21 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "[ERROR] Dependency verification failed after install." -ForegroundColor Red
     exit 1
 }
-Write-Host "[OK] Dependencies installed and verified!" -ForegroundColor Green
+Write-Host "[OK] Core dependencies installed and verified!" -ForegroundColor Green
+
+# Optional: WebRTC DataChannel P2P acceleration (never fails setup if unavailable)
+& $targetPython -c "import aiortc" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[*] Installing optional WebRTC P2P module (aiortc) for lower latency..." -ForegroundColor Cyan
+    & $targetPython -m pip install "aiortc>=1.9,<2" --only-binary=:all: --quiet --disable-pip-version-check 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "[OK] Optional WebRTC P2P (aiortc) enabled!" -ForegroundColor Green
+    } else {
+        Write-Host "[INFO] Optional aiortc skipped (using Cloudflare WebSocket relay fallback)." -ForegroundColor DarkGray
+    }
+} else {
+    Write-Host "[OK] Optional WebRTC P2P (aiortc) is already installed!" -ForegroundColor Green
+}
 
 # ============================================================
 # 4. Register Windows Start Menu & Taskbar Search Shortcut

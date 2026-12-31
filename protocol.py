@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 PROTOCOL_VERSION = 1
 MAX_PACKET_BYTES = 4096
+MAX_SIGNAL_PACKET_BYTES = 65536
 MIN_PLAYERS = 2
 TILES_MAX_PLAYERS = 6
 MAX_PLAYERS = 9
@@ -184,6 +185,13 @@ DIR_WALL_BITS = {
     "LEFT": WALL_LEFT,
 }
 
+PING = "PING"
+PONG = "PONG"
+RTC_OFFER = "RTC_OFFER"
+RTC_ANSWER = "RTC_ANSWER"
+RTC_ICE = "RTC_ICE"
+RTC_SIGNAL_TYPES = frozenset({RTC_OFFER, RTC_ANSWER, RTC_ICE})
+
 ALLOWED_CLIENT_TYPES = {
     "JOIN",
     "MOVE",
@@ -196,9 +204,23 @@ ALLOWED_CLIENT_TYPES = {
     "START_GAME",
     "RETURN_LOBBY",
     "ABORT_GAME",
-    "PING",
+    PING,
+    RTC_OFFER,
+    RTC_ANSWER,
+    RTC_ICE,
 }
-ALLOWED_SERVER_TYPES = {"WELCOME", "LOBBY_STATE", "GAME_START", "STATE_UPDATE", "GAME_OVER", "ERROR", "PONG"}
+ALLOWED_SERVER_TYPES = {
+    "WELCOME",
+    "LOBBY_STATE",
+    "GAME_START",
+    "STATE_UPDATE",
+    "GAME_OVER",
+    "ERROR",
+    PONG,
+    RTC_OFFER,
+    RTC_ANSWER,
+    RTC_ICE,
+}
 
 _SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _TOKEN_RE = re.compile(r"^[A-Z0-9]{6,32}$")
@@ -484,20 +506,26 @@ def parse_packet(raw: str | bytes, allowed_types: set[str]) -> dict[str, Any]:
     else:
         raise ProtocolError("VALIDATION_ERROR", "Packet must be str or bytes.")
 
-    if len(raw_bytes) > MAX_PACKET_BYTES:
-        raise ProtocolError("PAYLOAD_TOO_LARGE", f"Packet exceeds {MAX_PACKET_BYTES} byte limit.")
+    if len(raw_bytes) > MAX_SIGNAL_PACKET_BYTES:
+        raise ProtocolError("PAYLOAD_TOO_LARGE", f"Packet exceeds {MAX_SIGNAL_PACKET_BYTES} byte limit.")
 
     try:
         data = json.loads(raw_bytes.decode("utf-8"), parse_constant=_reject_json_constant)
     except ProtocolError:
         raise
     except Exception as exc:
+        if len(raw_bytes) > MAX_PACKET_BYTES:
+            raise ProtocolError("PAYLOAD_TOO_LARGE", f"Packet exceeds {MAX_PACKET_BYTES} byte limit.") from exc
         raise ProtocolError("VALIDATION_ERROR", "Invalid JSON payload.") from exc
 
     if not isinstance(data, dict):
+        if len(raw_bytes) > MAX_PACKET_BYTES:
+            raise ProtocolError("PAYLOAD_TOO_LARGE", f"Packet exceeds {MAX_PACKET_BYTES} byte limit.")
         raise ProtocolError("VALIDATION_ERROR", "Packet root must be a JSON object.")
 
     pkt_type = data.get("type")
+    if len(raw_bytes) > MAX_PACKET_BYTES and pkt_type not in RTC_SIGNAL_TYPES:
+        raise ProtocolError("PAYLOAD_TOO_LARGE", f"Packet exceeds {MAX_PACKET_BYTES} byte limit.")
     if not isinstance(pkt_type, str) or pkt_type not in allowed_types:
         raise ProtocolError("VALIDATION_ERROR", f"Disallowed packet type: {pkt_type!r}")
 
@@ -509,6 +537,10 @@ def parse_packet(raw: str | bytes, allowed_types: set[str]) -> dict[str, Any]:
     elif pkt_type == "MOVE":
         if data.get("direction") not in DIRECTIONS:
             raise ProtocolError("VALIDATION_ERROR", "Invalid move direction.")
+        if "seq" in data and data["seq"] is not None:
+            seq = data["seq"]
+            if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0 or seq > 2_147_483_647:
+                raise ProtocolError("VALIDATION_ERROR", "Invalid move sequence number.")
     elif pkt_type == "AIM":
         if data.get("direction") not in DIRECTIONS:
             raise ProtocolError("VALIDATION_ERROR", "Invalid aim direction.")

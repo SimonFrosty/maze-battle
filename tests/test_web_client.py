@@ -203,13 +203,18 @@ state.ws = {{
   close() {{}},
 }};
 
-const __result = (() => {{
+Promise.resolve((async () => {{
 {test_body_js}
-}})();
-clearInterval(state.pingTimer);
-clearTimeout(state.handshakeTimer);
-console.log(JSON.stringify(__result));
-process.exit(0);
+}})()).then((__result) => {{
+  clearInterval(state.pingTimer);
+  clearTimeout(state.handshakeTimer);
+  clearTimeout(state.rtcTimeout);
+  console.log(JSON.stringify(__result));
+  process.exit(0);
+}}).catch((err) => {{
+  console.error(err);
+  process.exit(1);
+}});
 """
     with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
         tf.write(harness)
@@ -385,7 +390,7 @@ class WebClientTests(unittest.TestCase):
             handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: true, room_code: "MB1-ab-ABCDEF123456" });
             handleGameStart(gameStartPkt);
             state.escConfirmUntil = 999999;
-            state.predChain = [[1, 1, 999]];
+            state.pendingMoves = [{ seq: 1, direction: "RIGHT", sentAt: 999 }];
             const hostAbortHidden = el.btnAbortGame.classList.contains("hidden");
             const rafBeforeAbort = state.rafId;
             el.btnAbortGame.click();
@@ -411,7 +416,7 @@ class WebClientTests(unittest.TestCase):
               rafAfter: state.rafId,
               cancelledRafs,
               escAfter: state.escConfirmUntil,
-              predLenAfter: state.predChain.length,
+              predLenAfter: state.pendingMoves.length,
               escapeBannerHiddenAfter: el.escapeBanner.classList.contains("hidden"),
               lbAnimSizeAfter: state.lbAnimState.size,
             };
@@ -775,7 +780,7 @@ class WebClientTests(unittest.TestCase):
 
         self.assertIn({"type": "AIM", "direction": "UP"}, res["sentPackets"])
         self.assertIn({"type": "SHOOT", "direction": "UP"}, res["sentPackets"])
-        self.assertIn({"type": "MOVE", "direction": "RIGHT"}, res["sentPackets"])
+        self.assertIn({"type": "MOVE", "direction": "RIGHT", "seq": 1}, res["sentPackets"])
         self.assertIn({"type": "BUY_ALLY_UNIT"}, res["sentPackets"])
         self.assertIn({"type": "USE_MEDKIT"}, res["sentPackets"])
         self.assertIn({"type": "REVIVE"}, res["sentPackets"])
@@ -795,7 +800,7 @@ class WebClientTests(unittest.TestCase):
         self.assertTrue(res["hasSpawn505"])
         self.assertTrue(res["prunedSpawn505"])
         self.assertTrue(res["allyBoughtPlayedCoin"])
-        self.assertIn({"type": "MOVE", "direction": "RIGHT"}, res["tilesArrowPkts"])
+        self.assertIn({"type": "MOVE", "direction": "RIGHT", "seq": 1}, res["tilesArrowPkts"])
 
         self.assertIn("VICTORY — ALL BASES CAPTURED!", res["winHeader"])
         self.assertIn("KILLS", res["winTableTexts"])
@@ -920,7 +925,8 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_4_3_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_4_4_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.4.3", self.html, "Stale v1.4.3 string still present in docs/index.html")
         self.assertNotIn("v1.4.2", self.html, "Stale v1.4.2 string still present in docs/index.html")
         self.assertNotIn("v1.3.11", self.html, "Stale v1.3.11 string still present in docs/index.html")
         self.assertNotIn("v1.3.10", self.html, "Stale v1.3.10 string still present in docs/index.html")
@@ -931,9 +937,9 @@ class WebClientTests(unittest.TestCase):
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.3</title>", self.html)
-        self.assertIn("WEB CLIENT v1.4.3", self.html)
-        self.assertIn("WEB CLIENT v1.4.3 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.4</title>", self.html)
+        self.assertIn("WEB CLIENT v1.4.4", self.html)
+        self.assertIn("WEB CLIENT v1.4.4 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
         self.assertIn('placeholder="MB2-XXXXXX"', self.html)
 
         res = _run_node_eval(
@@ -1032,7 +1038,7 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.4.3")
+        self.assertEqual(res["appVersion"], "v1.4.4")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 3.0, "MEDIUM": 4.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
@@ -1594,6 +1600,7 @@ class WebClientTests(unittest.TestCase):
                 "E-LVL: L1-L3/5 (3P)",
                 "BATCH: LAST 7 | NEXT 12.3s",
                 "E-AI: POI 8/12 | STR 5/50",
+                "NET: --MS [RELAY]",
             ],
         )
         self.assertTrue(res["openAfterF3"])
@@ -1614,6 +1621,7 @@ class WebClientTests(unittest.TestCase):
                 "TILES: E 24.6% | A 31.2%",
                 "ECON: 4.5Y/s | RED 9.8s",
                 "ENG: 1.23ms | V1-ASYM",
+                "NET: --MS [RELAY]",
             ],
         )
         self.assertTrue(res["pinnedHiddenAfterNone"])
@@ -3375,14 +3383,14 @@ class WebClientTests(unittest.TestCase):
               },
             });
 
-            // Fill predChain to 3 entries under lag, then press DOWN at the corner AND another RIGHT
+            // Fill pendingMoves to 3 entries under lag, then press DOWN at the corner AND another RIGHT
             sentPackets.length = 0;
             sendMove("RIGHT", 10.01);
             sendMove("RIGHT", 10.02);
             sendMove("RIGHT", 10.03);
-            const predLenFull = state.predChain.length;
-            sendMove("DOWN", 10.04);  // Corner turn while predChain.length === 3 AND server tile (2,2) has WALL_DOWN
-            sendMove("RIGHT", 10.05); // Another step while predChain is full
+            const predLenFull = state.pendingMoves.length;
+            sendMove("DOWN", 10.04);  // Corner turn while pendingMoves has 3 entries AND server tile (2,2) has WALL_DOWN
+            sendMove("RIGHT", 10.05); // Another step while pendingMoves is populated
             const sentMoves = sentPackets.filter((p) => p.type === "MOVE").map((p) => p.direction);
 
             // 2. Pulse flatPath cache: full 3-element pulse caches path; compact 2-element pulse resolves cached path & renders!
@@ -3453,6 +3461,454 @@ class WebClientTests(unittest.TestCase):
         self.assertTrue(res["prunedAfterFade"])
         self.assertTrue(res["clearedOnGameOver"])
         self.assertAlmostEqual(res["cameraFollowLerp"], 12.0, places=2)
+
+    def test_v1_4_4_webrtc_signaling_p2p_routing_and_silent_ws_fallback(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const createdPcs = [];
+            const dcSent = [];
+
+            class FakeRTCPeerConnection {
+              constructor(cfg) {
+                this.cfg = cfg;
+                this.localDesc = null;
+                this.remoteDesc = null;
+                this.addedCandidates = [];
+                this.closed = false;
+                this.connectionState = "new";
+                this.channels = [];
+                createdPcs.push(this);
+              }
+              createDataChannel(label, opts) {
+                const dc = {
+                  label,
+                  opts,
+                  readyState: "connecting",
+                  closed: false,
+                  send(raw) { dcSent.push(JSON.parse(raw)); },
+                  close() { this.closed = true; this.readyState = "closed"; },
+                };
+                this.channels.push(dc);
+                return dc;
+              }
+              async createOffer() {
+                return { type: "offer", sdp: "v=0\\r\\no=fake-offer" };
+              }
+              async setLocalDescription(desc) {
+                this.localDesc = desc;
+              }
+              async setRemoteDescription(desc) {
+                this.remoteDesc = desc;
+              }
+              async addIceCandidate(cand) {
+                if (cand.candidate === "bad-cand") throw new Error("invalid candidate");
+                this.addedCandidates.push(cand);
+              }
+              close() {
+                this.closed = true;
+                this.connectionState = "closed";
+              }
+            }
+
+            globalThis.RTCPeerConnection = FakeRTCPeerConnection;
+
+            // 1. Loopback connection skips WebRTC even when WELCOME has webrtc: true
+            state.isLoopbackConn = true;
+            state.transportMode = "LOCAL";
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MBL-127.0.0.1:8765-ABCDEF", webrtc: true });
+            const loopbackPcCount = createdPcs.length;
+            const loopbackMode = state.transportMode;
+
+            // 2. Relay connection with webrtc: true initiates offer + ICE signaling over WS
+            state.isLoopbackConn = false;
+            state.transportMode = "RELAY";
+            sentPackets.length = 0;
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB2-K7P9QM", webrtc: true });
+            await new Promise((r) => setTimeout(r, 0));
+
+            const pc = createdPcs[0];
+            const dc = pc ? pc.channels[0] : null;
+            const iceServers = pc ? pc.cfg.iceServers : null;
+            const dcLabel = dc ? dc.label : null;
+            const dcOrdered = dc ? dc.opts.ordered : null;
+            const offerPkt = sentPackets.find((p) => p.type === "RTC_OFFER");
+
+            // Emit local ICE candidate -> sent over WS
+            pc.onicecandidate({ candidate: { candidate: "candidate:1 1 udp 2122260223 1.2.3.4 5000 typ host", sdpMid: "0", sdpMLineIndex: 0 } });
+            const icePkt = sentPackets.find((p) => p.type === "RTC_ICE");
+
+            // Incoming RTC_ANSWER + valid & invalid RTC_ICE
+            handleServerPacket({ type: "RTC_ANSWER", sdp: "v=0\\r\\no=fake-answer", sdp_type: "answer" });
+            handleServerPacket({ type: "RTC_ICE", candidate: "candidate:2 1 udp 123 5.6.7.8 6000 typ srflx", sdpMid: "0", sdpMLineIndex: 0 });
+            handleServerPacket({ type: "RTC_ICE", candidate: "bad-cand", sdpMid: "0", sdpMLineIndex: 0 });
+            await new Promise((r) => setTimeout(r, 0));
+
+            // 3. Open DataChannel -> switches to P2P, routes game packets via DC and receives via DC
+            dc.readyState = "open";
+            dc.onopen();
+            const modeAfterOpen = state.transportMode;
+
+            sentPackets.length = 0;
+            dcSent.length = 0;
+            sendPacket({ type: "PING", t: 1000 });
+            const wsCountWhileP2P = sentPackets.length;
+            const dcCountWhileP2P = dcSent.length;
+
+            // Incoming PONG over DC updates rttMs
+            setNowSec(1.015); // 1015ms
+            dc.onmessage({ data: JSON.stringify({ type: "PONG", t: 1000 }) });
+            const rttViaDc = state.rttMs;
+
+            // 4. Close DataChannel -> silent fallback to RELAY with zero error banner & WS resumes
+            el.titleStatus.textContent = "";
+            dc.readyState = "closed";
+            dc.onclose();
+            const modeAfterClose = state.transportMode;
+            const errorBannerAfterClose = el.titleStatus.textContent;
+            const pcClosedAfterFallback = pc.closed;
+
+            sentPackets.length = 0;
+            dcSent.length = 0;
+            sendPacket({ type: "PING", t: 2000 });
+            const wsCountAfterFallback = sentPackets.length;
+            const dcCountAfterFallback = dcSent.length;
+
+            return {
+              loopbackPcCount,
+              loopbackMode,
+              iceServers,
+              dcLabel,
+              dcOrdered,
+              offerPkt,
+              icePkt,
+              remoteDesc: pc.remoteDesc,
+              addedCandidatesCount: pc.addedCandidates.length,
+              modeAfterOpen,
+              wsCountWhileP2P,
+              dcCountWhileP2P,
+              rttViaDc,
+              modeAfterClose,
+              errorBannerAfterClose,
+              pcClosedAfterFallback,
+              wsCountAfterFallback,
+              dcCountAfterFallback,
+            };
+            """,
+        )
+        self.assertEqual(res["loopbackPcCount"], 0)
+        self.assertEqual(res["loopbackMode"], "LOCAL")
+        self.assertEqual(
+            res["iceServers"],
+            [{"urls": ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"]}],
+        )
+        self.assertEqual(res["dcLabel"], "maze-battle")
+        self.assertTrue(res["dcOrdered"])
+        self.assertEqual(res["offerPkt"], {"type": "RTC_OFFER", "sdp": "v=0\r\no=fake-offer", "sdp_type": "offer"})
+        self.assertEqual(
+            res["icePkt"],
+            {
+                "type": "RTC_ICE",
+                "candidate": "candidate:1 1 udp 2122260223 1.2.3.4 5000 typ host",
+                "sdpMid": "0",
+                "sdpMLineIndex": 0,
+            },
+        )
+        self.assertEqual(res["remoteDesc"], {"type": "answer", "sdp": "v=0\r\no=fake-answer"})
+        self.assertEqual(res["addedCandidatesCount"], 1)
+        self.assertEqual(res["modeAfterOpen"], "P2P")
+        self.assertEqual(res["wsCountWhileP2P"], 0)
+        self.assertEqual(res["dcCountWhileP2P"], 1)
+        self.assertAlmostEqual(res["rttViaDc"], 15.0, places=2)
+        self.assertEqual(res["modeAfterClose"], "RELAY")
+        self.assertEqual(res["errorBannerAfterClose"], "")
+        self.assertTrue(res["pcClosedAfterFallback"])
+        self.assertEqual(res["wsCountAfterFallback"], 1)
+        self.assertEqual(res["dcCountAfterFallback"], 0)
+
+    def test_v1_4_4_ping_pong_ewma_and_net_dev_overlay(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const collectTexts = (node) => {
+              const out = [];
+              if (node.textContent) out.push(node.textContent);
+              for (const c of (node.children || [])) out.push(...collectTexts(c));
+              return out;
+            };
+
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            state.transportMode = "RELAY";
+            state.rttMs = null;
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB2-K7P9QM" });
+            state.devMode = true;
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Guest", slot: 0, x: 2, y: 2, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+
+            // Sample 1: 100ms -> rttMs = 100
+            setNowSec(2.100);
+            handleServerPacket({ type: "PONG", t: 2000 });
+            const rtt1 = state.rttMs;
+            const netLineRelay = collectTexts(el.gdDevPinned).find((t) => t.startsWith("NET:"));
+
+            // Sample 2: 40ms -> EWMA = 0.7 * 100 + 0.3 * 40 = 82
+            state.transportMode = "P2P";
+            setNowSec(4.040);
+            handleServerPacket({ type: "PONG", t: 4000 });
+            const rtt2 = state.rttMs;
+            const netLineP2p = collectTexts(el.gdDevPinned).find((t) => t.startsWith("NET:"));
+
+            return {
+              pingIntervalMs: PING_INTERVAL_MS,
+              rtt1,
+              rtt2,
+              netLineRelay,
+              netLineP2p,
+            };
+            """,
+        )
+        self.assertEqual(res["pingIntervalMs"], 2000)
+        self.assertAlmostEqual(res["rtt1"], 100.0, places=2)
+        self.assertAlmostEqual(res["rtt2"], 82.0, places=2)
+        self.assertEqual(res["netLineRelay"], "NET: 100MS [RELAY]")
+        self.assertEqual(res["netLineP2p"], "NET: 82MS [P2P]")
+
+    def test_v1_4_4_sequence_prediction_reconciliation_and_sub_tile_glide(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
+            // Block RIGHT from (4,2) so replay stops at (4,2) on wall collision
+            walls[2][4] = WALL_RIGHT;
+
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB2-K7P9QM" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_TILES,
+              grid_size: 12,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 120,
+              countdown_sec: 0,
+              initial_painted: [],
+              state: {
+                remaining_sec: 120,
+                elapsed_ms: 0,
+                players: [
+                  { player_id: "p1", username: "Local", slot: 0, x: 2, y: 2, last_move_seq: 0, score: 1 },
+                  { player_id: "p2", username: "Remote", slot: 1, x: 8, y: 8, last_move_seq: 0, score: 1 },
+                ],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 142,
+                events: [],
+              },
+            });
+
+            // Initialize visPlayerPos at (2,2)
+            drawMazeFrame();
+            const visInit = { ...state.visPlayerPos.get("p1") };
+
+            // Queue 3 RIGHT moves: (2,2)->(3,2)->(4,2) and 3rd hits WALL_RIGHT at (4,2), then DOWN -> (4,3)
+            sentPackets.length = 0;
+            setNowSec(10.05);
+            sendMove("RIGHT", 10.05); // seq 1
+            sendMove("RIGHT", 10.05); // seq 2
+            sendMove("RIGHT", 10.05); // seq 3 (blocked by wall at 4,2, still sent!)
+            sendMove("DOWN", 10.05);  // seq 4 -> (4,3)
+            const sentMovePkts = sentPackets.filter((p) => p.type === "MOVE");
+            const predBeforeAck = computePredictedLocalPos(localGamePlayer());
+
+            // Step 1 frame (dt=0.05s) -> visPlayerPos glides smoothly toward (4,3)
+            // Note: dist from (2,2) to (4,3) is sqrt(5) = 2.236 <= 2.5, so smooth glide applies!
+            setNowSec(10.10);
+            drawMazeFrame();
+            const visMid = { ...state.visPlayerPos.get("p1") };
+
+            // Server acknowledges seq 2 at authoritative (4,2); seq 3 & 4 remain pending -> predicted still (4,3)!
+            setNowSec(10.15);
+            applyStateUpdate({
+              players: [
+                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 2, last_move_seq: 2, score: 3 },
+                { player_id: "p2", username: "Remote", slot: 1, x: 8, y: 8, last_move_seq: 0, score: 1 },
+              ],
+              events: [],
+            }, false);
+            const pendingAfterAck2 = state.pendingMoves.map((m) => m.seq);
+            const predAfterAck2 = computePredictedLocalPos(localGamePlayer());
+
+            // Server acknowledges all (seq 4) at (4,3) -> pendingMoves becomes empty
+            setNowSec(10.20);
+            applyStateUpdate({
+              players: [
+                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: 4, score: 4 },
+                { player_id: "p2", username: "Remote", slot: 1, x: 8, y: 8, last_move_seq: 0, score: 1 },
+              ],
+              events: [],
+            }, false);
+            const pendingAfterAck4 = state.pendingMoves.length;
+
+            // Remote teleport > 2.5 tiles snaps immediately
+            state.gamePlayers[1].x = 1;
+            state.gamePlayers[1].y = 1;
+            setNowSec(10.25);
+            drawMazeFrame();
+            const remoteAfterSnap = { ...state.visPlayerPos.get("p2") };
+
+            // Pending queue caps at 16 without splicing oldest, and clears ALL when oldest exceeds 1500ms
+            sentPackets.length = 0;
+            const firstCapSeq = state.moveSeq + 1;
+            for (let i = 0; i < 20; i++) sendMove("LEFT", 10.25);
+            const cappedLen = state.pendingMoves.length;
+            const cappedFirstSeq = state.pendingMoves[0].seq;
+            const sentWhileCapped = sentPackets.filter((p) => p.type === "MOVE").length;
+            // Add a fresh move at 11.9s (would not expire on its own), but oldest at 10.25s is >1500ms old at 12.0s -> clears ALL
+            state.pendingMoves[state.pendingMoves.length - 1].sentAt = 11900;
+            setNowSec(12.0);
+            applyStateUpdate({
+              state_seq: 10,
+              players: [
+                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: 4, score: 4 },
+                { player_id: "p2", username: "Remote", slot: 1, x: 1, y: 1, last_move_seq: 0, score: 1 },
+              ],
+              events: [],
+            }, false);
+            const lenAfterStalePrune = state.pendingMoves.length;
+
+            // Out-of-order state_seq (9 <= 10) must be dropped cleanly
+            applyStateUpdate({
+              state_seq: 9,
+              players: [
+                { player_id: "p1", username: "Local", slot: 0, x: 0, y: 0, last_move_seq: 0, score: 999 },
+              ],
+              events: [],
+            }, false);
+            const xAfterStaleStateSeq = localGamePlayer().x;
+
+            // Escaped / knocked_out immediately clears pendingMoves
+            setNowSec(12.02);
+            sendMove("DOWN", 12.02);
+            applyStateUpdate({
+              state_seq: 11,
+              players: [
+                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: 4, escaped: true, score: 4 },
+              ],
+              events: [],
+            }, false);
+            const lenAfterEscaped = state.pendingMoves.length;
+            // Restore alive for camera follow check
+            applyStateUpdate({
+              state_seq: 12,
+              players: [
+                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: 4, escaped: false, score: 4 },
+              ],
+              events: [],
+            }, false);
+
+            // Camera follows predicted tile when zoomed & lock_player
+            state.cameraZoom = 2.0;
+            userSettings.smooth_follow = false;
+            state.cameraMode = "lock_player";
+            setNowSec(12.05);
+            sendMove("DOWN", 12.05); // predicted (4,4) while server still at (4,3)
+            drawMazeFrame();
+            const cam = state.lastCameraTransform;
+            const cellPx = cam.boardPx / cam.n;
+            const expectedCamY = cam.by + (4 + 0.5) * cellPx;
+
+            // GD mouse-aim uses predicted local (px, py) instead of raw server (x, y)
+            state.gamemode = MODE_GROUND;
+            state.cameraZoom = 1.0;
+            state.cameraMode = "full_maze";
+            state.gdLocalAimDir = "UP";
+            state.gdLastMouseClient = null;
+            // Server at (2, 5), predict 4 tiles RIGHT -> (6, 5)
+            state.pendingMoves = [];
+            state.gamePlayers = [{ player_id: "p1", username: "Local", slot: 0, x: 2, y: 5, last_move_seq: 0, hp: 100, knocked_out: false }];
+            drawMazeFrame();
+            const brGd = state.lastBoardRect;
+            const gdCell = brGd.boardPx / brGd.n;
+            sendMove("RIGHT", 12.10);
+            sendMove("RIGHT", 12.10);
+            sendMove("RIGHT", 12.10);
+            sendMove("RIGHT", 12.10); // predicted (6, 5)
+            // Place cursor at tile (4, 5): RIGHT of server (2,5), but LEFT of predicted (6,5)!
+            const cursorX = brGd.bx + (4 + 0.5) * gdCell;
+            const cursorY = brGd.by + (5 + 0.5) * gdCell;
+            dispatchWindowMouseMove(cursorX, cursorY);
+            const aimFromPredicted = state.gdLocalAimDir;
+
+            return {
+              visInit,
+              sentMovePkts,
+              predBeforeAck,
+              visMid,
+              pendingAfterAck2,
+              predAfterAck2,
+              pendingAfterAck4,
+              remoteAfterSnap,
+              cappedLen,
+              firstCapSeq,
+              cappedFirstSeq,
+              sentWhileCapped,
+              lenAfterStalePrune,
+              xAfterStaleStateSeq,
+              lenAfterEscaped,
+              camY: cam.camY,
+              expectedCamY,
+              aimFromPredicted,
+            };
+            """,
+        )
+        self.assertEqual(res["visInit"], {"x": 2, "y": 2})
+        self.assertEqual(
+            res["sentMovePkts"],
+            [
+                {"type": "MOVE", "direction": "RIGHT", "seq": 1},
+                {"type": "MOVE", "direction": "RIGHT", "seq": 2},
+                {"type": "MOVE", "direction": "RIGHT", "seq": 3},
+                {"type": "MOVE", "direction": "DOWN", "seq": 4},
+            ],
+        )
+        self.assertEqual(res["predBeforeAck"], [4, 3])
+        self.assertGreater(res["visMid"]["x"], 2.0)
+        self.assertLess(res["visMid"]["x"], 4.0)
+        self.assertGreater(res["visMid"]["y"], 2.0)
+        self.assertLess(res["visMid"]["y"], 3.0)
+        self.assertEqual(res["pendingAfterAck2"], [3, 4])
+        self.assertEqual(res["predAfterAck2"], [4, 3])
+        self.assertEqual(res["pendingAfterAck4"], 0)
+        self.assertEqual(res["remoteAfterSnap"], {"x": 1, "y": 1})
+        self.assertEqual(res["cappedLen"], 16)
+        self.assertEqual(res["cappedFirstSeq"], res["firstCapSeq"])
+        self.assertEqual(res["sentWhileCapped"], 20)
+        self.assertEqual(res["lenAfterStalePrune"], 0)
+        self.assertEqual(res["xAfterStaleStateSeq"], 4)
+        self.assertEqual(res["lenAfterEscaped"], 0)
+        self.assertAlmostEqual(res["camY"], res["expectedCamY"], places=2)
+        self.assertEqual(res["aimFromPredicted"], "LEFT")
 
 
 if __name__ == "__main__":

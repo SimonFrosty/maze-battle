@@ -30,6 +30,7 @@ class PlayerState:
     escape_ms: int | None = None
     move_tokens: float = 6.0
     last_move_at: float | None = None
+    last_move_seq: int = 0
 
 
 def bfs_distances(walls: list[list[int]], start: tuple[int, int]) -> dict[tuple[int, int], int]:
@@ -721,7 +722,13 @@ class MazeMatch:
         direction: str,
         now: float | None = None,
         enforce_cooldown: bool = False,
+        seq: int | None = None,
     ) -> list[dict[str, Any]]:
+        player = self._players_by_id.get(player_id)
+        if player is not None and isinstance(seq, int) and not isinstance(seq, bool) and seq > 0:
+            if seq <= player.last_move_seq:
+                return []
+            player.last_move_seq = seq
         if self.finished:
             return []
         self._sync_clock(now)
@@ -732,7 +739,6 @@ class MazeMatch:
             self.finish_reason = "TIME_UP"
             return []
 
-        player = self._players_by_id.get(player_id)
         delta = protocol.DIRECTIONS.get(direction)
         if player is None or delta is None or player.escaped:
             return []
@@ -863,6 +869,7 @@ class MazeMatch:
                     "score": p.score,
                     "escaped": p.escaped,
                     "escape_ms": p.escape_ms,
+                    "last_move_seq": p.last_move_seq,
                 }
                 for p in self.players
             ],
@@ -908,6 +915,7 @@ class MazeMatch:
                     "score": p.score,
                     "escaped": p.escaped,
                     "escape_ms": p.escape_ms,
+                    "last_move_seq": p.last_move_seq,
                 }
             )
         return {

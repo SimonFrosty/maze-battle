@@ -154,6 +154,7 @@ class GDPlayerState:
     revives: int = 0
     move_tokens: float = 6.0
     last_move_at: float | None = None
+    last_move_seq: int = 0
 
 
 @dataclass
@@ -1272,14 +1273,19 @@ class GroundDefenseMatch:
         direction: str,
         now: float | None = None,
         enforce_cooldown: bool = False,
+        seq: int | None = None,
     ) -> list[dict[str, Any]]:
+        player = self._players_by_id.get(player_id)
+        if player is not None and isinstance(seq, int) and not isinstance(seq, bool) and seq > 0:
+            if seq <= player.last_move_seq:
+                return []
+            player.last_move_seq = seq
         if self.finished:
             return []
         self._sync_clock(now)
         if self._countdown_remaining() > 0.0:
             return []
 
-        player = self._players_by_id.get(player_id)
         delta = protocol.DIRECTIONS.get(direction)
         if player is None or delta is None or player.knocked_out:
             return []
@@ -2001,6 +2007,7 @@ class GroundDefenseMatch:
                     "tiles_cleansed": p.tiles_cleansed,
                     "pois_captured": p.pois_captured,
                     "revives": p.revives,
+                    "last_move_seq": p.last_move_seq,
                 }
                 for p in self.players
             ],
