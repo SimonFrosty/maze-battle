@@ -525,6 +525,7 @@ class MazeMatch:
 
         self.width = self.height = int(self.settings["grid_size"])
         self.duration_sec = int(self.settings.get("duration_sec", 120))
+        self.takeover_tiles = bool(self.settings.get("takeover_tiles", False))
         self.maze_gen: str = self.settings.get("maze_gen", protocol.MAZE_GEN_V1)
         target_ratio = resolve_target_wall_ratio(self.settings, self.rng)
         self.walls = generate_maze(
@@ -672,7 +673,8 @@ class MazeMatch:
             return
         if self.gamemode == protocol.MODE_TILES:
             if (
-                self._unpainted_count() == 0
+                not self.takeover_tiles
+                and self._unpainted_count() == 0
                 and len(self.fruits) == 0
                 and self.waves_spawned >= self.max_waves
             ):
@@ -755,10 +757,27 @@ class MazeMatch:
         events: list[dict[str, Any]] = []
 
         if self.gamemode == protocol.MODE_TILES:
-            if (nx, ny) not in self.painted:
+            prev_slot = self.painted.get((nx, ny))
+            if prev_slot is None:
                 self.painted[(nx, ny)] = player.slot
                 player.score += 1
                 events.append({"kind": "TILE_PAINTED", "x": nx, "y": ny, "slot": player.slot})
+            elif self.takeover_tiles and prev_slot != player.slot:
+                self.painted[(nx, ny)] = player.slot
+                player.score += 1
+                for other in self.players:
+                    if other.slot == prev_slot:
+                        other.score = max(0, other.score - 1)
+                        break
+                events.append(
+                    {
+                        "kind": "TILE_PAINTED",
+                        "x": nx,
+                        "y": ny,
+                        "slot": player.slot,
+                        "prev_slot": prev_slot,
+                    }
+                )
 
             fid = self.fruits.pop((nx, ny), None)
             if fid is not None:
@@ -821,6 +840,7 @@ class MazeMatch:
             "start_tile": list(self.start_tile) if self.start_tile is not None else None,
             "exit_tile": list(self.exit_tile) if self.exit_tile is not None else None,
             "duration_sec": self.duration_sec,
+            "takeover_tiles": self.takeover_tiles,
             "countdown_sec": round(self._countdown_remaining(), 2),
             "initial_painted": [[x, y, slot] for (x, y), slot in self.painted.items()],
             "state": self.get_state_payload(),

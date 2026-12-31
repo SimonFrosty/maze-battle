@@ -2,21 +2,27 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 import protocol
+import settings_store
 import ui_app
 
 
 class HeadlessUIAppTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.app = ui_app.MazeBattleApp()
+        self._tmp_settings_dir = tempfile.TemporaryDirectory()
+        self._settings_file = Path(self._tmp_settings_dir.name) / "settings.json"
+        self.app = ui_app.MazeBattleApp(settings_path=self._settings_file)
 
     def tearDown(self) -> None:
         self.app.shutdown()
+        self._tmp_settings_dir.cleanup()
 
     def test_developer_key_sequence_unlocks_session_dev_mode(self) -> None:
         self.assertFalse(self.app.dev_mode)
@@ -1005,10 +1011,21 @@ class HeadlessUIAppTests(unittest.TestCase):
         for w, h in ((1120, 820), (840, 640)):
             self.app.win_w, self.app.win_h = w, h
             self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            self.app._lobby_settings_scroll_y = 0.0
             self.app.render_frame(1.2)
+            # Scroll to bottom when compact so all lower rows (NEUTRAL FLAGS presets) become visible
+            if self.app._lobby_settings_scroll_max > 0:
+                self.app._lobby_settings_scroll_y = self.app._lobby_settings_scroll_max
+                self.app.render_frame(1.25)
             cids = {c.cid for c in self.app.controls}
-            for expected_cid in ("set_gd_diff_easy", "set_gd_diff_medium", "set_gd_diff_hard", "set_gd_poi_m1", "set_gd_poi_p1"):
+            for expected_cid in ("set_gd_nf_low", "set_gd_nf_normal", "set_gd_nf_high"):
                 self.assertIn(expected_cid, cids, f"Missing {expected_cid} at {w}x{h}")
+            # Scroll back to top to verify DIFFICULTY buttons
+            self.app._lobby_settings_scroll_y = 0.0
+            self.app.render_frame(1.28)
+            cids_top = {c.cid for c in self.app.controls}
+            for expected_cid in ("set_gd_diff_easy", "set_gd_diff_medium", "set_gd_diff_hard"):
+                self.assertIn(expected_cid, cids_top, f"Missing {expected_cid} at {w}x{h}")
             self.assertNotIn("set_t_1", cids, "Ground Defense lobby must not show Match Timer")
             self.assertNotIn("set_respawn", cids, "Ground Defense lobby must not show Fruit Waves")
             start_btn = next(c for c in self.app.controls if c.cid == "btn_start_match")
@@ -1179,7 +1196,11 @@ class HeadlessUIAppTests(unittest.TestCase):
             self.assertFalse(board_r.colliderect(ally_btn.rect))
             self.assertFalse(board_r.colliderect(abort_btn.rect))
             self.assertFalse(board_r.colliderect(self.app._last_gd_squad_rect))
-            self.assertLessEqual(self.app._last_gd_squad_rect.bottom, med_btn.rect.top)
+            # Dual Shop now sits cleanly at bottom-left right beside the HP bar (above ABORT GAME)
+            self.assertGreater(med_btn.rect.left, self.app._last_gd_hp_bar_rect.right)
+            self.assertFalse(med_btn.rect.colliderect(self.app._last_gd_hp_bar_rect))
+            self.assertFalse(med_btn.rect.colliderect(abort_btn.rect))
+            self.assertFalse(ally_btn.rect.colliderect(abort_btn.rect))
             if w >= 1120:
                 self.assertGreaterEqual(self.app._last_gd_squad_rect.width, 260, f"SQUAD sidebar should scale up at {w}x{h}")
                 self.assertGreaterEqual(self.app._last_gd_hp_bar_rect.height, 210, f"HP bar should scale up at {w}x{h}")
@@ -1350,13 +1371,13 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(self.app.surface.get_at((u_cx, u_cy))[:3], gd_gfx.GD_ALLY_AI_FILL)
         self.assertEqual(self.app.surface.get_at((prev_cx, prev_cy))[:3], ui_app.FLOOR_BG)
 
-        # Rolling pulse wave: head (3,5) and trailing afterglow (4,5) are brighter green than base, while (7,5) stays GREEN_BASE
+        # Rolling pulse wave: head (3,5) and trailing afterglow (4,5) are brighter green than base, while (7,5) (inside POI) does not pulse
         head_px = self.app.surface.get_at((bx + edges[3] + 6, by + edges[5] + 6))[:3]
         trail_px = self.app.surface.get_at((bx + edges[4] + 6, by + edges[5] + 6))[:3]
         base_px = self.app.surface.get_at((bx + edges[7] + 6, by + edges[5] + 6))[:3]
         self.assertGreater(head_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 40)
         self.assertGreater(trail_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 20)
-        self.assertEqual(base_px, gd_gfx.GD_ENEMY_GREEN_BASE)
+        self.assertLess(base_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 45)
 
         # 3. Dual Shop gating: 80Y + 1R -> Medkit (needs 50Y) ENABLED, Buy Ally (needs 120Y) DISABLED
         med_btn = next(c for c in self.app.controls if c.cid == "btn_medkit")
@@ -1424,7 +1445,7 @@ class HeadlessUIAppTests(unittest.TestCase):
             enemy_tiles.append([x, 5])
 
         # 3x3 POI at (1, 5) covers x=0..2; 5x5 center POI at (6, 5) covers x=4..8; x=3 and x=9..11 are outside POI zones.
-        # EASY speed = 2.5 tiles/sec, 11 steps -> est_dur = 4.4s.
+        # EASY speed = 3.0 tiles/sec, 11 steps -> est_dur = 11 / 3.0 = 3.6667s.
         self.app._handle_game_start(
             {
                 "type": "GAME_START",
@@ -1462,32 +1483,32 @@ class HeadlessUIAppTests(unittest.TestCase):
             },
             now=10.0,
         )
-        # dt=0.8s at 2.5 tiles/sec -> head at x=2 (inside 3x3 POI zone) -> HIDDEN (stays GREEN_BASE)
-        self.app.render_frame(10.8)
+        # dt=0.67s at 3.0 tiles/sec -> head at x=2.01 (inside 3x3 POI zone) -> HIDDEN (no pulse peak inside POI)
+        self.app.render_frame(10.67)
         bx, by, board_px = self.app._last_board_rect
         edges = [round(i * board_px / 12) for i in range(13)]
-        self.assertEqual(self.app.surface.get_at((bx + edges[2] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+        self.assertLess(self.app.surface.get_at((bx + edges[2] + 6, by + edges[5] + 6))[:3][1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 45)
 
-        # dt=1.26s -> head at x=3.15 (just exited 3x3 POI zone, peak glow=1.0 & swell~1.12x) -> x=3 glows & bulges above row 5, x=2 stays BASE
-        self.app.render_frame(11.26)
+        # dt=1.05s at 3.0 tiles/sec -> head at x=3.15 (just exited 3x3 POI zone, peak glow=1.0 & swell~1.12x)
+        self.app.render_frame(11.05)
         x3_px = self.app.surface.get_at((bx + edges[3] + 6, by + edges[5] + 6))[:3]
         self.assertGreater(x3_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 60)
         # Verify 1.12x swell overflows at least 1px above row 5 into empty FLOOR_BG row 4
         above_x3 = self.app.surface.get_at((bx + (edges[3] + edges[4]) // 2, by + edges[5] - 2))[:3]
         self.assertGreater(above_x3[1], ui_app.FLOOR_BG[1] + 50, "Expected 1.12x swelled pulse tile to bulge above cell border")
-        self.assertEqual(self.app.surface.get_at((bx + edges[2] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+        self.assertLess(self.app.surface.get_at((bx + edges[2] + 6, by + edges[5] + 6))[:3][1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 45)
 
-        # dt=2.0s -> head at x=5 (inside 5x5 center POI zone) -> HIDDEN (stays GREEN_BASE)
-        self.app.render_frame(12.0)
-        self.assertEqual(self.app.surface.get_at((bx + edges[5] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+        # dt=1.67s at 3.0 tiles/sec -> head at x=5.01 (inside 5x5 center POI zone) -> HIDDEN
+        self.app.render_frame(11.67)
+        self.assertLess(self.app.surface.get_at((bx + edges[5] + 6, by + edges[5] + 6))[:3][1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 45)
 
-        # dt=4.08s -> head at x=10.2 (exited 5x5 center POI zone) -> x=10 peaks & x=9 has trailing afterglow, x=8 (in POI) stays BASE
-        self.app.render_frame(14.08)
+        # dt=3.40s at 3.0 tiles/sec -> head at x=10.2 (exited 5x5 center POI zone) -> x=10 peaks & x=9 has trailing afterglow, x=8 (in POI) stays non-pulsing
+        self.app.render_frame(13.40)
         x10_px = self.app.surface.get_at((bx + edges[10] + 6, by + edges[5] + 6))[:3]
         x9_px = self.app.surface.get_at((bx + edges[9] + 6, by + edges[5] + 6))[:3]
         self.assertGreater(x10_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 60)
         self.assertGreater(x9_px[1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 25)
-        self.assertEqual(self.app.surface.get_at((bx + edges[8] + 6, by + edges[5] + 6))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+        self.assertLess(self.app.surface.get_at((bx + edges[8] + 6, by + edges[5] + 6))[:3][1], gd_gfx.GD_ENEMY_GREEN_BASE[1] + 45)
 
     def test_uniform_poi_flag_icon_size_across_alternating_cell_widths(self) -> None:
         import pygame
@@ -2556,7 +2577,12 @@ class HeadlessUIAppTests(unittest.TestCase):
         for w, h in ((840, 640), (1280, 720)):
             self.app.win_w, self.app.win_h = w, h
             self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            self.app._lobby_settings_scroll_y = 0.0
             self.app.render_frame(1.2)
+            # Scroll down if Match Settings overflows vertically so MAZE GEN is visible
+            if next((c for c in self.app.controls if c.cid == "btn_maze_gen_v1"), None) is None and self.app._lobby_settings_scroll_max > 0:
+                self.app._scroll_lobby_settings(self.app._lobby_settings_scroll_max * 0.5)
+                self.app.render_frame(1.25)
             v1_btn = next((c for c in self.app.controls if c.cid == "btn_maze_gen_v1"), None)
             v2_btn = next((c for c in self.app.controls if c.cid == "btn_maze_gen_v2"), None)
             self.assertIsNotNone(v1_btn, f"Missing btn_maze_gen_v1 at {w}x{h}")
@@ -2581,7 +2607,11 @@ class HeadlessUIAppTests(unittest.TestCase):
             for w, h in ((840, 640), (1280, 720)):
                 self.app.win_w, self.app.win_h = w, h
                 self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+                self.app._lobby_settings_scroll_y = 0.0
                 self.app.render_frame(1.6)
+                if "btn_maze_gen_v1" not in {c.cid for c in self.app.controls} and self.app._lobby_settings_scroll_max > 0:
+                    self.app._scroll_lobby_settings(self.app._lobby_settings_scroll_max)
+                    self.app.render_frame(1.65)
                 cids_gm = {c.cid for c in self.app.controls}
                 self.assertIn("btn_maze_gen_v1", cids_gm, f"Missing btn_maze_gen_v1 in {target_gm} at {w}x{h}")
                 self.assertIn("btn_maze_gen_v2", cids_gm, f"Missing btn_maze_gen_v2 in {target_gm} at {w}x{h}")
@@ -3206,6 +3236,681 @@ class HeadlessUIAppTests(unittest.TestCase):
         fb_copy_btn = next(c for c in self.app.controls if c.cid == "btn_copy_code")
         self.assertLess(fb_code_rect.right, fb_pill_rect.left)
         self.assertFalse(fb_code_rect.colliderect(fb_copy_btn.rect))
+
+    def test_v140_gd_hazard_stripes_tile_grow_assassin_star_and_sfx(self) -> None:
+        import pygame
+        import ui_gd_render as gd_gfx
+
+        played: list[str] = []
+        self.app.sfx.play = lambda name, volume_scale=1.0: played.append(name)  # type: ignore[method-assign]
+        self.app.local_player_id = "p1"
+        n = 12
+        walls = [[0] * n for _ in range(n)]
+        # Wall running through 3x3 POI zone at (2, 2) on cell (1, 2) (clear of center flag/bar)
+        walls[2][1] |= protocol.WALL_UP
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": n,
+                "walls": walls,
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [
+                        {"id": 0, "x": 2, "y": 2, "span": 3, "is_center": False, "owner": "ALLY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
+                        {"id": 1, "x": 8, "y": 2, "span": 3, "is_center": False, "owner": "NEUTRAL", "hp": 100.0, "capture_progress": 50.0, "capturing_team": "ENEMY"},
+                    ],
+                    "ally_tiles": [],
+                    "enemy_tiles": [[5, 8]],  # initial enemy tile -> must NOT animate grow!
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Host", "slot": 0, "x": 0, "y": 0, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {"units": []},
+                },
+            },
+            now=10.0,
+        )
+        # Initial GAME_START enemy tiles must NOT trigger tile-grow
+        self.assertEqual(self.app._gd_tile_grow, {})
+        played.clear()
+
+        # ASSASSIN_SPAWNED targeting a DIFFERENT player must stay SILENT locally
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 150,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [{"kind": "ASSASSIN_SPAWNED", "poi_id": 1, "target_poi_id": 0, "target_player_id": "p2"}],
+                "gd": {},
+            },
+            now=10.8,
+        )
+        self.assertNotIn("assassin_spawn", played)
+
+        # STATE_UPDATE adds new enemy tile (6, 8), spawns Enemy Assassin (u[8] == 1) at (6, 5), and emits ASSASSIN_SPAWNED for local player p1
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 200,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [{"kind": "ASSASSIN_SPAWNED", "poi_id": 1, "target_poi_id": 0, "target_player_id": "p1"}],
+                "gd": {
+                    "enemy_added": [[6, 8]],
+                    "units": [[901, 1, 2, 6, 5, 6, 5, 2.5, protocol.GD_UNIT_KIND_ASSASSIN]],
+                },
+            },
+            now=11.0,
+        )
+        self.assertIn("assassin_spawn", played)
+        self.assertIn((6, 8), self.app._gd_tile_grow)
+        self.assertNotIn((5, 8), self.app._gd_tile_grow)
+        self.assertAlmostEqual(gd_gfx.GD_ASSASSIN_INNER_SHARPNESS, 0.36, places=2)
+
+        # Render at dt = 0.04s after tile added: growing tile (6, 8) center is green while corner stays FLOOR_BG
+        self.app.render_frame(11.04)
+        bx, by, board_px = self.app._last_board_rect
+        edges = [round(i * board_px / n) for i in range(n + 1)]
+        grow_cx = bx + (edges[6] + edges[7]) // 2
+        grow_cy = by + (edges[8] + edges[9]) // 2
+        self.assertEqual(self.app.surface.get_at((grow_cx, grow_cy))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+        self.assertEqual(self.app.surface.get_at((bx + edges[6] + 3, by + edges[8] + 3))[:3], ui_app.FLOOR_BG)
+
+        # Hazard-stripe POI at (2, 2): crisp white wall on top of stripes, NO bright cyan solid square border on outer rim
+        wall_px = self.app.surface.get_at((bx + (edges[1] + edges[2]) // 2, by + edges[2]))[:3]
+        self.assertEqual(wall_px, ui_app.WALL_WHITE)
+        zone_colors_t1 = {
+            self.app.surface.get_at((bx + edges[1] + dx, by + edges[1] + 8))[:3]
+            for dx in range(4, min(40, edges[4] - edges[1] - 4), 2)
+        }
+        self.assertGreater(len(zone_colors_t1), 1, "Hazard-stripe POI should alternate colored stripes and gaps")
+
+        # Bottom-to-top capture fill on Neutral POI (8, 2) at 50% ENEMY capture: bottom half has green tint > top half
+        top_poi_g = sum(self.app.surface.get_at((bx + edges[7] + dx, by + edges[1] + 8))[1] for dx in range(6, 36, 3))
+        bot_poi_g = sum(self.app.surface.get_at((bx + edges[7] + dx, by + edges[4] - 8))[1] for dx in range(6, 36, 3))
+        self.assertGreater(bot_poi_g, top_poi_g, "Capturing team bottom-to-top fill should tint bottom half green")
+
+        # Render past grow duration (0.40s) + unit spawn duration (0.583s) at t=11.70
+        self.app.render_frame(11.70)
+        self.assertNotIn((6, 8), self.app._gd_tile_grow)
+        self.assertEqual(self.app.surface.get_at((bx + edges[6] + 3, by + edges[8] + 3))[:3], gd_gfx.GD_ENEMY_GREEN_BASE)
+
+        # Enemy Assassin 4-pointed star at (6, 5): center is green fill (46, 204, 113) — NO white core!
+        acx = bx + (edges[6] + edges[7]) // 2
+        acy = by + (edges[5] + edges[6]) // 2
+        self.assertEqual(self.app.surface.get_at((acx, acy))[:3], gd_gfx.GD_ASSASSIN_FILL)
+        # Verify red outline exists on star cardinal spike and no pure white core pixels
+        cell_px = board_px / n
+        outer_r = int(round(max(4, int(round(cell_px * 0.34))) * gd_gfx.GD_ASSASSIN_SIZE_SCALE))
+        spike_colors = [
+            self.app.surface.get_at((acx, acy - dy))[:3]
+            for dy in range(max(1, outer_r - 3), outer_r + 3)
+        ]
+        self.assertIn(gd_gfx.GD_ASSASSIN_RIM, spike_colors)
+
+    def test_v140_settings_modal_tabs_rebind_persistence_audio_and_esc_isolation(self) -> None:
+        import pygame
+
+        # 1. Open Settings from Title screen via [ SETTINGS ] button
+        self.app.render_frame(1.0)
+        set_btn = next((c for c in self.app.controls if c.cid == "btn_settings"), None)
+        self.assertIsNotNone(set_btn)
+        assert set_btn is not None
+        self.app._handle_mouse_click(set_btn.rect.center)
+        self.assertTrue(self.app._settings_open)
+
+        # Capture all drawn texts across all 3 tabs to verify ZERO removed clutter strings
+        all_drawn: list[str] = []
+        orig_draw_text = self.app._draw_text
+
+        def _cap(text: str, *args, **kwargs):
+            all_drawn.append(text)
+            return orig_draw_text(text, *args, **kwargs)
+
+        self.app._draw_text = _cap  # type: ignore[method-assign]
+
+        # Tab 1: AUDIO — click Mute, Test SFX, verify EFFECTIVE OUTPUT readout
+        self.app.render_frame(1.1)
+        self.assertIn("EFFECTIVE OUTPUT: 100%", all_drawn)
+        mute_btn = next(c for c in self.app.controls if c.cid == "btn_set_mute")
+        self.app._handle_mouse_click(mute_btn.rect.center)
+        self.app.render_frame(1.2)
+        self.assertIn("EFFECTIVE OUTPUT: 0%", all_drawn)
+        self.assertAlmostEqual(self.app.sfx._gain, 0.0, places=3)
+        # Unmute & set master volume to 50%
+        mute_btn = next(c for c in self.app.controls if c.cid == "btn_set_mute")
+        self.app._handle_mouse_click(mute_btn.rect.center)
+        self.app._settings_draft["audio"]["master_volume"] = 50
+        test_btn = next(c for c in self.app.controls if c.cid == "btn_set_test_sfx")
+        self.app._handle_mouse_click(test_btn.rect.center)
+        self.assertAlmostEqual(self.app.sfx._gain, 0.5, places=3)
+
+        # Tab 2: CONTROLS — rebind camera_mode -> C and move_up -> I, verify conflict highlight
+        tab_ctrl = next(c for c in self.app.controls if c.cid == "btn_set_tab_controls")
+        self.app._handle_mouse_click(tab_ctrl.rect.center)
+        self.app.render_frame(1.3)
+        cam_rebind = next(c for c in self.app.controls if c.cid == "btn_rebind_camera_mode")
+        self.app._handle_mouse_click(cam_rebind.rect.center)
+        self.assertEqual(self.app._settings_rebind_action, "camera_mode")
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_c, mod=0, unicode="c"), now=1.35)
+        self.assertEqual(self.app._settings_draft["controls"]["camera_mode"], "C")
+
+        up_rebind = next(c for c in self.app.controls if c.cid == "btn_rebind_move_up")
+        self.app._handle_mouse_click(up_rebind.rect.center)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_i, mod=0, unicode="i"), now=1.40)
+        self.assertEqual(self.app._settings_draft["controls"]["move_up"], "I")
+
+        # Tab 3: CAMERA & DISPLAY — select 115% font scale & smooth follow OFF
+        tab_cam = next(c for c in self.app.controls if c.cid == "btn_set_tab_camera")
+        self.app._handle_mouse_click(tab_cam.rect.center)
+        self.app.render_frame(1.45)
+        f115 = next(c for c in self.app.controls if c.cid == "btn_set_font_115")
+        self.app._handle_mouse_click(f115.rect.center)
+        smooth_off = next(c for c in self.app.controls if c.cid == "btn_set_smooth_off")
+        self.app._handle_mouse_click(smooth_off.rect.center)
+        self.app.render_frame(1.50)
+
+        joined_upper = "\n".join(all_drawn).upper()
+        for forbidden in ("DEV CONSOLE", "REAL-TIME WEB AUDIO SYNTH", "AFFECTS ARENA VIEWPORT", "SILKSCREEN 400 REGULAR"):
+            self.assertNotIn(forbidden, joined_upper, f"Forbidden clutter string rendered in Settings: {forbidden!r}")
+
+        # Apply & Back persists to settings.json
+        apply_btn = next(c for c in self.app.controls if c.cid == "btn_set_apply")
+        self.app._handle_mouse_click(apply_btn.rect.center)
+        self.assertFalse(self.app._settings_open)
+        persisted = settings_store.load_settings(self._settings_file)
+        self.assertEqual(persisted["audio"]["master_volume"], 50)
+        self.assertEqual(persisted["controls"]["camera_mode"], "C")
+        self.assertEqual(persisted["controls"]["move_up"], "I")
+        self.assertEqual(persisted["display"]["font_scale"], 115)
+        self.assertFalse(persisted["camera"]["smooth_follow"])
+
+        # 2. Verify Settings opens in Lobby and In-Game, rebound keys work live, and single ESC closes modal without leaving match!
+        moves: list[str] = []
+
+        class StubClient:
+            def send_move(self, direction: str) -> None:
+                moves.append(direction)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubClient()
+        self.app.local_player_id = "p1"
+        self.app._handle_lobby_state(
+            {
+                "type": "LOBBY_STATE",
+                "room_code": "MB2-7K9P2Q",
+                "players": [{"player_id": "p1", "username": "Host", "slot": 0, "is_host": True}],
+                "settings": protocol.default_lobby_settings(),
+                "dev_mode": False,
+            }
+        )
+        self.app.render_frame(2.0)
+        self.assertIsNotNone(next((c for c in self.app.controls if c.cid == "btn_settings"), None))
+
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 120,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 120.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Host", "slot": 0, "x": 5, "y": 5, "score": 1, "escaped": False, "escape_ms": None}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 99,
+                    "events": [],
+                },
+            },
+            now=3.0,
+        )
+        self.app.render_frame(3.1)
+        # Rebound move_up='I' sends UP, rebound camera_mode='C' toggles camera mode
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_i, mod=0, unicode="i"), now=3.2)
+        self.assertEqual(moves, ["UP"])
+        self.assertEqual(self.app._cam_mode, "lock_player")
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_c, mod=0, unicode="c"), now=3.3)
+        self.assertEqual(self.app._cam_mode, "full_maze")
+
+        # Open Settings in-game -> single ESC closes Settings WITHOUT leaving match or arming leave confirm
+        set_btn = next(c for c in self.app.controls if c.cid == "btn_settings")
+        self.app._handle_mouse_click(set_btn.rect.center)
+        self.assertTrue(self.app._settings_open)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0, unicode="\x1b"), now=3.4)
+        self.assertFalse(self.app._settings_open)
+        self.assertEqual(self.app.screen, "GAME")
+        self.assertEqual(self.app._esc_confirm_until, 0.0)
+
+    def test_v140_camera_zoom_player_lock_minimap_and_zoomed_mouse_aim(self) -> None:
+        import pygame
+
+        aims: list[str] = []
+
+        class StubGDClient:
+            def send_aim(self, direction: str) -> None:
+                aims.append(direction)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubGDClient()
+        self.app.local_player_id = "p1"
+        n = 20
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": n,
+                "walls": [[0] * n for _ in range(n)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [{"id": 0, "x": 2, "y": 2, "span": 3, "is_center": False, "owner": "ALLY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None}],
+                    "ally_tiles": [[1, 1], [2, 1]],
+                    "enemy_tiles": [[15, 15]],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Alpha", "slot": 0, "x": 1, "y": 1, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                },
+            },
+            now=5.0,
+        )
+        # Default 1.0x: minimap hidden, viewport equals centered board rect
+        self.app.render_frame(5.0)
+        self.assertEqual(self.app._last_minimap_rect.width, 0)
+        bx0, by0, bpx0 = self.app._last_board_rect
+        self.assertEqual(self.app._last_viewport_rect, pygame.Rect(bx0, by0, bpx0, bpx0))
+
+        # Scroll up via MOUSEWHEEL twice (1.0 -> 1.25 -> 1.50 > 1.4x) -> full-viewport zoomed board + bottom-right minimap!
+        pygame.event.clear()
+        pygame.event.post(pygame.event.Event(pygame.MOUSEWHEEL, x=0, y=1))
+        pygame.event.post(pygame.event.Event(pygame.MOUSEWHEEL, x=0, y=1))
+        self.app._process_pygame_events(now=5.1)
+        self.assertAlmostEqual(self.app._cam_zoom, 1.5, places=2)
+        self.app.render_frame(5.1)
+        vp = self.app._last_viewport_rect
+        self.assertEqual(vp.left, 0)
+        self.assertEqual(vp.width, self.app.win_w)
+        self.assertEqual(vp.bottom, self.app.win_h)
+        self.assertGreater(self.app._last_minimap_rect.width, 60)
+        self.assertTrue(vp.contains(self.app._last_minimap_rect))
+        # Minimap is at bottom-right (below SQUAD); Shop is at bottom-left beside HP bar
+        self.assertGreaterEqual(self.app._last_minimap_rect.right, self.app.win_w - 20)
+        self.assertGreaterEqual(self.app._last_minimap_rect.bottom, self.app.win_h - 20)
+        self.assertGreaterEqual(self.app._last_minimap_rect.top, self.app._last_gd_squad_rect.bottom)
+        self.assertGreater(self.app._last_gd_medkit_rect.left, self.app._last_gd_hp_bar_rect.right)
+        self.assertLess(self.app._last_gd_ally_btn_rect.right, self.app.win_w // 2)
+
+        # True Center at corner (1, 1) with zoom=2.5x: player renders at dead-center of FULL viewport!
+        self.app._cam_zoom = 2.5
+        self.app.render_frame(5.2)
+        vp = self.app._last_viewport_rect
+        draw_bx, draw_by, scaled_px, eff_z = self.app._last_cam_transform
+        self.assertAlmostEqual(eff_z, 2.5, places=2)
+        edges = [round(i * scaled_px / n) for i in range(n + 1)]
+        p_screen_x = draw_bx + (edges[1] + edges[2]) // 2
+        p_screen_y = draw_by + (edges[1] + edges[2]) // 2
+        self.assertLessEqual(abs(p_screen_x - vp.centerx), 2, "True Center must place corner player at full viewport center X")
+        self.assertLessEqual(abs(p_screen_y - vp.centery), 2, "True Center must place corner player at full viewport center Y")
+
+        # Mouse aim at 2.5x zoom works relative to zoomed screen center (NOT unzoomed corner!)
+        aims.clear()
+        self.app._gd_local_aim_dir = "RIGHT"
+        self.app._handle_mouse_motion((vp.centerx - 80, vp.centery), now=5.3)
+        self.assertEqual(self.app._gd_local_aim_dir, "LEFT")
+        self.assertEqual(aims, ["LEFT"])
+
+        # Press F to toggle to full_maze -> effective zoom becomes 1.0x and minimap hides
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_f, mod=0, unicode="f"), now=5.4)
+        self.assertEqual(self.app._cam_mode, "full_maze")
+        self.app.render_frame(5.4)
+        self.assertAlmostEqual(self.app._last_cam_transform[3], 1.0, places=2)
+        self.assertEqual(self.app._last_minimap_rect.width, 0)
+
+        # Toggle back to lock_player with F, then press 0 -> resets zoom to 1.0x
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_f, mod=0, unicode="f"), now=5.5)
+        self.assertEqual(self.app._cam_mode, "lock_player")
+        self.assertGreater(self.app._cam_zoom, 1.4)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_0, mod=0, unicode="0"), now=5.6)
+        self.assertAlmostEqual(self.app._cam_zoom, 1.0, places=2)
+
+    def test_v140_lobby_takeover_tiles_toggle_and_restyled_layout_at_840x640(self) -> None:
+        import pygame
+
+        sent_updates: list[dict] = []
+
+        class StubHostClient:
+            def send_update_settings(self, settings: dict, dev_mode: bool = False) -> None:
+                sent_updates.append(dict(settings))
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubHostClient()
+        self.app.is_host = True
+        self.app.dev_mode = True
+        self.app.local_player_id = "p1"
+        self.app._font_scale_pct = 130  # stress-test max font scale at 840x640
+        players = [
+            {"player_id": "p1", "username": "HostOne", "slot": 0, "is_host": True},
+            {"player_id": "p2", "username": "GuestTwo", "slot": 1, "is_host": False},
+        ]
+        full_tiles = protocol.validate_lobby_settings(
+            {
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 30,
+                "density_mode": protocol.DENSITY_CUSTOM,
+                "custom_density": 40,
+                "duration_sec": 180,
+                "respawn_fruits": True,
+                "respawn_interval_sec": 20,
+                "fruits_per_wave": 2,
+                "takeover_tiles": False,
+            },
+            dev_mode=True,
+        )
+        self.app._handle_lobby_state(
+            {
+                "type": "LOBBY_STATE",
+                "room_code": "MB2-7K9P2Q",
+                "local_room_code": "MBL-127.0.0.1:8765-ABCDEF1234567890",
+                "tunnel_active": True,
+                "players": players,
+                "settings": full_tiles,
+                "dev_mode": True,
+            }
+        )
+
+        for w, h in ((840, 640), (1120, 820)):
+            self.app.win_w, self.app.win_h = w, h
+            self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            self.app._lobby_settings_scroll_y = 0.0
+            self.app.render_frame(1.0)
+            self.assertGreater(self.app._lobby_settings_scroll_max, 0.0, f"2x spaced Match Settings should scroll at {w}x{h}")
+            # Scroll via MOUSEWHEEL while hovering over Match Settings viewport
+            self.app.mouse_pos = self.app._lobby_settings_viewport_rect.center
+            pygame.event.clear()
+            for _ in range(12):
+                pygame.event.post(pygame.event.Event(pygame.MOUSEWHEEL, x=0, y=-1))
+            self.app._process_pygame_events(now=1.05)
+            self.assertGreater(self.app._lobby_settings_scroll_y, 0.0)
+            # Scroll to reveal TAKE OVER TILES row
+            self.app._lobby_settings_scroll_y = min(self.app._lobby_settings_scroll_max, self.app._lobby_settings_scroll_y)
+            self.app.render_frame(1.1)
+            if next((c for c in self.app.controls if c.cid == "set_takeover_off"), None) is None:
+                self.app._lobby_settings_scroll_y = self.app._lobby_settings_scroll_max * 0.65
+                self.app.render_frame(1.15)
+            off_btn = next((c for c in self.app.controls if c.cid == "set_takeover_off"), None)
+            on_btn = next((c for c in self.app.controls if c.cid == "set_takeover_on"), None)
+            self.assertIsNotNone(off_btn, f"Missing set_takeover_off at {w}x{h}")
+            self.assertIsNotNone(on_btn, f"Missing set_takeover_on at {w}x{h}")
+            settings_ctrls = [c for c in self.app.controls if c.cid.startswith("set_") or c.cid.startswith("btn_maze_gen_")]
+            for i, c1 in enumerate(settings_ctrls):
+                self.assertLessEqual(c1.rect.bottom, h - 80, f"{c1.cid} overflows settings panel at {w}x{h}")
+                for c2 in settings_ctrls[i + 1 :]:
+                    self.assertFalse(c1.rect.colliderect(c2.rect), f"{c1.cid} overlaps {c2.cid} at {w}x{h}")
+
+        # Clicking [ ON ] updates takeover_tiles=True and broadcasts via send_update_settings
+        on_btn = next(c for c in self.app.controls if c.cid == "set_takeover_on")
+        self.app._handle_mouse_click(on_btn.rect.center)
+        self.assertTrue(self.app.lobby_settings["takeover_tiles"])
+        self.assertTrue(sent_updates[-1]["takeover_tiles"])
+
+        # Clicking [ OFF ] resets takeover_tiles=False
+        off_btn = next(c for c in self.app.controls if c.cid == "set_takeover_off")
+        self.app._handle_mouse_click(off_btn.rect.center)
+        self.assertFalse(self.app.lobby_settings["takeover_tiles"])
+        self.assertFalse(sent_updates[-1]["takeover_tiles"])
+
+        # Ground Defense shows NEUTRAL FLAGS presets (LOW / NORMAL / HIGH) with live dynamic counts for Maze Size
+        self.app._update_setting(gamemode=protocol.MODE_GROUND, grid_size=35)
+        self.app._lobby_settings_scroll_y = 0.0
+        drawn_gd: list[str] = []
+        orig_draw = self.app._draw_text
+        self.app._draw_text = lambda text, *a, **kw: (drawn_gd.append(text), orig_draw(text, *a, **kw))[1]  # type: ignore[method-assign]
+        self.app.render_frame(1.4)
+        if self.app._lobby_settings_scroll_max > 0:
+            self.app._lobby_settings_scroll_y = self.app._lobby_settings_scroll_max
+            drawn_gd.clear()
+            self.app.render_frame(1.45)
+        self.assertIn("NEUTRAL FLAGS:", drawn_gd)
+        self.assertIn("LOW (4)", drawn_gd)
+        self.assertIn("NORMAL (6)", drawn_gd)
+        self.assertIn("HIGH (8)", drawn_gd)
+        high_btn = next(c for c in self.app.controls if c.cid == "set_gd_nf_high")
+        self.app._handle_mouse_click(high_btn.rect.center)
+        self.assertEqual(self.app.lobby_settings["gd_neutral_preset"], protocol.GD_NEUTRAL_HIGH)
+        self.assertEqual(self.app.lobby_settings["gd_neutral_pois"], 8)
+
+        # Changing Maze Size to 50 dynamically updates preset counts to 6/9/12 and active gd_neutral_pois to 12!
+        self.app._update_setting(grid_size=50)
+        self.assertEqual(self.app.lobby_settings["gd_neutral_pois"], 12)
+        drawn_gd.clear()
+        self.app.render_frame(1.48)
+        self.assertTrue(any("LOW (6)" in t for t in drawn_gd))
+        self.assertTrue(any("NORMAL (9)" in t for t in drawn_gd))
+        self.assertTrue(any("HIGH (12)" in t for t in drawn_gd))
+        self.app._draw_text = orig_draw  # type: ignore[method-assign]
+
+        # Escape Master & Ground Defense hide TAKE OVER TILES buttons
+        for gm in (protocol.MODE_ESCAPE, protocol.MODE_GROUND):
+            self.app._update_setting(gamemode=gm)
+            self.app.render_frame(1.5)
+            cids = {c.cid for c in self.app.controls}
+            self.assertNotIn("set_takeover_on", cids)
+            self.assertNotIn("set_takeover_off", cids)
+
+    def test_v140_review_fixes_no_phantom_ally_tile_cancelable_reset_and_dirty_dedup(self) -> None:
+        import pygame
+        import ui_gd_render as gd_gfx
+
+        # 1. Ground Defense: tile added AND removed while zoomed > 1.4x must NOT appear blue on zoom-out to 1.0x
+        self.app.local_player_id = "p1"
+        n = 12
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": n,
+                "walls": [[0] * n for _ in range(n)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [],
+                    "ally_tiles": [[1, 1]],
+                    "enemy_tiles": [],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Alpha", "slot": 0, "x": 1, "y": 1, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                },
+            },
+            now=1.0,
+        )
+        # Prime the 1.0x cache
+        self.app.render_frame(1.0)
+        self.assertIsNotNone(self.app._gd_ally_cache_surf)
+
+        # Zoom in (> 1.4x), add ally tile (5, 5), then remove ally tile (5, 5) while still zoomed
+        self.app._cam_zoom = 2.0
+        self.app.render_frame(1.1)
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 100,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {"ally_added": [[5, 5]]},
+            },
+            now=1.2,
+        )
+        self.app.render_frame(1.2)
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 200,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {"ally_removed": [[5, 5]]},
+            },
+            now=1.3,
+        )
+        self.app.render_frame(1.3)
+
+        # Zoom back out to 1.0x past rip duration (0.42s) -> (5, 5) MUST be FLOOR_BG, NOT phantom blue!
+        self.app._cam_zoom = 1.0
+        self.app.render_frame(2.0)
+        bx, by, board_px = self.app._last_board_rect
+        edges = [round(i * board_px / n) for i in range(n + 1)]
+        cx = bx + (edges[5] + edges[6]) // 2
+        cy = by + (edges[5] + edges[6]) // 2
+        self.assertEqual(self.app.surface.get_at((cx, cy))[:3], ui_app.FLOOR_BG)
+        self.assertNotEqual(self.app.surface.get_at((cx, cy))[:3], gd_gfx.GD_ALLY_TILE_RGB)
+
+        # 2. [ RESET ALL ] in Settings is draft-only and cancelable via ESC (only [ APPLY & BACK ] persists)
+        self.app.screen = "TITLE"
+        self.app.render_frame(2.5)
+        self.app._open_settings()
+        self.app._settings_draft["audio"]["master_volume"] = 40
+        self.app._settings_draft["controls"]["camera_mode"] = "G"
+        self.app._close_settings(apply_changes=True)
+        self.assertEqual(settings_store.load_settings(self._settings_file)["audio"]["master_volume"], 40)
+        self.assertEqual(settings_store.load_settings(self._settings_file)["controls"]["camera_mode"], "G")
+
+        # Re-open, click [ RESET ALL ], then press ESC -> draft discarded, persisted custom settings untouched!
+        self.app._open_settings()
+        self.app.render_frame(2.6)
+        reset_btn = next(c for c in self.app.controls if c.cid == "btn_set_reset_all")
+        self.app._handle_mouse_click(reset_btn.rect.center)
+        self.assertEqual(self.app._settings_draft["audio"]["master_volume"], 100)
+        self.assertEqual(self.app._settings_draft["controls"]["camera_mode"], "F")
+        self.assertEqual(self.app.user_settings["audio"]["master_volume"], 40)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0, unicode="\x1b"), now=2.7)
+        self.assertFalse(self.app._settings_open)
+        self.assertEqual(self.app.user_settings["audio"]["master_volume"], 40)
+        self.assertEqual(self.app.user_settings["controls"]["camera_mode"], "G")
+        self.assertAlmostEqual(self.app.sfx._gain, 0.4, places=3)
+        self.assertEqual(settings_store.load_settings(self._settings_file)["audio"]["master_volume"], 40)
+
+        # Clicking [ RESET ALL ] followed by [ APPLY & BACK ] DOES commit & persist defaults
+        self.app._open_settings()
+        self.app.render_frame(2.8)
+        reset_btn = next(c for c in self.app.controls if c.cid == "btn_set_reset_all")
+        self.app._handle_mouse_click(reset_btn.rect.center)
+        apply_btn = next(c for c in self.app.controls if c.cid == "btn_set_apply")
+        self.app._handle_mouse_click(apply_btn.rect.center)
+        self.assertEqual(settings_store.load_settings(self._settings_file)["audio"]["master_volume"], 100)
+        self.assertEqual(settings_store.load_settings(self._settings_file)["controls"]["camera_mode"], "F")
+
+        # 3. Tiles Coloring: repeated steals on the same tile while zoomed deduplicate in _painted_dirty_queue
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 10,
+                "walls": [[0] * 10 for _ in range(10)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 120,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 120.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "A", "slot": 0, "x": 0, "y": 0, "score": 0, "escaped": False, "escape_ms": None}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 100,
+                    "events": [],
+                },
+            },
+            now=3.0,
+        )
+        self.app.render_frame(3.0)
+        self.app._cam_zoom = 2.0
+        for i in range(50):
+            self.app._apply_state_update(
+                {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 119.0,
+                    "elapsed_ms": 100 + i,
+                    "players": self.app.game_players,
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 99,
+                    "events": [{"kind": "TILE_PAINTED", "x": 3, "y": 4, "slot": i % 3}],
+                },
+                now=3.1 + i * 0.01,
+            )
+        self.assertEqual(len(self.app._painted_dirty_queue), 1)
+        self.assertEqual(self.app._painted_dirty_queue[(3, 4)], 49 % 3)
+        # Zoom back to 1.0x flushes cleanly
+        self.app._cam_zoom = 1.0
+        self.app.render_frame(4.0)
+        self.assertEqual(len(self.app._painted_dirty_queue), 0)
 
 
 if __name__ == "__main__":

@@ -14,3 +14,6 @@ tasks/
 SPEC.md
 workers/relay/.wrangler/
 workers/relay/node_modules/
+previews/
+settings.json
+

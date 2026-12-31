@@ -19,6 +19,19 @@ GD_NEUTRAL_FLAG = (244, 48, 48)
 GD_POLE_WHITE = (226, 232, 240)
 GD_ZOMBIE_FILL = (134, 239, 128)
 GD_ZOMBIE_RIM = (185, 38, 48)
+GD_ASSASSIN_FILL = (46, 204, 113)      # Crisp green fill (NO white core)
+GD_ASSASSIN_RIM = (239, 68, 68)        # Crisp red outline
+GD_ASSASSIN_SIZE_SCALE = 1.4
+GD_ASSASSIN_INNER_SHARPNESS = 0.36
+GD_HAZARD_STRIPE_WIDTH_PX = 11
+GD_HAZARD_STRIPE_OPACITY = 0.32
+GD_HAZARD_STRIPE_ANGLE_DEG = 45
+GD_HAZARD_SCROLL_SPEED_PX = 20.0
+GD_HAZARD_ENEMY_RGB = (34, 197, 94)    # #22c55e
+GD_HAZARD_ALLY_RGB = (56, 189, 248)    # #38bdf8
+GD_HAZARD_NEUTRAL_RGB = (148, 163, 184)  # #94a3b8
+GD_TILE_GROW_DURATION = 0.40
+GD_TILE_GROW_START_SCALE = 0.10
 GD_ALLY_AI_FILL = (56, 189, 248)
 GD_ALLY_AI_RIM = (186, 230, 253)
 GD_HEAL_GREEN = (74, 222, 128)
@@ -261,6 +274,19 @@ def draw_enemy_unit_shape(surf: pygame.Surface, level: int, cx: int, cy: int, ra
         pygame.draw.polygon(surf, GD_ZOMBIE_RIM, regular_polygon_pts(cx, cy, r + 1, sides, start_a), rim_w)
 
 
+def draw_assassin_star(surf: pygame.Surface, cx: int, cy: int, radius: int) -> None:
+    """Crisp 4-pointed Enemy Assassin star: fat green fill + 1px red outline ONLY (no spin, no afterimage, no white core)."""
+    outer_r = max(3.0, float(max(2, int(radius))) * GD_ASSASSIN_SIZE_SCALE)
+    inner_r = max(1.0, outer_r * GD_ASSASSIN_INNER_SHARPNESS)
+    pts: list[tuple[int, int]] = []
+    for i in range(8):
+        ang = -math.pi / 2.0 + i * (math.pi / 4.0)
+        rad = outer_r if (i % 2 == 0) else inner_r
+        pts.append((int(round(cx + rad * math.cos(ang))), int(round(cy + rad * math.sin(ang)))))
+    pygame.draw.polygon(surf, GD_ASSASSIN_FILL, pts)
+    pygame.draw.polygon(surf, GD_ASSASSIN_RIM, pts, 1)
+
+
 def lerp_rgb(c0: tuple[int, int, int], c1: tuple[int, int, int], t: float) -> tuple[int, int, int]:
     k = max(0.0, min(1.0, float(t)))
     return (
@@ -279,23 +305,30 @@ def draw_ai_unit(
     base_radius: int,
     scale: float = 1.0,
     alpha: float = 1.0,
+    unit_kind: int = protocol.GD_UNIT_KIND_NORMAL,
 ) -> None:
-    """Draw an Ally or Enemy AI unit with optional scale and alpha blending."""
+    """Draw an Ally or Enemy AI unit (including 4-pointed star Assassin) with optional scale and alpha blending."""
     a = max(0.0, min(1.0, float(alpha)))
     if a <= 0.005:
         return
     r = max(2, int(round(base_radius * max(0.2, float(scale)))))
+    is_assassin = (team_int != 0 and int(unit_kind) == protocol.GD_UNIT_KIND_ASSASSIN)
     if a >= 0.99:
         if team_int == 0:
             draw_ally_unit_shape(surf, cx, cy, r)
+        elif is_assassin:
+            draw_assassin_star(surf, cx, cy, r)
         else:
             draw_enemy_unit_shape(surf, level, cx, cy, r)
         return
-    spr_sz = r * 2 + 10
+    max_r = int(math.ceil(r * GD_ASSASSIN_SIZE_SCALE)) if is_assassin else r
+    spr_sz = max_r * 2 + 12
     spr = pygame.Surface((spr_sz, spr_sz), pygame.SRCALPHA)
     sc = spr_sz // 2
     if team_int == 0:
         draw_ally_unit_shape(spr, sc, sc, r)
+    elif is_assassin:
+        draw_assassin_star(spr, sc, sc, r)
     else:
         draw_enemy_unit_shape(spr, level, sc, sc, r)
     spr.set_alpha(max(0, min(255, int(round(255.0 * a)))))
@@ -322,15 +355,56 @@ def draw_spawn_shockwave_ring(
     surf.blit(ov, (cx - sc, cy - sc))
 
 
-def draw_poi_overlay(
+def _hazard_rgb_for_team(team: str) -> tuple[int, int, int]:
+    t = (team or "NEUTRAL").upper()
+    if t == "ENEMY":
+        return GD_HAZARD_ENEMY_RGB
+    if t == "ALLY":
+        return GD_HAZARD_ALLY_RGB
+    return GD_HAZARD_NEUTRAL_RGB
+
+
+def _paint_diagonal_stripes(
+    target: pygame.Surface,
+    color: tuple[int, int, int],
+    alpha: int,
+    scroll_px: float,
+    stripe_w_px: int = GD_HAZARD_STRIPE_WIDTH_PX,
+) -> None:
+    """Paint seamless edge-to-edge 45-degree scrolling hazard stripes across `target`."""
+    w, h = target.get_size()
+    if w <= 0 or h <= 0:
+        return
+    diag_scale = math.sqrt(2.0)
+    band_c = max(2.0, float(stripe_w_px) * diag_scale)
+    period_c = band_c * 2.0
+    phase = (float(scroll_px) * diag_scale) % period_c
+    rgba = (color[0], color[1], color[2], max(0, min(255, int(alpha))))
+    c = -period_c + phase
+    c_end = float(w + h) + period_c + 2.0
+    y_top = -1
+    y_bot = h + 1
+    while c < c_end:
+        pts = [
+            (int(round(c - y_top)), y_top),
+            (int(round(c + band_c - y_top)), y_top),
+            (int(round(c + band_c - y_bot)), y_bot),
+            (int(round(c - y_bot)), y_bot),
+        ]
+        pygame.draw.polygon(target, rgba, pts)
+        c += period_c
+
+
+def draw_poi_hazard_zone(
     surf: pygame.Surface,
     bx: int,
     by: int,
     edges: list[int],
     n: int,
     poi: dict[str, Any],
+    now: float = 0.0,
 ) -> None:
-    """Simple POI: team-colored zone outline, Minesweeper flag in center, small HP/capture bar above flag (no %)."""
+    """Render seamless edge-to-edge scrolling 45-deg hazard-stripe POI zone (NO dark outline or square border)."""
     gx = int(poi.get("x", 0))
     gy = int(poi.get("y", 0))
     span = max(1, int(poi.get("span", 3)))
@@ -342,38 +416,82 @@ def draw_poi_overlay(
     if x0 >= x1 or y0 >= y1:
         return
 
+    zone = pygame.Rect(bx + edges[x0], by + edges[y0], edges[x1] - edges[x0], edges[y1] - edges[y0])
+    if zone.width <= 0 or zone.height <= 0:
+        return
+
+    owner = str(poi.get("owner", "NEUTRAL")).upper()
+    capturing = poi.get("capturing_team")
+    cap_team = str(capturing).upper() if capturing else ""
+    cap_frac = max(0.0, min(1.0, float(poi.get("capture_progress", 0.0)) / 100.0))
+
+    zone_surf = pygame.Surface((zone.width, zone.height), pygame.SRCALPHA)
+    stripe_alpha = max(1, int(round(255.0 * GD_HAZARD_STRIPE_OPACITY)))
+    scroll_px = float(now) * GD_HAZARD_SCROLL_SPEED_PX
+    base_rgb = _hazard_rgb_for_team(owner)
+    _paint_diagonal_stripes(zone_surf, base_rgb, stripe_alpha, scroll_px)
+
+    # Progressive bottom-to-top capture fill using the capturing team's stripe color
+    if cap_team in ("ALLY", "ENEMY") and cap_frac > 0.0:
+        fill_h = max(1, int(round(zone.height * cap_frac)))
+        fill_y = max(0, zone.height - fill_h)
+        cap_rgb = _hazard_rgb_for_team(cap_team)
+        fill_rect = pygame.Rect(0, fill_y, zone.width, zone.height - fill_y)
+        zone_surf.fill((0, 0, 0, 0), fill_rect)
+        cap_surf = pygame.Surface((zone.width, zone.height), pygame.SRCALPHA)
+        cap_surf.fill((cap_rgb[0], cap_rgb[1], cap_rgb[2], max(18, int(round(255.0 * 0.16)))), fill_rect)
+        old_clip = cap_surf.get_clip()
+        cap_surf.set_clip(fill_rect)
+        _paint_diagonal_stripes(cap_surf, cap_rgb, min(255, int(round(255.0 * 0.44))), scroll_px)
+        cap_surf.set_clip(old_clip)
+        zone_surf.blit(cap_surf, (0, 0))
+
+    surf.blit(zone_surf, zone.topleft)
+
+
+def draw_poi_flag_and_bar(
+    surf: pygame.Surface,
+    bx: int,
+    by: int,
+    edges: list[int],
+    n: int,
+    poi: dict[str, Any],
+) -> None:
+    """Render centered Minesweeper flag and compact HP/capture bar on top of maze walls."""
+    gx = int(poi.get("x", 0))
+    gy = int(poi.get("y", 0))
+    span = max(1, int(poi.get("span", 3)))
+    half = span // 2
+    x0 = max(0, gx - half)
+    y0 = max(0, gy - half)
+    x1 = min(n, gx + half + 1)
+    y1 = min(n, gy + half + 1)
+    if x0 >= x1 or y0 >= y1 or not (0 <= gx < n and 0 <= gy < n):
+        return
+
     owner = str(poi.get("owner", "NEUTRAL")).upper()
     capturing = poi.get("capturing_team")
     cap_team = str(capturing).upper() if capturing else ""
 
     if owner == "ALLY":
-        outline_col = GD_ALLY_OUTLINE
-        flag_col = GD_ALLY_OUTLINE
-        bar_col = GD_ALLY_OUTLINE
+        flag_col = GD_HAZARD_ALLY_RGB
+        bar_col = GD_HAZARD_ALLY_RGB
         bar_frac = max(0.0, min(1.0, float(poi.get("hp", 100.0)) / 100.0))
     elif owner == "ENEMY":
-        outline_col = GD_ENEMY_OUTLINE
-        flag_col = GD_ENEMY_OUTLINE
-        bar_col = GD_ENEMY_OUTLINE
+        flag_col = GD_HAZARD_ENEMY_RGB
+        bar_col = GD_HAZARD_ENEMY_RGB
         bar_frac = max(0.0, min(1.0, float(poi.get("hp", 100.0)) / 100.0))
     else:
         flag_col = GD_NEUTRAL_FLAG
         if cap_team == "ALLY":
-            outline_col = GD_ALLY_OUTLINE
-            bar_col = GD_ALLY_OUTLINE
+            bar_col = GD_HAZARD_ALLY_RGB
         elif cap_team == "ENEMY":
-            outline_col = GD_ENEMY_OUTLINE
-            bar_col = GD_ENEMY_OUTLINE
+            bar_col = GD_HAZARD_ENEMY_RGB
         else:
-            outline_col = GD_NEUTRAL_OUTLINE
-            bar_col = GD_NEUTRAL_OUTLINE
+            bar_col = GD_HAZARD_NEUTRAL_RGB
         bar_frac = max(0.0, min(1.0, float(poi.get("capture_progress", 0.0)) / 100.0))
 
     zone = pygame.Rect(bx + edges[x0], by + edges[y0], edges[x1] - edges[x0], edges[y1] - edges[y0])
-    pygame.draw.rect(surf, outline_col, zone, 2)
-
-    if not (0 <= gx < n and 0 <= gy < n):
-        return
     board_px = (edges[-1] - edges[0]) if len(edges) >= 2 else n * 16
     uniform_cell = max(4, board_px // max(1, n))
     fcx = bx + (edges[gx] + edges[gx + 1]) // 2
@@ -391,3 +509,17 @@ def draw_poi_overlay(
     if fill_w > 0:
         pygame.draw.rect(surf, bar_col, (bar_r.x + 1, bar_r.y + 1, fill_w, bh - 2))
     pygame.draw.rect(surf, bar_col, bar_r, 1)
+
+
+def draw_poi_overlay(
+    surf: pygame.Surface,
+    bx: int,
+    by: int,
+    edges: list[int],
+    n: int,
+    poi: dict[str, Any],
+    now: float = 0.0,
+) -> None:
+    """Combined helper rendering hazard-stripe zone + centered Minesweeper flag + HP/capture bar."""
+    draw_poi_hazard_zone(surf, bx, by, edges, n, poi, now=now)
+    draw_poi_flag_and_bar(surf, bx, by, edges, n, poi)

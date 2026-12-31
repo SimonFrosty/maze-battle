@@ -90,13 +90,37 @@ GD_DIFF_MEDIUM = "MEDIUM"
 GD_DIFF_HARD = "HARD"
 VALID_GD_DIFFICULTIES = {GD_DIFF_EASY, GD_DIFF_MEDIUM, GD_DIFF_HARD}
 GD_PULSE_SPEED_BY_DIFF = {
-    GD_DIFF_EASY: 2.5,
-    GD_DIFF_MEDIUM: 3.5,
+    GD_DIFF_EASY: 3.0,
+    GD_DIFF_MEDIUM: 4.0,
     GD_DIFF_HARD: 5.0,
 }
+GD_UNIT_KIND_NORMAL = 0
+GD_UNIT_KIND_ASSASSIN = 1
 GD_MIN_GRID = 35
 GD_MIN_NEUTRAL_POIS = 3
-GD_MAX_NEUTRAL_POIS = 9
+GD_MAX_NEUTRAL_POIS = 32
+GD_NEUTRAL_LOW = "LOW"
+GD_NEUTRAL_NORMAL = "NORMAL"
+GD_NEUTRAL_HIGH = "HIGH"
+GD_NEUTRAL_PRESETS = (GD_NEUTRAL_LOW, GD_NEUTRAL_NORMAL, GD_NEUTRAL_HIGH)
+_GD_NEUTRAL_BASE_BY_PRESET = {
+    GD_NEUTRAL_LOW: 4,
+    GD_NEUTRAL_NORMAL: 6,
+    GD_NEUTRAL_HIGH: 8,
+}
+
+
+def gd_neutral_flag_count(maze_size: int, preset: str = GD_NEUTRAL_NORMAL) -> int:
+    """Compute non-linearly scaled Ground Defense neutral flag count for maze_size and preset."""
+    base = _GD_NEUTRAL_BASE_BY_PRESET.get(str(preset).upper(), 6)
+    n = max(GD_MIN_GRID, int(maze_size))
+    return max(1, int(round(base * ((n / 35.0) ** 1.15))))
+
+
+def gd_red_coin_cap(maze_size: int) -> int:
+    """Compute non-linearly scaled Ground Defense simultaneous red coin cap for maze_size."""
+    n = max(GD_MIN_GRID, int(maze_size))
+    return max(4, int(round(4.0 * ((n / 35.0) ** 1.26))))
 
 
 def is_playable_gamemode(gamemode: str) -> bool:
@@ -334,8 +358,10 @@ def default_lobby_settings() -> dict[str, Any]:
         "respawn_interval_sec": 20,
         "fruits_per_wave": 1,
         "max_waves": 0,
+        "takeover_tiles": False,
         "gd_difficulty": GD_DIFF_MEDIUM,
-        "gd_neutral_pois": 5,
+        "gd_neutral_preset": GD_NEUTRAL_NORMAL,
+        "gd_neutral_pois": gd_neutral_flag_count(GD_MIN_GRID, GD_NEUTRAL_NORMAL),
         "maze_gen": MAZE_GEN_V1,
     }
 
@@ -378,6 +404,7 @@ def validate_lobby_settings(raw: dict[str, Any], dev_mode: bool = False) -> dict
         raise ProtocolError("VALIDATION_ERROR", "duration_sec must be between 60 and 300 seconds (1-5 minutes).")
 
     respawn_fruits = bool(raw.get("respawn_fruits", False))
+    takeover_tiles = bool(raw.get("takeover_tiles", False))
     if dev_mode and "respawn_interval_sec" in raw:
         interval = raw["respawn_interval_sec"]
         if not isinstance(interval, int) or isinstance(interval, bool) or not (10 <= interval <= 300):
@@ -396,16 +423,25 @@ def validate_lobby_settings(raw: dict[str, Any], dev_mode: bool = False) -> dict
     if gd_difficulty not in VALID_GD_DIFFICULTIES:
         raise ProtocolError("VALIDATION_ERROR", f"Invalid gd_difficulty: {gd_difficulty}")
 
-    gd_neutral_pois = raw.get("gd_neutral_pois", base["gd_neutral_pois"])
-    if (
-        not isinstance(gd_neutral_pois, int)
-        or isinstance(gd_neutral_pois, bool)
-        or not (GD_MIN_NEUTRAL_POIS <= gd_neutral_pois <= GD_MAX_NEUTRAL_POIS)
-    ):
-        raise ProtocolError(
-            "VALIDATION_ERROR",
-            f"gd_neutral_pois must be an integer between {GD_MIN_NEUTRAL_POIS} and {GD_MAX_NEUTRAL_POIS}.",
-        )
+    has_preset = "gd_neutral_preset" in raw and raw["gd_neutral_preset"] is not None
+    gd_neutral_preset_raw = raw.get("gd_neutral_preset", base["gd_neutral_preset"])
+    if not isinstance(gd_neutral_preset_raw, str) or gd_neutral_preset_raw.upper() not in GD_NEUTRAL_PRESETS:
+        raise ProtocolError("VALIDATION_ERROR", f"Invalid gd_neutral_preset: {gd_neutral_preset_raw}")
+    gd_neutral_preset = gd_neutral_preset_raw.upper()
+
+    if has_preset or "gd_neutral_pois" not in raw:
+        gd_neutral_pois = gd_neutral_flag_count(max(GD_MIN_GRID, grid_size), gd_neutral_preset)
+    else:
+        gd_neutral_pois = raw["gd_neutral_pois"]
+        if (
+            not isinstance(gd_neutral_pois, int)
+            or isinstance(gd_neutral_pois, bool)
+            or not (GD_MIN_NEUTRAL_POIS <= gd_neutral_pois <= GD_MAX_NEUTRAL_POIS)
+        ):
+            raise ProtocolError(
+                "VALIDATION_ERROR",
+                f"gd_neutral_pois must be an integer between {GD_MIN_NEUTRAL_POIS} and {GD_MAX_NEUTRAL_POIS}.",
+            )
 
     if dev_mode:
         maze_gen = raw.get("maze_gen", MAZE_GEN_V1)
@@ -424,7 +460,9 @@ def validate_lobby_settings(raw: dict[str, Any], dev_mode: bool = False) -> dict
         "respawn_interval_sec": interval,
         "fruits_per_wave": per_wave,
         "max_waves": min(5, max(0, (duration_sec - 1) // interval)) if respawn_fruits else 0,
+        "takeover_tiles": takeover_tiles,
         "gd_difficulty": gd_difficulty,
+        "gd_neutral_preset": gd_neutral_preset,
         "gd_neutral_pois": gd_neutral_pois,
         "maze_gen": maze_gen,
     }

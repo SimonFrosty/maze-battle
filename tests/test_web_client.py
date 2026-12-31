@@ -36,7 +36,12 @@ const classSetOf = (el) => {{
 function makeEl(tag, id = "") {{
   const el = {{
     tagName: String(tag || "DIV").toUpperCase(),
-    id,
+    _id: id,
+    get id() {{ return this._id; }},
+    set id(v) {{
+      this._id = String(v ?? "");
+      if (this._id) elementsById.set(this._id, this);
+    }},
     _classes: new Set(),
     className: "",
     children: [],
@@ -108,6 +113,8 @@ function makeEl(tag, id = "") {{
         save() {{}}, restore() {{}}, scale() {{}}, clearRect() {{}}, fillRect() {{}},
         strokeRect() {{}}, beginPath() {{}}, closePath() {{}}, moveTo() {{}}, lineTo() {{}},
         arc() {{}}, fill() {{}}, stroke() {{}}, drawImage() {{}}, translate() {{}}, rotate() {{}},
+        rect() {{}}, clip() {{}},
+        createLinearGradient() {{ return {{ addColorStop() {{}} }}; }},
         strokeText() {{}}, fillText() {{}}, measureText: (t) => ({{ width: String(t).length * 8 }}),
       }};
     }},
@@ -116,8 +123,23 @@ function makeEl(tag, id = "") {{
   return el;
 }}
 
+const _localStorageMap = new Map();
+const localStorage = {{
+  getItem(k) {{ return _localStorageMap.has(String(k)) ? _localStorageMap.get(String(k)) : null; }},
+  setItem(k, v) {{ _localStorageMap.set(String(k), String(v)); }},
+  removeItem(k) {{ _localStorageMap.delete(String(k)); }},
+  clear() {{ _localStorageMap.clear(); }},
+}};
+
+const _rootStyleProps = {{}};
 const document = {{
   activeElement: null,
+  documentElement: {{
+    style: {{
+      setProperty(k, v) {{ _rootStyleProps[String(k)] = String(v); }},
+      getPropertyValue(k) {{ return _rootStyleProps[String(k)] || ""; }},
+    }},
+  }},
   getElementById(id) {{
     if (!elementsById.has(id)) makeEl(String(id).startsWith("btn-") ? "button" : "div", id);
     return elementsById.get(id);
@@ -160,6 +182,10 @@ function dispatchWindowMouseDown(button = 0, target = null) {{
 function dispatchWindowMouseUp(button = 0) {{
   const evt = {{ button, preventDefault() {{}} }};
   for (const fn of (windowListeners.mouseup || [])) fn(evt);
+}}
+function dispatchWindowWheel(deltaY, target = null) {{
+  const evt = {{ deltaY, target, preventDefault() {{}} }};
+  for (const fn of (windowListeners.wheel || [])) fn(evt);
 }}
 let fakeNowMs = 1000;
 function setNowSec(sec) {{ fakeNowMs = Number(sec) * 1000; }}
@@ -742,8 +768,8 @@ class WebClientTests(unittest.TestCase):
         self.assertTrue(res["bfsRemoved"])
         self.assertIn("DIFFICULTY", res["gdLobbyTexts"])
         self.assertIn("HARD", res["gdLobbyTexts"])
-        self.assertIn("NEUTRAL BASES", res["gdLobbyTexts"])
-        self.assertIn("7", res["gdLobbyTexts"])
+        self.assertIn("NEUTRAL FLAGS", res["gdLobbyTexts"])
+        self.assertIn("NORMAL (6)", res["gdLobbyTexts"])
         self.assertNotIn("MATCH TIMER:", res["gdLobbyTexts"])
         self.assertNotIn("FRUIT WAVES:", res["gdLobbyTexts"])
 
@@ -894,7 +920,8 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_3_11_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_4_0_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.3.11", self.html, "Stale v1.3.11 string still present in docs/index.html")
         self.assertNotIn("v1.3.10", self.html, "Stale v1.3.10 string still present in docs/index.html")
         self.assertNotIn("v1.3.9", self.html, "Stale v1.3.9 string still present in docs/index.html")
         self.assertNotIn("v1.3.8", self.html, "Stale v1.3.8 string still present in docs/index.html")
@@ -903,9 +930,9 @@ class WebClientTests(unittest.TestCase):
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.3.11</title>", self.html)
-        self.assertIn("WEB CLIENT v1.3.11", self.html)
-        self.assertIn("WEB CLIENT v1.3.11 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.0</title>", self.html)
+        self.assertIn("WEB CLIENT v1.4.0", self.html)
+        self.assertIn("WEB CLIENT v1.4.0 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
         self.assertIn('placeholder="MB2-XXXXXX"', self.html)
 
         res = _run_node_eval(
@@ -975,10 +1002,10 @@ class WebClientTests(unittest.TestCase):
             drawMazeFrame();
             const hiddenAtCenter = drawnGreenRects.length;
 
-            // At dt=1.35s (MEDIUM=3/s -> headF=4.05 -> tile (6,5) with afterglow trailing across (5,5),(4,5)):
+            // At dt=1.00s (MEDIUM=4.0/s -> headF=4.0 -> tile (6,5) with afterglow trailing across (5,5),(4,5)):
             // All three tiles (4,5), (5,5), (6,5) are outside both POIs!
             drawnGreenRects.length = 0;
-            setNowSec(11.35);
+            setNowSec(11.00);
             drawMazeFrame();
             const br = state.lastBoardRect;
             const baseCell = br.boardPx / br.n;
@@ -986,9 +1013,9 @@ class WebClientTests(unittest.TestCase):
             const maxSwellRatio = drawnGreenRects.reduce((m, r) => Math.max(m, r.w / baseCell), 0);
             const hasBlendedAfterglow = drawnGreenRects.some((r) => r.fill !== GD_ENEMY_GREEN_PULSE);
 
-            // Check that no rect is drawn inside the 3x3 POI (x=1..3) or 5x5 POI (x=7..11) even when pulse enters 5x5 POI at dt=2.4s (headF=7.2)
+            // Check that no rect is drawn inside the 3x3 POI (x=1..3) or 5x5 POI (x=7..11) even when pulse enters 5x5 POI at dt=1.8s (headF=7.2)
             drawnGreenRects.length = 0;
-            setNowSec(12.4);
+            setNowSec(11.8);
             drawMazeFrame();
             const poiX0 = br.bx + Math.round((7 * br.boardPx) / br.n);
             const anyInside5x5 = drawnGreenRects.some((r) => (r.x + r.w / 2) >= poiX0);
@@ -1004,8 +1031,8 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.3.11")
-        self.assertEqual(res["pulseSpeeds"], {"EASY": 2.5, "MEDIUM": 3.5, "HARD": 5.0})
+        self.assertEqual(res["appVersion"], "v1.4.0")
+        self.assertEqual(res["pulseSpeeds"], {"EASY": 3.0, "MEDIUM": 4.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
         self.assertGreater(res["maxSwellRatio"], 1.04, "Active wave head should swell up toward 1.12x")
@@ -2578,6 +2605,712 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["relayWssOverride"], "wss://custom-relay.example.com/v1/room/K7P9QM")
         self.assertEqual(res["relayUnsafeWsRejected"], "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev/room/K7P9QM")
         self.assertEqual(res["relayCredsRejected"], "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev/room/K7P9QM")
+
+    def test_v1_4_0_typography_settings_persistence_conflicts_and_lobby_takeover(self) -> None:
+        # Exact typography spec CSS tokens
+        for token in (
+            '--font-ui: "Silkscreen", "Consolas", "Courier New", monospace;',
+            '--font-head: "Silkscreen", "Consolas", "Courier New", monospace;',
+            '--font-hero: "Press Start 2P", "Silkscreen", monospace;',
+            "--text-hero: 34px;",
+            "--text-panel: 19px;",
+            "--text-body: 20px;",
+            "--text-hud: 12px;",
+            "--weight-body: 400;",
+            "--weight-head: 700;",
+            "--letter-spacing: 0.0px;",
+            "--line-height: 1.55;",
+        ):
+            self.assertIn(token, self.html)
+
+        # Strictly NO removed clutter strings
+        for forbidden in ("REAL-TIME WEB AUDIO SYNTH", "AFFECTS ARENA VIEWPORT", "DEV CONSOLE"):
+            self.assertNotIn(forbidden, self.html)
+
+        res = _run_node_eval(
+            self.html,
+            """
+            // 1. Canonical defaults & sanitization + localStorage persistence under maze_battle_settings_v1
+            const defs = defaultUserSettings();
+            const sanitized = sanitizeUserSettings({
+              master_volume: 150,
+              sfx_volume: -10,
+              muted: false,
+              default_zoom: 9.9,
+              scroll_step_pct: 99,
+              max_zoom: 10.0,
+              smooth_follow: false,
+              font_scale: 999,
+              aim_mode: "arrows_only",
+              camera_mode: "full_maze",
+              keybinds: { move_up: "KeyI", shoot: "bad key!!" },
+            });
+            applyUserSettings(sanitized, true);
+            const storedRaw = localStorage.getItem("maze_battle_settings_v1");
+            const reloaded = loadUserSettings();
+            const fontScaleApplied = document.documentElement.style.getPropertyValue("--font-scale");
+
+            // 2. Effective volume math & SoundBank scaling
+            const eff80x50 = computeEffectiveOutputPct({ master_volume: 80, sfx_volume: 50, muted: false });
+            const effMuted = computeEffectiveOutputPct({ master_volume: 80, sfx_volume: 50, muted: true });
+            applyUserSettings({ ...defaultUserSettings(), master_volume: 60, sfx_volume: 50, muted: false, font_scale: 115 }, false);
+            const sfxEff = sfx.effectiveVolume();
+            const fontScale115 = document.documentElement.style.getPropertyValue("--font-scale");
+
+            // 3. Keybind conflict detection + strictly 8 actions (no dev console)
+            const keybindActions = KEYBIND_SPECS.map((s) => s.action);
+            const conflictInfo = detectKeybindConflicts({
+              ...defaultUserSettings().keybinds,
+              move_up: "KeyF",
+              camera_mode: "KeyF",
+            });
+            const conflictList = Array.from(conflictInfo.conflicts).sort();
+
+            // 4. Settings modal Audio/Controls/Camera tabs + in-place slider input (no DOM rebuild) + ESC closes without leaving
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: true, room_code: "MB2-K7P9QM" });
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_TILES,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 120,
+              countdown_sec: 0,
+              initial_painted: [],
+              state: {
+                remaining_sec: 120,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 2, y: 2, score: 1, escaped: false, escape_ms: null }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 99,
+                events: [],
+              },
+            });
+            openSettingsModal("audio");
+            const collectTexts = (node) => {
+              const out = [];
+              if (node.textContent) out.push(node.textContent);
+              for (const c of (node.children || [])) out.push(...collectTexts(c));
+              return out;
+            };
+            const audioTexts = collectTexts(el.settingsBody).join(" | ");
+            // Dragging audio slider must update readout & meter in place without replacing slider node
+            const masterSliderBefore = document.getElementById("set-master-vol");
+            masterSliderBefore.value = "40";
+            for (const fn of (masterSliderBefore.listeners.input || [])) fn({});
+            const masterSliderKeptSameNode = document.getElementById("set-master-vol") === masterSliderBefore;
+            const audioEffAfterDrag = document.getElementById("audio-eff-readout").textContent;
+
+            setSettingsTab("controls");
+            const controlsTexts = collectTexts(el.settingsBody).join(" | ");
+            setSettingsTab("camera");
+            const cameraTexts = collectTexts(el.settingsBody).join(" | ");
+            // Dragging camera max-zoom slider must clamp default-zoom in place without replacing slider node
+            const dzSliderBefore = document.getElementById("set-default-zoom");
+            const mzSliderBefore = document.getElementById("set-max-zoom");
+            dzSliderBefore.value = "2.9";
+            for (const fn of (dzSliderBefore.listeners.input || [])) fn({});
+            mzSliderBefore.value = "2.5";
+            for (const fn of (mzSliderBefore.listeners.input || [])) fn({});
+            const cameraSlidersKeptSameNodes =
+              document.getElementById("set-default-zoom") === dzSliderBefore &&
+              document.getElementById("set-max-zoom") === mzSliderBefore;
+            const dzClampedReadout = document.getElementById("set-default-zoom-read").textContent;
+
+            // Press ESC while settings modal is open in GAME -> closes modal, stays in GAME, escConfirmUntil stays 0
+            dispatchWindowKey("Escape", "Escape", false);
+            const modalClosedByEsc = !state.settingsModalOpen;
+            const stayedInGame = state.screen === "GAME";
+            const escConfirmAfterModalEsc = state.escConfirmUntil;
+
+            // 5. Lobby Tiles Coloring takeover_tiles toggle sends UPDATE_SETTINGS + START_GAME button
+            sentPackets.length = 0;
+            applyLobbyState({
+              type: "LOBBY_STATE",
+              room_code: "MB2-K7P9QM",
+              tunnel_active: true,
+              players: [
+                { player_id: "p1", username: "Simon", slot: 0, is_host: true },
+                { player_id: "p2", username: "Guest", slot: 1, is_host: false },
+              ],
+              settings: { ...defaultSettings(), gamemode: MODE_TILES, takeover_tiles: false },
+              dev_mode: false,
+            });
+            const rosterHeader = el.lobbyRosterTitle.textContent;
+            const rosterTexts = collectTexts(el.lobbyRoster).join(" | ");
+            const onBtn = document.getElementById("btn-takeover-tiles-on");
+            onBtn.click();
+            const updatePkt = sentPackets.find((p) => p.type === "UPDATE_SETTINGS");
+            el.btnStartMatch.click();
+            const startPkt = sentPackets.find((p) => p.type === "START_GAME");
+
+            // 6. Ground Defense NEUTRAL FLAGS presets & live scaling with Maze Size
+            const flagCounts35 = [GD_NEUTRAL_LOW, GD_NEUTRAL_NORMAL, GD_NEUTRAL_HIGH].map((p) => gdNeutralFlagCount(35, p));
+            const flagCounts50 = [GD_NEUTRAL_LOW, GD_NEUTRAL_NORMAL, GD_NEUTRAL_HIGH].map((p) => gdNeutralFlagCount(50, p));
+            const flagCounts100 = [GD_NEUTRAL_LOW, GD_NEUTRAL_NORMAL, GD_NEUTRAL_HIGH].map((p) => gdNeutralFlagCount(100, p));
+            sentPackets.length = 0;
+            applyLobbyState({
+              type: "LOBBY_STATE",
+              room_code: "MB2-K7P9QM",
+              tunnel_active: true,
+              players: [{ player_id: "p1", username: "Simon", slot: 0, is_host: true }],
+              settings: { ...defaultSettings(), gamemode: MODE_GROUND, grid_size: 50, gd_neutral_preset: GD_NEUTRAL_NORMAL },
+              dev_mode: false,
+            });
+            const gdSettingsTexts50 = collectTexts(el.lobbySettings).join(" | ");
+            document.getElementById("btn-gd-neutral-high").click();
+            const gdNeutralUpdate = sentPackets.find((p) => p.type === "UPDATE_SETTINGS");
+
+            return {
+              defs,
+              sanitized,
+              storedPresent: Boolean(storedRaw),
+              reloaded,
+              fontScaleApplied,
+              eff80x50,
+              effMuted,
+              sfxEff,
+              fontScale115,
+              keybindActions,
+              conflictList,
+              audioTexts,
+              masterSliderKeptSameNode,
+              audioEffAfterDrag,
+              controlsTexts,
+              cameraTexts,
+              cameraSlidersKeptSameNodes,
+              dzClampedReadout,
+              modalClosedByEsc,
+              stayedInGame,
+              escConfirmAfterModalEsc,
+              rosterHeader,
+              rosterTexts,
+              takeoverSent: updatePkt ? updatePkt.settings.takeover_tiles : null,
+              startSent: Boolean(startPkt),
+              defaultTakeover: defaultSettings().takeover_tiles,
+              flagCounts35,
+              flagCounts50,
+              flagCounts100,
+              gdSettingsTexts50,
+              gdNeutralPresetSent: gdNeutralUpdate ? gdNeutralUpdate.settings.gd_neutral_preset : null,
+              gdNeutralPoisSent: gdNeutralUpdate ? gdNeutralUpdate.settings.gd_neutral_pois : null,
+            };
+            """,
+        )
+        self.assertEqual(res["defs"]["master_volume"], 100)
+        self.assertEqual(res["defs"]["sfx_volume"], 100)
+        self.assertAlmostEqual(res["defs"]["default_zoom"], 1.0, places=2)
+        self.assertEqual(res["sanitized"]["master_volume"], 100)
+        self.assertEqual(res["sanitized"]["sfx_volume"], 0)
+        self.assertEqual(res["sanitized"]["default_zoom"], 3.0)
+        self.assertEqual(res["sanitized"]["scroll_step_pct"], 35)
+        self.assertEqual(res["sanitized"]["max_zoom"], 5.0)
+        self.assertEqual(res["sanitized"]["font_scale"], 100)
+        self.assertEqual(res["sanitized"]["keybinds"]["move_up"], "KeyI")
+        self.assertEqual(res["sanitized"]["keybinds"]["shoot"], "Space")
+        self.assertTrue(res["storedPresent"])
+        self.assertEqual(res["reloaded"]["keybinds"]["move_up"], "KeyI")
+        self.assertEqual(res["fontScaleApplied"], "1")
+        self.assertEqual(res["eff80x50"], 40)
+        self.assertEqual(res["effMuted"], 0)
+        self.assertAlmostEqual(res["sfxEff"], 0.30, places=3)
+        self.assertEqual(res["fontScale115"], "1.15")
+        self.assertEqual(
+            res["keybindActions"],
+            ["move_up", "move_down", "move_left", "move_right", "shoot", "medkit", "reinforcement", "camera_mode"],
+        )
+        self.assertEqual(res["conflictList"], ["camera_mode", "move_up"])
+        self.assertIn("[ TEST SFX ]", res["audioTexts"])
+        self.assertIn("EFFECTIVE OUTPUT: 30%", res["audioTexts"])
+        self.assertTrue(res["masterSliderKeptSameNode"])
+        self.assertEqual(res["audioEffAfterDrag"], "EFFECTIVE OUTPUT: 20%")
+        self.assertIn("CAMERA MODE", res["controlsTexts"])
+        self.assertIn("[ F ]", res["controlsTexts"])
+        self.assertIn("[ SPACE / LMB ]", res["controlsTexts"])
+        self.assertIn("SCROLL WHEEL ZOOM STEP", res["cameraTexts"])
+        self.assertIn("25%", res["cameraTexts"])
+        self.assertIn("4.0×", res["cameraTexts"])
+        self.assertTrue(res["cameraSlidersKeptSameNodes"])
+        self.assertEqual(res["dzClampedReadout"], "2.5×")
+        self.assertTrue(res["modalClosedByEsc"])
+        self.assertTrue(res["stayedInGame"])
+        self.assertEqual(res["escConfirmAfterModalEsc"], 0)
+        self.assertEqual(res["rosterHeader"], "PLAYERS (2/6)")
+        self.assertIn("HOST · READY", res["rosterTexts"])
+        self.assertIn("GUEST", res["rosterTexts"])
+        self.assertIs(res["defaultTakeover"], False)
+        self.assertIs(res["takeoverSent"], True)
+        self.assertTrue(res["startSent"])
+        self.assertEqual(res["flagCounts35"], [4, 6, 8])
+        self.assertEqual(res["flagCounts50"], [6, 9, 12])
+        self.assertEqual(res["flagCounts100"], [13, 20, 27])
+        self.assertIn("NEUTRAL FLAGS:", res["gdSettingsTexts50"])
+        self.assertIn("LOW (6)", res["gdSettingsTexts50"])
+        self.assertIn("NORMAL (9)", res["gdSettingsTexts50"])
+        self.assertIn("HIGH (12)", res["gdSettingsTexts50"])
+        self.assertEqual(res["gdNeutralPresetSent"], "HIGH")
+        self.assertEqual(res["gdNeutralPoisSent"], 12)
+        self.assertRegex(self.html, r"\.settings-rows\s*\{[^}]*overflow-y:\s*auto;")
+        self.assertRegex(self.html, r"\.settings-rows\s*\{[^}]*gap:\s*22px;")
+
+    def test_v1_4_0_camera_zoom_true_center_aim_inversion_and_minimap(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 16 }, () => Array(16).fill(0));
+            const minimapStrokes = [];
+            const origGetCtx = el.canvas.getContext.bind(el.canvas);
+            el.canvas.getContext = () => {
+              const ctx = origGetCtx();
+              let curStroke = "";
+              return new Proxy(ctx, {
+                set(target, prop, val) {
+                  if (prop === "strokeStyle") curStroke = val;
+                  target[prop] = val;
+                  return true;
+                },
+                get(target, prop) {
+                  if (prop === "strokeRect") {
+                    return (x, y, w, h) => {
+                      if (curStroke === "#facc15") minimapStrokes.push({ x, y, w, h });
+                    };
+                  }
+                  return target[prop];
+                },
+              });
+            };
+
+            applyUserSettings(defaultUserSettings(), true);
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB2-K7P9QM" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 16,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [[1, 1]], enemy_tiles: [[10, 10]] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 0, y: 0, hp: 100, lives: 2, knocked_out: false, aim_dir: "RIGHT" }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+
+            // 1. Default lock_player mode starts at canonical 1.0x; zooming in expands to full arena viewport & shows bottom-right minimap (> 1.4x)
+            el.gameArena.getBoundingClientRect = () => ({ width: 960, height: 640, top: 0, left: 0 });
+            drawMazeFrame();
+            const initMode = state.cameraMode;
+            const initZoom = getEffectiveCameraZoom();
+            const initMinimapAt1x = isMinimapActive();
+            const arenaZoomedAt1x = el.gameArena.classList.contains("is-zoomed");
+            // Two additive +25% wheel notches: 1.0 -> 1.25 -> 1.50 (> 1.4x)
+            dispatchWindowWheel(-100);
+            const zoomAfter1Notch = getEffectiveCameraZoom();
+            dispatchWindowWheel(-100);
+            const zoomAfter2Notches = getEffectiveCameraZoom();
+            minimapStrokes.length = 0;
+            state.cameraX = null;
+            state.cameraY = null;
+            drawMazeFrame();
+            const arenaZoomedAt15x = el.gameArena.classList.contains("is-zoomed");
+            const zoomedCanvasW = el.canvas.width;
+            const zoomedCanvasH = el.canvas.height;
+            const initMinimapActive = isMinimapActive();
+            const initMinimapDrawn = minimapStrokes.length > 0;
+            const minimapRect = state.lastMinimapRect;
+            const br = state.lastBoardRect;
+            const cell = br.boardPx / br.n;
+            const cornerWorldX = br.bx + 0.5 * cell;
+            const cornerWorldY = br.by + 0.5 * cell;
+            const camTrueCenterCornerErr = Math.hypot(state.cameraX - cornerWorldX, state.cameraY - cornerWorldY);
+
+            // 2. Smooth follow lerp (4.0) vs instant snap
+            state.gamePlayers[0].x = 8;
+            state.gamePlayers[0].y = 8;
+            setNowSec(10.08);
+            drawMazeFrame();
+            const midCamX = state.cameraX;
+            const target8X = br.bx + 8.5 * cell;
+            const smoothInterpolated = midCamX > cornerWorldX && midCamX < target8X;
+
+            // 3. Zoomed screen-to-world mouse aim inversion at 2.5x while player is at (1, 1)
+            applyUserSettings({ ...defaultUserSettings(), smooth_follow: false, default_zoom: 2.5, max_zoom: 4.0 }, true);
+            state.gamePlayers[0].x = 1;
+            state.gamePlayers[0].y = 1;
+            setNowSec(11.0);
+            drawMazeFrame();
+            const cam = state.lastCameraTransform;
+            // Player is at screen center (cam.viewCx, cam.viewCy) because of True Center!
+            sentPackets.length = 0;
+            dispatchWindowMouseMove(cam.viewCx + 40, cam.viewCy); // RIGHT
+            dispatchWindowMouseMove(cam.viewCx, cam.viewCy - 40); // UP
+            dispatchWindowMouseMove(cam.viewCx - 40, cam.viewCy); // LEFT
+            dispatchWindowMouseMove(cam.viewCx, cam.viewCy + 40); // DOWN
+            const zoomedAimDirs = sentPackets.filter((p) => p.type === "AIM").map((p) => p.direction);
+
+            // 4. ARROWS ONLY aim mode ignores BOTH mousemove AND LMB mousedown shoot!
+            applyUserSettings({ ...userSettings, aim_mode: "arrows_only" }, false);
+            sentPackets.length = 0;
+            setNowSec(12.0);
+            dispatchWindowMouseMove(cam.viewCx + 80, cam.viewCy);
+            dispatchWindowMouseDown(0, el.canvas);
+            const arrowsOnlyMouseAims = sentPackets.filter((p) => p.type === "AIM").length;
+            const arrowsOnlyLmbShots = sentPackets.filter((p) => p.type === "SHOOT").length;
+            const arrowsOnlyLmbHeld = state.lmbHeld;
+
+            // 5. Keybind F toggles Full Maze (1.0x, minimap OFF, wheel stays fixed at 1.0x) <-> Lock on Player (restores zoom)
+            dispatchWindowKey("KeyF", "f", false);
+            const modeAfterF1 = state.cameraMode;
+            const zoomAfterF1 = getEffectiveCameraZoom();
+            dispatchWindowWheel(-100);
+            const zoomWheelInFullMaze = getEffectiveCameraZoom();
+            minimapStrokes.length = 0;
+            drawMazeFrame();
+            const minimapAt1x = minimapStrokes.length > 0;
+
+            dispatchWindowKey("KeyF", "f", false);
+            const modeAfterF2 = state.cameraMode;
+            const zoomAfterF2 = getEffectiveCameraZoom();
+
+            // 6. Minimap threshold exact check (1.40 -> OFF, 1.45 -> ON) & wheel zoom clamps to max_zoom
+            state.cameraZoom = 1.4;
+            const minimapAt140 = isMinimapActive();
+            state.cameraZoom = 1.45;
+            const minimapAt145 = isMinimapActive();
+
+            for (let i = 0; i < 20; i++) dispatchWindowWheel(-100);
+            const clampedMaxZoom = getEffectiveCameraZoom();
+            for (let i = 0; i < 20; i++) dispatchWindowWheel(100);
+            const clampedMinZoom = getEffectiveCameraZoom();
+
+            // 7. Quick-zoom + / - / 0 keys (additive +0.25 / -0.25; 0 resets to 1.0)
+            dispatchWindowKey("Equal", "=", false);
+            const zoomAfterPlus = getEffectiveCameraZoom();
+            dispatchWindowKey("Digit0", "0", false);
+            const zoomAfterZero = getEffectiveCameraZoom();
+
+            return {
+              initMode,
+              initZoom,
+              initMinimapAt1x,
+              arenaZoomedAt1x,
+              zoomAfter1Notch,
+              zoomAfter2Notches,
+              arenaZoomedAt15x,
+              zoomedCanvasW,
+              zoomedCanvasH,
+              minimapRect,
+              initMinimapActive,
+              initMinimapDrawn,
+              camTrueCenterCornerErr,
+              smoothInterpolated,
+              zoomedAimDirs,
+              arrowsOnlyMouseAims,
+              arrowsOnlyLmbShots,
+              arrowsOnlyLmbHeld,
+              modeAfterF1,
+              zoomAfterF1,
+              zoomWheelInFullMaze,
+              minimapAt1x,
+              modeAfterF2,
+              zoomAfterF2,
+              minimapAt140,
+              minimapAt145,
+              clampedMaxZoom,
+              clampedMinZoom,
+              zoomAfterPlus,
+              zoomAfterZero,
+              followLerp: CAMERA_FOLLOW_LERP,
+            };
+            """,
+        )
+        self.assertEqual(res["initMode"], "lock_player")
+        self.assertAlmostEqual(res["initZoom"], 1.0, places=2)
+        self.assertFalse(res["initMinimapAt1x"])
+        self.assertFalse(res["arenaZoomedAt1x"])
+        self.assertAlmostEqual(res["zoomAfter1Notch"], 1.25, places=2)
+        self.assertAlmostEqual(res["zoomAfter2Notches"], 1.50, places=2)
+        self.assertTrue(res["arenaZoomedAt15x"])
+        self.assertEqual(res["zoomedCanvasW"], 960)
+        self.assertEqual(res["zoomedCanvasH"], 640)
+        self.assertTrue(res["initMinimapActive"])
+        self.assertTrue(res["initMinimapDrawn"])
+        self.assertIsNotNone(res["minimapRect"])
+        self.assertGreater(res["minimapRect"]["x"], 960 / 2)
+        self.assertGreater(res["minimapRect"]["y"], 640 / 2)
+        # Verify Dual Shop UI is placed inside #gd-left-hud (bottom-left beside HP bar), NOT inside #game-right-col
+        left_hud_start = self.html.index('id="gd-left-hud"')
+        board_stage_start = self.html.index('id="board-stage"')
+        right_col_start = self.html.index('id="game-right-col"')
+        shop_pos = self.html.index('id="gd-shop-row"')
+        self.assertGreater(shop_pos, left_hud_start)
+        self.assertLess(shop_pos, board_stage_start)
+        self.assertLess(shop_pos, right_col_start)
+        self.assertLess(res["camTrueCenterCornerErr"], 1.5)
+        self.assertTrue(res["smoothInterpolated"])
+        self.assertEqual(res["zoomedAimDirs"], ["UP", "LEFT", "DOWN"])
+        self.assertEqual(res["arrowsOnlyMouseAims"], 0)
+        self.assertEqual(res["arrowsOnlyLmbShots"], 0)
+        self.assertFalse(res["arrowsOnlyLmbHeld"])
+        self.assertEqual(res["modeAfterF1"], "full_maze")
+        self.assertAlmostEqual(res["zoomAfterF1"], 1.0, places=2)
+        self.assertAlmostEqual(res["zoomWheelInFullMaze"], 1.0, places=2)
+        self.assertFalse(res["minimapAt1x"])
+        self.assertEqual(res["modeAfterF2"], "lock_player")
+        self.assertAlmostEqual(res["zoomAfterF2"], 2.5, places=2)
+        self.assertFalse(res["minimapAt140"])
+        self.assertTrue(res["minimapAt145"])
+        self.assertAlmostEqual(res["clampedMaxZoom"], 4.0, places=2)
+        self.assertAlmostEqual(res["clampedMinZoom"], 1.0, places=2)
+        self.assertAlmostEqual(res["zoomAfterPlus"], 1.25, places=2)
+        self.assertAlmostEqual(res["zoomAfterZero"], 1.0, places=2)
+        self.assertAlmostEqual(res["followLerp"], 4.0, places=2)
+
+    def test_v1_4_0_gd_hazard_stripes_enemy_tile_grow_and_assassin_star(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 14 }, () => Array(14).fill(0));
+            const played = [];
+            sfx.play = (cue) => played.push(cue);
+
+            const drawOps = [];
+            const origGetCtx = el.canvas.getContext.bind(el.canvas);
+            el.canvas.getContext = () => {
+              const ctx = origGetCtx();
+              let curFill = "";
+              let curStroke = "";
+              let curAlpha = 1;
+              let curLineW = 1;
+              let polyPts = [];
+              let vignetteGradients = 0;
+              return new Proxy(ctx, {
+                set(target, prop, val) {
+                  if (prop === "fillStyle") curFill = val;
+                  if (prop === "strokeStyle") curStroke = val;
+                  if (prop === "globalAlpha") curAlpha = val;
+                  if (prop === "lineWidth") curLineW = val;
+                  target[prop] = val;
+                  return true;
+                },
+                get(target, prop) {
+                  if (prop === "createLinearGradient") {
+                    return (...args) => {
+                      vignetteGradients += 1;
+                      drawOps.push({ kind: "vignette_grad" });
+                      return target.createLinearGradient(...args);
+                    };
+                  }
+                  if (prop === "beginPath") return () => { polyPts = []; };
+                  if (prop === "moveTo") return (x, y) => { polyPts.push([x, y]); };
+                  if (prop === "lineTo") return (x, y) => { polyPts.push([x, y]); };
+                  if (prop === "fill") {
+                    return () => {
+                      if (curFill === GD_ASSASSIN_FILL && polyPts.length === 8) {
+                        drawOps.push({ kind: "assassin_fill", fill: curFill, stroke: curStroke, pts: polyPts.length });
+                      }
+                    };
+                  }
+                  if (prop === "stroke") {
+                    return () => {
+                      if (curStroke === GD_ASSASSIN_OUTLINE && polyPts.length === 8) {
+                        drawOps.push({ kind: "assassin_stroke", fill: curFill, stroke: curStroke, pts: polyPts.length, lineWidth: curLineW });
+                      }
+                    };
+                  }
+                  if (prop === "fillRect") {
+                    return (x, y, w, h) => {
+                      if (curFill === GD_ENEMY_GREEN_BASE) {
+                        drawOps.push({ kind: "enemy_tile", w, h });
+                      } else if (
+                        (curFill === "#22c55e" || curFill === "#38bdf8" || curFill === "#94a3b8") &&
+                        Math.abs(curAlpha - 0.32) < 0.01 &&
+                        w === 11
+                      ) {
+                        drawOps.push({ kind: "hazard_stripe", fill: curFill, w, alpha: curAlpha });
+                      }
+                    };
+                  }
+                  if (prop === "strokeRect") {
+                    return (x, y, w, h) => {
+                      // Record any large strokeRect around POI zone (larger than small HP bar)
+                      if (w > 40 && h > 40 && (curStroke === "#22c55e" || curStroke === "#38bdf8" || curStroke === "#94a3b8" || curStroke === GD_ENEMY_OUTLINE)) {
+                        drawOps.push({ kind: "poi_square_border", stroke: curStroke, w, h });
+                      }
+                    };
+                  }
+                  if (prop === "drawImage") {
+                    return (img) => {
+                      if (img === state.wallCacheCanvas) drawOps.push({ kind: "walls" });
+                    };
+                  }
+                  return target[prop];
+                },
+              });
+            };
+
+            const pois = [
+              { id: 0, x: 2, y: 2, radius: 1, span: 3, owner: "ALLY", hp: 100 },
+              { id: 1, x: 7, y: 7, radius: 2, span: 5, owner: "NEUTRAL", capture_progress: 50, capturing_team: "ALLY" },
+              { id: 2, x: 11, y: 11, radius: 1, span: 3, owner: "ENEMY", hp: 100 },
+            ];
+
+            applyUserSettings({ ...defaultUserSettings(), camera_mode: "full_maze" }, true);
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB2-K7P9QM" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 14,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois, ally_tiles: [[2, 2]], enemy_tiles: [[11, 11]] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: 2, y: 2, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois, units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+
+            // Initial GAME_START enemy tiles must NOT animate in gdTileGrow
+            const growAfterInit = state.gdTileGrow.size;
+
+            // ASSASSIN_SPAWNED for another player ("p2") or missing target_player_id must stay silent!
+            played.length = 0;
+            setNowSec(10.8);
+            applyStateUpdate({
+              events: [
+                { kind: "ASSASSIN_SPAWNED", unit_id: 900, x: 10, y: 11, target_player_id: "p2" },
+                { kind: "ASSASSIN_SPAWNED", unit_id: 899, x: 10, y: 11 },
+              ],
+            }, false);
+            const assassinSfxForOther = played.includes("assassin_spawn");
+
+            // Delta adds enemy tile (10,11) + ally tile (3,2) + Enemy Assassin u[8] === 1 + ASSASSIN_SPAWNED targeting local player "p1"
+            played.length = 0;
+            setNowSec(11.0);
+            applyStateUpdate({
+              events: [{ kind: "ASSASSIN_SPAWNED", unit_id: 901, x: 10, y: 11, target_player_id: "p1" }],
+              gd: {
+                ally_added: [[3, 2]],
+                enemy_added: [[10, 11]],
+                units: [[901, 1, 1, 10, 11, 10, 11, 2.5, 1]],
+              },
+            }, false);
+            const assassinSfxPlayed = played.includes("assassin_spawn");
+            const growHasEnemy = state.gdTileGrow.has("10,11");
+            const growHasAlly = state.gdTileGrow.has("3,2");
+
+            // At t=11.05 (50ms into 400ms grow): tile (10,11) should be smaller than full cell width!
+            drawOps.length = 0;
+            setNowSec(11.05);
+            drawMazeFrame();
+            const br = state.lastBoardRect;
+            const fullCellW = br.boardPx / br.n;
+            const enemyTileWidthsMid = drawOps.filter((o) => o.kind === "enemy_tile").map((o) => o.w);
+            const minEnemyWidthMid = Math.min(...enemyTileWidthsMid);
+            const firstStripeIdx = drawOps.findIndex((o) => o.kind === "hazard_stripe");
+            const wallsIdx = drawOps.findIndex((o) => o.kind === "walls");
+            const stripeColors = Array.from(new Set(drawOps.filter((o) => o.kind === "hazard_stripe").map((o) => o.fill))).sort();
+            const poiSquareBorders = drawOps.filter((o) => o.kind === "poi_square_border").length;
+            const assassinFills = drawOps.filter((o) => o.kind === "assassin_fill");
+            const assassinStrokes = drawOps.filter((o) => o.kind === "assassin_stroke");
+
+            // At t=11.45 (> 400ms): gdTileGrow cleaned up & tile full size
+            setNowSec(11.45);
+            drawMazeFrame();
+            const growAfterComplete = state.gdTileGrow.size;
+
+            // Verify Ally dirty-queue guard: tile added then removed between frames must NOT be painted blue on flush
+            const allyCacheOps = [];
+            const origAllyCtx = state.gdAllyCacheCanvas.getContext.bind(state.gdAllyCacheCanvas);
+            state.gdAllyCacheCanvas.getContext = () => {
+              const ctx = origAllyCtx();
+              let fill = "";
+              return new Proxy(ctx, {
+                set(target, prop, val) {
+                  if (prop === "fillStyle") fill = val;
+                  target[prop] = val;
+                  return true;
+                },
+                get(target, prop) {
+                  if (prop === "fillRect") {
+                    return (x, y, w, h) => allyCacheOps.push({ fill, x, y });
+                  }
+                  return target[prop];
+                },
+              });
+            };
+            applyStateUpdate({ events: [], gd: { ally_added: [[4, 4]] } }, false);
+            applyStateUpdate({ events: [], gd: { ally_removed: [[4, 4]] } }, false);
+            drawMazeFrame();
+            const phantomBluePaints = allyCacheOps.filter((o) => o.fill === GD_ALLY_TILE_COLOR).length;
+
+            return {
+              growAfterInit,
+              assassinSfxForOther,
+              assassinSfxPlayed,
+              assassinInnerSharpness: GD_ASSASSIN_INNER_SHARPNESS,
+              assassinStrokeLineW: assassinStrokes.length ? assassinStrokes[0].lineWidth : 0,
+              vignetteGradCount: drawOps.filter((o) => o.kind === "vignette_grad").length,
+              growHasEnemy,
+              growHasAlly,
+              fullCellW,
+              minEnemyWidthMid,
+              stripesBeforeWalls: firstStripeIdx >= 0 && wallsIdx > firstStripeIdx,
+              stripeColors,
+              poiSquareBorders,
+              assassinFillCount: assassinFills.length,
+              assassinStrokeCount: assassinStrokes.length,
+              assassinPts: assassinFills.length ? assassinFills[0].pts : 0,
+              growAfterComplete,
+              phantomBluePaints,
+              assassinHasVol: "assassin_spawn" in sfx.volumes,
+            };
+            """,
+        )
+        self.assertEqual(res["growAfterInit"], 0)
+        self.assertFalse(res["assassinSfxForOther"])
+        self.assertTrue(res["assassinSfxPlayed"])
+        self.assertAlmostEqual(res["assassinInnerSharpness"], 0.36, places=2)
+        self.assertEqual(res["assassinStrokeLineW"], 1)
+        self.assertEqual(res["vignetteGradCount"], 0)
+        self.assertTrue(res["assassinHasVol"])
+        self.assertTrue(res["growHasEnemy"])
+        self.assertFalse(res["growHasAlly"])
+        self.assertLess(res["minEnemyWidthMid"], res["fullCellW"] * 0.75)
+        self.assertGreater(res["minEnemyWidthMid"], res["fullCellW"] * 0.09)
+        self.assertTrue(res["stripesBeforeWalls"])
+        self.assertEqual(res["stripeColors"], ["#22c55e", "#38bdf8", "#94a3b8"])
+        self.assertEqual(res["poiSquareBorders"], 0)
+        self.assertGreaterEqual(res["assassinFillCount"], 1)
+        self.assertGreaterEqual(res["assassinStrokeCount"], 1)
+        self.assertEqual(res["assassinPts"], 8)
+        self.assertEqual(res["growAfterComplete"], 0)
+        self.assertEqual(res["phantomBluePaints"], 0)
+        self.assertIn("ctx.imageSmoothingEnabled = false;", self.html)
 
 
 if __name__ == "__main__":

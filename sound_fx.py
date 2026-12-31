@@ -86,11 +86,17 @@ class SoundBank:
         "ally_hit_poi": 0.78,
         "enemy_hit_poi": 0.84,
         "player_hurt": 0.76,
+        "assassin_spawn": 0.84,
+        "test_chime": 0.76,
     }
 
     def __init__(self, sfx_dir: Path | None = None) -> None:
         self.enabled = False
         self.sounds: dict[str, pygame.mixer.Sound] = {}
+        self._master_volume: int = 100
+        self._sfx_volume: int = 100
+        self._muted: bool = False
+        self._gain: float = 1.0
         base_dir = sfx_dir or (Path(__file__).resolve().parent / "sfx")
 
         try:
@@ -218,6 +224,17 @@ class SoundBank:
                 ((311.13, 185.0), 0.040, 6400),
                 ((196.0, 130.81), 0.065, 6200),
             ],
+            "assassin_spawn": [
+                ((1318.51, 1760.0), 0.042, 6800),
+                ((), 0.024, 0),
+                ((1661.22, 2217.46), 0.045, 7000),
+                ((1760.0, 2217.46, 2637.02), 0.145, 7400),
+            ],
+            "test_chime": [
+                ((), 0.045, 0),
+                ((880.0,), 0.048, 5800),
+                ((1108.73, 1318.51), 0.125, 6400),
+            ],
         }
         for cue, notes in synth_cues.items():
             snd = self._load_synth(notes)
@@ -244,16 +261,63 @@ class SoundBank:
         except Exception:
             return None
 
+    def set_volume(
+        self,
+        master_pct: int = 100,
+        sfx_pct: int = 100,
+        muted: bool = False,
+    ) -> float:
+        """Update mixer master/SFX percentages and mute state; returns effective gain [0.0..1.0]."""
+        try:
+            m_val = 100 if isinstance(master_pct, bool) else int(round(float(master_pct)))
+        except (TypeError, ValueError):
+            m_val = 100
+        try:
+            s_val = 100 if isinstance(sfx_pct, bool) else int(round(float(sfx_pct)))
+        except (TypeError, ValueError):
+            s_val = 100
+        self._master_volume = max(0, min(100, m_val))
+        self._sfx_volume = max(0, min(100, s_val))
+        self._muted = bool(muted)
+        self._gain = (
+            0.0
+            if self._muted
+            else (self._master_volume / 100.0) * (self._sfx_volume / 100.0)
+        )
+        return self._gain
+
+    def apply_audio_settings(self, audio_dict: dict | None) -> float:
+        """Apply an audio settings dict (or full settings dict containing 'audio')."""
+        if not isinstance(audio_dict, dict):
+            return self.set_volume(100, 100, False)
+        src = audio_dict.get("audio") if isinstance(audio_dict.get("audio"), dict) else audio_dict
+        return self.set_volume(
+            src.get("master_volume", 100),
+            src.get("sfx_volume", 100),
+            src.get("muted", False),
+        )
+
     def play(self, cue: str, volume_scale: float = 1.0) -> None:
-        if not self.enabled:
+        if not self.enabled or self._gain <= 0.0:
             return
         snd = self.sounds.get(cue)
         if snd is None:
             return
         try:
             base_vol = self._VOLUMES.get(cue, 0.75)
+            final_vol = max(0.0, min(1.0, base_vol * self._gain * volume_scale))
+            if final_vol <= 0.0:
+                return
             ch = snd.play()
             if ch is not None:
-                ch.set_volume(max(0.0, min(1.0, base_vol * volume_scale)))
+                ch.set_volume(final_vol)
         except Exception:
             pass
+
+    def play_test_sfx(self) -> bool:
+        """Play UI click + A-major chime at the current effective gain (safe no-op if unavailable/muted)."""
+        if not self.enabled or self._gain <= 0.0:
+            return False
+        self.play("button")
+        self.play("test_chime")
+        return True

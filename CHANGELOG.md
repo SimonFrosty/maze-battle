@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.4.0] - 2026-12-31
+
+### Added
+- **Persistent Settings Screen (`settings_store.py`, `sound_fx.py`, `ui_app.py`, `docs/index.html`):**
+  - Accessible from Title, Lobby, and In-Game (`ESC` closes the modal without leaving an active match), persisted automatically to `settings.json` (Desktop, gitignored) and `localStorage` (Web).
+  - **Audio Tab:** Master Volume (`0–100%`) + Mute, SFX Volume (`0–100%`), `[ TEST SFX ]` A-major chime + click, segmented output meter, and `EFFECTIVE OUTPUT: XX%`.
+  - **Controls Tab:** Rebindable `Move Up/Down/Left/Right`, `Shoot`, `Medkit`, `Reinforcement`, `Fullscreen` (Desktop), and **`Camera Mode (F)`** with live conflict detection, plus `AIM MODE` (`[ MOUSE + ARROWS ]` / `[ ARROWS ONLY ]`).
+  - **Camera & Display Tab:** `Camera Mode` (`Full Maze` / `Lock on Player`), `Default Zoom` (`1.0×–3.0×`), adjustable `Scroll Wheel Zoom Step` (`5%–35%`, default `25%`), `Max Zoom Limit` (`2.5×–5.0×`, default `4.0×`), `Smooth Camera Follow` (`ON` = `lerp 4.0` / `OFF` = instant snap), and `Font Scale` (`100% / 115% / 130%`).
+- **In-Game Camera Zoom, Full-Viewport & Minimap (`ui_app.py`, `docs/index.html`):** Works across all playable gamemodes with `Lock on Player` default, `True Center` framing, **full-viewport zoomed map** filling the entire arena below the top bar with HUD layered cleanly on top, scroll wheel & `-`/`+`/`0` quick-zoom, `F` camera-mode toggle, exact screen-to-world mouse aim inversion, crisp pixelated zoom walls, Dual Shop moved to bottom-left beside the HP bar, and an automatic bottom-right minimap overlay when zoomed `> 1.4×`.
+- **Tiles Coloring `TAKE OVER TILES` Option (`protocol.py`, `maze_engine.py`, `ui_app.py`, `docs/index.html`):** New host lobby toggle allowing players to steal opponents' colored tiles (`+1` mover / `-1` previous owner, live tile-cache overwrite) and running the match until `TIME_UP` instead of ending early on `BOARD_CLEARED`.
+- **New Ground Defense Enemy Unit — Assassin (`ground_defense_engine.py`, `ui_gd_render.py`, `ui_app.py`, `docs/index.html`, `sound_fx.py`):**
+  - Fatter 4-pointed star (`1.4×` scale, `0.36` inner sharpness, green fill + `1px` red outline), `1 HP`, **`2×` normal max speed cap**, **immune to both Ally blue tiles and Ally AI units** (only player lasers kill them), and chases the player neutralizing an Enemy POI via cached shortest-path BFS.
+  - Local per-Enemy-POI trigger after **`2.0s`** of a player neutralizing an Enemy POI (**`20s / 15s / 10s`** per-POI cooldown on Easy / Medium / Hard, so 2 players capturing 2 opposite POIs can both trigger independent Assassins); up to **3 nearest other Enemy POIs** each roll **`50% / 50% / 75%`** individually, playing `assassin_spawn` SFX **locally to the capturing player only**.
+
+### Changed
+- **Typography & Scrollable Restyled Lobby (`ui_app.py`, `docs/index.html`):** Switched body, buttons, inputs, HUD, Squad, Shop, and Dev Console to cleaner, larger `Silkscreen-Regular` (`400`, `20px` body / `12px` HUD / `11px` micro), reserving `Silkscreen-Bold` (`700`, `19px`) for panel headers and `Press Start 2P` (`34px`) for Hero Titles; restructured Lobby into full-width `ROOM CODE` header, 2-column `PLAYERS` + scrollable `MATCH SETTINGS` (`2×` row spacing + vertical scrollbar + `NEUTRAL FLAGS: [ LOW ] [ NORMAL ] [ HIGH ]` scaling non-linearly with maze size), and `[ LEAVE ROOM ]` / `[ START MATCH ]` footer.
+- **Ground Defense Visuals (`ui_gd_render.py`, `ui_app.py`, `docs/index.html`):**
+  - Replaced solid square POI borders with seamless, edge-to-edge scrolling 45° **team-colored diagonal hazard stripes** (`11px`, `0.32` opacity, Enemy `#22c55e`, Ally `#38bdf8`, Neutral `#94a3b8`, rising capture fill, zero black outer border gap) beneath white maze walls.
+  - Added `400ms` `easeOutCubic` center-out **tile-grow animation** (`0.10 → 1.0`) for newly infected Enemy tiles (`enemy_only`).
+- **Ground Defense Pacing & Scaling Reworks (`ground_defense_engine.py`, `protocol.py`):**
+  - **Game Start, Captures & Exponential Ally Timer:** Every starting Ally & Enemy POI immediately spawns 1 unit right when play begins (after countdown); newly captured Ally POIs wait **`5.0s`** before spawning their first unit, and ongoing Ally POI spawn intervals scale **exponentially** with Ally POIs owned (**`5.0s`** at 1 Ally POI → **`30.0s`** at `MAX_POIs / 2` across all difficulties); Enemy captures rely on the global respawn timer (0 instant extra units).
+  - **Non-Linear Maze-Size Scaling:** Red coin cap scales non-linearly (`4` at `35×35` → `15` at `100×100`), and `NEUTRAL FLAGS` (`LOW / NORMAL / HIGH`) scale non-linearly (`4/6/8` at `35×35`, `6/9/12` at `50×50`, `13/20/27` at `100×100`).
+  - **Infected Tile Spread:** Per-POI active pulse cap **`3 / 4 / 4`**, shot delay when under cap **`0.5s / 0.3s / 0.1s`**, speed **`3.0 / 4.0 / 5.0` tiles/s** (Easy / Normal / Hard), infinite range.
+  - **Exponential Enemy Spawn Timer:** Replaced linear scaling with a concave exponential curve (`lam = 2.0`, steepest drop near 1 POI) — **Easy `8s → 4s`**, **Normal `7s → 3s`**, **Hard `5s → 2s`** (matching `2, 3.1, 3.9, 4.4, 4.8, 5s` on Hard).
+
 ## [1.3.11] - 2026-12-30
 
 ### Added

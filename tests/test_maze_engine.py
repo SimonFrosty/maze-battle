@@ -753,6 +753,144 @@ class TilesColoringModeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     maze_engine.MazeMatch(settings, _make_players(2), seed=404)
 
+    def test_takeover_tiles_true_steals_opponent_tiles_emits_delta_and_noop_on_own_tile(self):
+        settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": 10,
+            "density_mode": protocol.DENSITY_CUSTOM,
+            "custom_density": 5,
+            "duration_sec": 120,
+            "respawn_fruits": False,
+            "takeover_tiles": True,
+        }
+        match = maze_engine.MazeMatch(settings, _make_players(2), seed=510)
+        match.walls = [[0] * 10 for _ in range(10)]
+        match.fruits.clear()
+        match.painted.clear()
+
+        p0 = next(p for p in match.players if p.player_id == "p0")
+        p1 = next(p for p in match.players if p.player_id == "p1")
+        p0.x, p0.y, p0.score = 0, 0, 1
+        p1.x, p1.y, p1.score = 2, 0, 1
+        match.painted[(0, 0)] = p0.slot
+        match.painted[(2, 0)] = p1.slot
+
+        init_pkt = match.get_initial_payload()
+        self.assertIs(init_pkt["takeover_tiles"], True)
+
+        # p0 moves RIGHT onto unpainted (1, 0): paints it, +1 score
+        ev_paint = match.apply_move("p0", "RIGHT")
+        self.assertEqual(match.painted[(1, 0)], p0.slot)
+        self.assertEqual(p0.score, 2)
+        self.assertEqual(p1.score, 1)
+        self.assertTrue(any(e["kind"] == "TILE_PAINTED" and (e["x"], e["y"]) == (1, 0) and e["slot"] == p0.slot for e in ev_paint))
+
+        # p0 moves LEFT back onto own tile (0, 0): no-op, no score change, no TILE_PAINTED
+        ev_own = match.apply_move("p0", "LEFT")
+        self.assertEqual(p0.score, 2)
+        self.assertEqual(p1.score, 1)
+        self.assertFalse(any(e["kind"] == "TILE_PAINTED" for e in ev_own))
+
+        # p0 moves RIGHT to (1, 0) (own), then RIGHT to (2, 0) (p1's tile): steals it!
+        match.apply_move("p0", "RIGHT")
+        ev_steal = match.apply_move("p0", "RIGHT")
+        self.assertEqual(match.painted[(2, 0)], p0.slot)
+        self.assertEqual(p0.score, 3)
+        self.assertEqual(p1.score, 0)
+        steal_evts = [e for e in ev_steal if e["kind"] == "TILE_PAINTED"]
+        self.assertEqual(len(steal_evts), 1)
+        self.assertEqual((steal_evts[0]["x"], steal_evts[0]["y"]), (2, 0))
+        self.assertEqual(steal_evts[0]["slot"], p0.slot)
+        self.assertEqual(steal_evts[0]["prev_slot"], p1.slot)
+
+        # Stealing another tile from a 0-score victim clamps victim score at >= 0
+        match.painted[(3, 0)] = p1.slot
+        ev_clamp = match.apply_move("p0", "RIGHT")
+        self.assertEqual(match.painted[(3, 0)], p0.slot)
+        self.assertEqual(p0.score, 4)
+        self.assertEqual(p1.score, 0)
+        self.assertTrue(any(e["kind"] == "TILE_PAINTED" and (e["x"], e["y"]) == (3, 0) and e["slot"] == p0.slot for e in ev_clamp))
+
+    def test_takeover_tiles_true_does_not_end_on_board_cleared_only_time_up(self):
+        settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": 10,
+            "density_mode": protocol.DENSITY_CUSTOM,
+            "custom_density": 5,
+            "duration_sec": 60,
+            "respawn_fruits": False,
+            "takeover_tiles": True,
+        }
+        match = maze_engine.MazeMatch(settings, _make_players(2), seed=511)
+        match.walls = [[0] * 10 for _ in range(10)]
+        match.fruits.clear()
+        t0 = match.start_time
+
+        # Paint every tile except (1, 0)
+        for pos in match.floor_tiles:
+            if pos != (1, 0):
+                match.painted[pos] = 1
+        p0 = next(p for p in match.players if p.player_id == "p0")
+        p0.x, p0.y = 0, 0
+
+        # Painting the very last unpainted tile with 0 fruits & 0 waves left MUST NOT end early
+        match.apply_move("p0", "RIGHT", now=t0 + 10.0)
+        st = match.get_state_payload()
+        self.assertEqual(st["unpainted_left"], 0)
+        self.assertEqual(st["fruits"], [])
+        self.assertEqual(st["waves_left"], 0)
+        self.assertFalse(match.finished)
+        self.assertIsNone(match.finish_reason)
+
+        # Mid-match tick also keeps match running
+        match.tick(now=t0 + 30.0)
+        self.assertFalse(match.finished)
+
+        # Only TIME_UP ends the match
+        match.tick(now=t0 + 60.0)
+        self.assertTrue(match.finished)
+        self.assertEqual(match.finish_reason, "TIME_UP")
+
+    def test_takeover_tiles_false_preserves_no_steal_and_board_cleared_end(self):
+        settings = {
+            "gamemode": protocol.MODE_TILES,
+            "grid_size": 10,
+            "density_mode": protocol.DENSITY_CUSTOM,
+            "custom_density": 5,
+            "duration_sec": 60,
+            "respawn_fruits": False,
+            "takeover_tiles": False,
+        }
+        match = maze_engine.MazeMatch(settings, _make_players(2), seed=512)
+        match.walls = [[0] * 10 for _ in range(10)]
+        match.fruits.clear()
+        t0 = match.start_time
+
+        self.assertIs(match.get_initial_payload()["takeover_tiles"], False)
+
+        p0 = next(p for p in match.players if p.player_id == "p0")
+        p1 = next(p for p in match.players if p.player_id == "p1")
+        p0.x, p0.y, p0.score = 0, 0, 1
+        p1.x, p1.y, p1.score = 1, 0, 1
+        match.painted.clear()
+        match.painted[(0, 0)] = p0.slot
+        match.painted[(1, 0)] = p1.slot
+
+        # Stepping on p1's tile does NOT steal it
+        ev = match.apply_move("p0", "RIGHT", now=t0 + 5.0)
+        self.assertEqual(match.painted[(1, 0)], p1.slot)
+        self.assertEqual(p0.score, 1)
+        self.assertEqual(p1.score, 1)
+        self.assertFalse(any(e["kind"] == "TILE_PAINTED" for e in ev))
+
+        # Painting the last unpainted tile still ends immediately with BOARD_CLEARED
+        for pos in match.floor_tiles:
+            if pos != (2, 0):
+                match.painted[pos] = p1.slot
+        match.apply_move("p0", "RIGHT", now=t0 + 6.0)
+        self.assertTrue(match.finished)
+        self.assertEqual(match.finish_reason, "BOARD_CLEARED")
+
 
 class EscapeMasterModeTests(unittest.TestCase):
     def test_escape_master_opposite_quadrant_exit_timer_ranking_and_all_escaped(self):

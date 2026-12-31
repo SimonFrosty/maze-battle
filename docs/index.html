@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.3.11</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.4.0</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -50,7 +50,17 @@
       --start-blue: #2563eb;
 
       --font-ui: "Silkscreen", "Consolas", "Courier New", monospace;
+      --font-head: "Silkscreen", "Consolas", "Courier New", monospace;
       --font-hero: "Press Start 2P", "Silkscreen", monospace;
+      --font-scale: 1;
+      --text-hero: 34px;
+      --text-panel: 19px;
+      --text-body: 20px;
+      --text-hud: 12px;
+      --weight-body: 400;
+      --weight-head: 700;
+      --letter-spacing: 0.0px;
+      --line-height: 1.55;
     }
 
     *, *::before, *::after {
@@ -65,8 +75,10 @@
       background: var(--bg-main);
       color: var(--text-primary);
       font-family: var(--font-ui);
-      font-size: 16px;
-      line-height: 1.45;
+      font-size: calc(var(--text-body) * var(--font-scale));
+      font-weight: var(--weight-body);
+      letter-spacing: var(--letter-spacing);
+      line-height: var(--line-height);
       -webkit-font-smoothing: none;
     }
 
@@ -95,10 +107,11 @@
     }
 
     .topbar-title {
-      font-size: 15px;
-      font-weight: 700;
+      font-family: var(--font-head);
+      font-size: calc(15px * var(--font-scale));
+      font-weight: var(--weight-head);
       color: var(--text-muted);
-      letter-spacing: 0.04em;
+      letter-spacing: var(--letter-spacing);
     }
 
     .topbar-right {
@@ -113,13 +126,14 @@
       background: #241c0a;
       border: 1px solid var(--text-warn);
       color: var(--text-warn);
-      font-size: 13px;
-      font-weight: 700;
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
     }
 
     /* Buttons & Inputs */
     button, input {
       font-family: var(--font-ui);
+      font-weight: var(--weight-body);
       border-radius: 0;
     }
 
@@ -133,8 +147,8 @@
       background: var(--bg-input);
       color: var(--text-primary);
       border: 1px solid var(--border-default);
-      font-size: 15px;
-      font-weight: 700;
+      font-size: calc(15px * var(--font-scale));
+      font-weight: var(--weight-body);
       cursor: pointer;
       text-decoration: none;
       transition: background-color 0.08s linear, border-color 0.08s linear;
@@ -221,12 +235,14 @@
 
     .panel-title {
       position: absolute;
-      top: -11px;
+      top: -12px;
       left: 12px;
       background: var(--bg-main);
       padding: 0 8px;
-      font-size: 14px;
-      font-weight: 700;
+      font-family: var(--font-head);
+      font-size: calc(var(--text-panel) * var(--font-scale));
+      font-weight: var(--weight-head);
+      line-height: 1.2;
       color: var(--text-accent);
       margin: 0;
     }
@@ -259,25 +275,26 @@
     .hero-head h1 {
       margin: 0;
       font-family: var(--font-hero);
-      font-size: clamp(20px, 3.6vw, 32px);
+      font-size: clamp(18px, 3.6vw, calc(var(--text-hero) * var(--font-scale)));
+      font-weight: var(--weight-body);
       line-height: 1.35;
       color: var(--text-primary);
-      letter-spacing: 0.04em;
+      letter-spacing: var(--letter-spacing);
     }
 
     .hero-sub {
       margin: 0;
-      font-size: 15px;
+      font-size: calc(15px * var(--font-scale));
       color: var(--text-accent);
-      font-weight: 700;
+      font-weight: var(--weight-body);
     }
 
     .field-label {
       display: block;
       margin-bottom: 8px;
-      font-size: 14px;
+      font-size: calc(14px * var(--font-scale));
       color: var(--text-muted);
-      font-weight: 700;
+      font-weight: var(--weight-body);
     }
 
     .code-row {
@@ -312,14 +329,14 @@
 
     .desktop-note a {
       color: var(--text-accent);
-      font-weight: 700;
+      font-weight: var(--weight-body);
     }
 
     .status-banner {
       padding: 12px 16px;
       border: 1px solid var(--border-default);
-      font-size: 15px;
-      font-weight: 700;
+      font-size: calc(15px * var(--font-scale));
+      font-weight: var(--weight-body);
       text-align: center;
     }
 
@@ -372,30 +389,42 @@
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 14px;
     }
 
     .room-code-display {
-      font-size: clamp(16px, 2.2vw, 22px);
-      font-weight: 700;
+      font-family: var(--font-hero);
+      font-size: clamp(18px, 2.5vw, calc(26px * var(--font-scale)));
+      font-weight: var(--weight-body);
       color: var(--text-primary);
       word-break: break-all;
+      letter-spacing: 0.04em;
+    }
+
+    .code-panel-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
     }
 
     .pill-tag {
-      font-size: 13px;
-      font-weight: 700;
+      padding: 6px 10px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-dim);
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
     }
 
     .lobby-columns {
       display: grid;
-      grid-template-columns: minmax(290px, 1.05fr) minmax(300px, 1.25fr);
+      grid-template-columns: minmax(290px, 1.0fr) minmax(320px, 1.35fr);
       gap: 18px;
     }
 
     .roster-grid {
-      display: grid;
-      grid-template-columns: 1fr;
+      display: flex;
+      flex-direction: column;
       gap: 8px;
     }
 
@@ -403,10 +432,10 @@
       display: flex;
       align-items: center;
       gap: 12px;
-      padding: 8px 12px;
+      padding: 10px 12px;
       background: var(--bg-input);
       border: 1px solid var(--border-dim);
-      min-height: 48px;
+      min-height: 52px;
     }
 
     .roster-row.is-you {
@@ -419,11 +448,12 @@
       flex-direction: column;
       min-width: 0;
       flex: 1;
+      gap: 2px;
     }
 
     .roster-name {
-      font-size: 15px;
-      font-weight: 700;
+      font-size: calc(15px * var(--font-scale));
+      font-weight: var(--weight-body);
       color: var(--text-primary);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -431,14 +461,55 @@
     }
 
     .roster-sub {
-      font-size: 12px;
-      font-weight: 700;
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
+      color: var(--text-muted);
+    }
+
+    .roster-status {
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
+      padding: 3px 8px;
+      border: 1px solid var(--border-dim);
+      background: var(--bg-panel);
+      flex-shrink: 0;
+    }
+
+    .roster-status.is-host {
+      color: var(--text-success);
+      border-color: var(--text-success);
+    }
+
+    .roster-status.is-guest {
+      color: var(--text-muted);
+      border-color: var(--border-dim);
     }
 
     .settings-rows {
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 22px;
+      max-height: min(460px, calc(100dvh - 340px));
+      overflow-y: auto;
+      padding-right: 8px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-dim) var(--bg-input);
+    }
+
+    .settings-rows::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    .settings-rows::-webkit-scrollbar-track {
+      background: var(--bg-input);
+    }
+
+    .settings-rows::-webkit-scrollbar-thumb {
+      background: var(--border-dim);
+    }
+
+    .settings-rows::-webkit-scrollbar-thumb:hover {
+      background: var(--border-default);
     }
 
     .setting-row {
@@ -446,8 +517,9 @@
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 8px 12px;
-      padding-bottom: 8px;
+      gap: 10px 14px;
+      padding: 4px 0 16px;
+      line-height: 1.75;
       border-bottom: 1px solid #1e242e;
     }
 
@@ -457,15 +529,15 @@
     }
 
     .setting-key {
-      font-size: 14px;
+      font-size: calc(13px * var(--font-scale));
       color: var(--text-muted);
-      font-weight: 700;
+      font-weight: var(--weight-body);
     }
 
     .setting-val {
-      font-size: 15px;
+      font-size: calc(15px * var(--font-scale));
       color: var(--text-primary);
-      font-weight: 700;
+      font-weight: var(--weight-body);
     }
 
     .setting-controls {
@@ -473,6 +545,41 @@
       flex-wrap: wrap;
       gap: 6px;
       align-items: center;
+    }
+
+    .toggle-btn {
+      padding: 5px 10px;
+      min-height: 30px;
+      background: var(--bg-input);
+      color: var(--text-muted);
+      border: 1px solid var(--border-dim);
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
+      cursor: pointer;
+    }
+
+    .toggle-btn:hover:not(:disabled) {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .toggle-btn:disabled {
+      cursor: default;
+      opacity: 0.85;
+    }
+
+    .toggle-btn.is-active {
+      background: var(--bg-active);
+      border: 2px solid var(--text-accent);
+      color: var(--text-accent);
+      padding: 4px 9px;
+    }
+
+    .toggle-btn.is-active-green {
+      background: #0f2418;
+      border: 2px solid var(--text-success);
+      color: var(--text-success);
+      padding: 4px 9px;
     }
 
     .gamemode-grid {
@@ -487,13 +594,23 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 6px 9px;
+      padding: 7px 10px;
       background: var(--bg-input);
       border: 1px solid var(--border-dim);
       color: var(--text-primary);
-      font-size: 12px;
-      font-weight: 700;
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
       min-width: 0;
+      text-align: left;
+    }
+
+    button.gamemode-chip {
+      cursor: pointer;
+    }
+
+    button.gamemode-chip:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: var(--border-default);
     }
 
     .gamemode-chip.is-soon {
@@ -504,7 +621,7 @@
       background: var(--bg-active);
       border: 2px solid var(--text-accent);
       color: var(--text-accent);
-      padding: 5px 8px;
+      padding: 6px 9px;
     }
 
     .gamemode-chip.is-selected.is-soon {
@@ -529,18 +646,19 @@
     }
 
     .coming-soon-title {
-      font-size: 14px;
-      font-weight: 700;
+      font-family: var(--font-head);
+      font-size: calc(14px * var(--font-scale));
+      font-weight: var(--weight-head);
       color: var(--text-warn);
     }
 
     .coming-soon-summary {
-      font-size: 13px;
+      font-size: calc(13px * var(--font-scale));
       color: var(--text-primary);
     }
 
     .coming-soon-note {
-      font-size: 12px;
+      font-size: calc(var(--text-hud) * var(--font-scale));
       color: var(--text-muted);
     }
 
@@ -552,13 +670,20 @@
       gap: 12px;
     }
 
+    .lobby-footer-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
     .waiting-box {
       padding: 10px 18px;
       background: var(--bg-panel);
       border: 1px solid var(--border-dim);
       color: var(--text-muted);
-      font-size: 14px;
-      font-weight: 700;
+      font-size: calc(14px * var(--font-scale));
+      font-weight: var(--weight-body);
     }
 
     /* Screen 3: Game */
@@ -585,8 +710,8 @@
     }
 
     .escape-banner-sub {
-      font-size: 14px;
-      font-weight: 700;
+      font-size: calc(14px * var(--font-scale));
+      font-weight: var(--weight-body);
       color: var(--text-warn);
       margin: 2px 0 0;
     }
@@ -606,8 +731,8 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: 14px;
-      font-weight: 700;
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
     }
 
     .hud-center {
@@ -617,12 +742,14 @@
 
     .hud-timer {
       font-family: var(--font-hero);
-      font-size: clamp(16px, 2.2vw, 22px);
+      font-size: clamp(14px, 2.2vw, calc(22px * var(--font-scale)));
+      font-weight: var(--weight-body);
       line-height: 1.2;
     }
 
     .hud-sub {
-      font-size: 12px;
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
       color: var(--text-muted);
       margin-top: 2px;
     }
@@ -634,6 +761,7 @@
     }
 
     .game-arena {
+      position: relative;
       flex: 1;
       display: flex;
       align-items: stretch;
@@ -641,9 +769,37 @@
       min-height: 0;
     }
 
+    .game-arena.is-zoomed .board-stage {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+    }
+
+    .game-arena.is-zoomed .gd-left-hud {
+      position: relative;
+      z-index: 12;
+      pointer-events: none;
+    }
+
+    .game-arena.is-zoomed .gd-left-hud .gd-shop-row,
+    .game-arena.is-zoomed .gd-left-hud .gd-medkit-btn {
+      pointer-events: auto;
+    }
+
+    .game-arena.is-zoomed .game-right-col {
+      position: relative;
+      z-index: 12;
+      margin-left: auto;
+      pointer-events: none;
+    }
+
+    .game-arena.is-zoomed .game-right-col .live-lb-rows {
+      pointer-events: auto;
+    }
+
     .gd-left-hud {
-      width: 192px;
-      flex: 0 0 192px;
+      width: 268px;
+      flex: 0 0 268px;
       display: flex;
       flex-direction: column;
       justify-content: flex-end;
@@ -661,7 +817,16 @@
     .gd-vitals-body {
       display: flex;
       align-items: flex-end;
-      gap: 16px;
+      gap: 12px;
+    }
+
+    .gd-left-side-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      gap: 10px;
     }
 
     .gd-hp-col {
@@ -669,14 +834,15 @@
       flex-direction: column;
       align-items: center;
       gap: 7px;
+      flex-shrink: 0;
     }
 
     .gd-hp-head {
       display: flex;
       align-items: center;
       gap: 7px;
-      font-size: 16px;
-      font-weight: 700;
+      font-size: calc(15px * var(--font-scale));
+      font-weight: var(--weight-body);
       color: var(--text-primary);
     }
 
@@ -707,16 +873,17 @@
     }
 
     .gd-hp-pct {
-      font-size: 16px;
-      font-weight: 700;
+      font-size: calc(15px * var(--font-scale));
+      font-weight: var(--weight-body);
       color: var(--text-success);
     }
 
     .gd-coins-row {
       display: flex;
       align-items: flex-end;
+      justify-content: flex-start;
       gap: 16px;
-      padding-bottom: 28px;
+      padding-bottom: 2px;
     }
 
     .gd-coin-col {
@@ -724,8 +891,8 @@
       flex-direction: column;
       align-items: center;
       gap: 5px;
-      font-size: 16px;
-      font-weight: 700;
+      font-size: calc(15px * var(--font-scale));
+      font-weight: var(--weight-body);
     }
 
     .game-right-col {
@@ -799,7 +966,7 @@
       align-items: center;
       gap: 5px;
       color: #fda4af;
-      font-weight: 700;
+      font-weight: var(--weight-body);
       flex-shrink: 0;
     }
 
@@ -824,8 +991,8 @@
     }
 
     .gd-squad-pct {
-      font-size: 13px;
-      font-weight: 700;
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
       min-width: 38px;
       text-align: right;
     }
@@ -881,7 +1048,7 @@
       top: 5px;
       right: 7px;
       font-size: 11px;
-      font-weight: 700;
+      font-weight: var(--weight-body);
       color: var(--text-accent);
       pointer-events: none;
     }
@@ -896,7 +1063,7 @@
       justify-content: center;
       gap: 6px;
       font-size: 11px;
-      font-weight: 700;
+      font-weight: var(--weight-body);
     }
 
     .gd-medkit-cost-item {
@@ -1004,10 +1171,11 @@
     }
 
     .live-lb-header {
-      font-size: 12px;
-      font-weight: 700;
+      font-family: var(--font-head);
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-head);
       color: var(--text-muted);
-      letter-spacing: 0.06em;
+      letter-spacing: var(--letter-spacing);
       padding: 0 6px 6px;
       border-bottom: 1px solid #2a323e;
       margin-bottom: 6px;
@@ -1056,14 +1224,15 @@
 
     .live-lb-ord {
       flex: 0 0 32px;
-      font-size: 13px;
-      font-weight: 700;
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
     }
 
     .live-lb-name {
       flex: 1;
       min-width: 0;
-      font-size: 13px;
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -1077,7 +1246,8 @@
     }
 
     .live-lb-metric {
-      font-size: 13px;
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      font-weight: var(--weight-body);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -1159,8 +1329,9 @@
     }
 
     .lb-header-row {
-      font-size: 13px;
-      font-weight: 700;
+      font-family: var(--font-head);
+      font-size: calc(13px * var(--font-scale));
+      font-weight: var(--weight-head);
       color: var(--text-muted);
       border-bottom: 1px solid var(--border-dim);
       padding-top: 4px;
@@ -1183,13 +1354,13 @@
     }
 
     .lb-rank {
-      font-size: 18px;
-      font-weight: 700;
+      font-size: calc(17px * var(--font-scale));
+      font-weight: var(--weight-body);
     }
 
     .lb-player {
-      font-size: 16px;
-      font-weight: 700;
+      font-size: calc(15px * var(--font-scale));
+      font-weight: var(--weight-body);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -1199,14 +1370,227 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: 13px;
-      font-weight: 700;
+      font-size: calc(13px * var(--font-scale));
+      font-weight: var(--weight-body);
     }
 
     .lb-metric {
       text-align: right;
-      font-size: 17px;
-      font-weight: 700;
+      font-size: calc(16px * var(--font-scale));
+      font-weight: var(--weight-body);
+    }
+
+    /* Settings Modal */
+    .settings-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(6, 7, 10, 0.84);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .settings-modal {
+      width: 100%;
+      max-width: 720px;
+      max-height: calc(100dvh - 32px);
+      background: var(--bg-panel);
+      border: 2px solid var(--border-default);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .settings-modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: var(--bg-input);
+      border-bottom: 1px solid var(--border-dim);
+    }
+
+    .settings-modal-title {
+      margin: 0;
+      font-family: var(--font-head);
+      font-size: calc(var(--text-panel) * var(--font-scale));
+      font-weight: var(--weight-head);
+      color: var(--text-accent);
+    }
+
+    .settings-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-bottom: 1px solid var(--border-dim);
+      background: var(--bg-input);
+    }
+
+    .settings-tab-btn {
+      padding: 10px 12px;
+      background: transparent;
+      border: none;
+      border-right: 1px solid var(--border-dim);
+      border-bottom: 2px solid transparent;
+      color: var(--text-muted);
+      font-family: var(--font-ui);
+      font-size: calc(13px * var(--font-scale));
+      font-weight: var(--weight-body);
+      cursor: pointer;
+    }
+
+    .settings-tab-btn:last-child {
+      border-right: none;
+    }
+
+    .settings-tab-btn:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .settings-tab-btn.is-active {
+      background: var(--bg-active);
+      color: var(--text-accent);
+      border-bottom-color: var(--text-accent);
+    }
+
+    .settings-body {
+      padding: 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-height: 280px;
+    }
+
+    .settings-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+      padding: 8px 0;
+      border-bottom: 1px solid #1c222b;
+    }
+
+    .settings-row:last-child {
+      border-bottom: none;
+    }
+
+    .settings-label {
+      font-size: calc(14px * var(--font-scale));
+      font-weight: var(--weight-body);
+      color: var(--text-primary);
+    }
+
+    .settings-ctrl-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .settings-slider {
+      width: 170px;
+      accent-color: var(--text-accent);
+      cursor: pointer;
+    }
+
+    .settings-val-readout {
+      min-width: 54px;
+      text-align: right;
+      font-size: calc(13px * var(--font-scale));
+      color: var(--text-accent);
+    }
+
+    .audio-test-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-dim);
+      margin-top: 4px;
+    }
+
+    .audio-meter {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex: 1;
+      min-width: 120px;
+      height: 18px;
+    }
+
+    .audio-meter-seg {
+      flex: 1;
+      height: 100%;
+      background: #1b2028;
+      border: 1px solid #2b323d;
+    }
+
+    .audio-meter-seg.is-lit-low { background: var(--text-success); border-color: var(--text-success); }
+    .audio-meter-seg.is-lit-mid { background: var(--text-warn); border-color: var(--text-warn); }
+    .audio-meter-seg.is-lit-high { background: var(--text-accent); border-color: var(--text-accent); }
+
+    .audio-eff-readout {
+      font-size: calc(var(--text-hud) * var(--font-scale));
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    .conflict-banner {
+      padding: 8px 12px;
+      background: #241014;
+      border: 1px solid var(--text-error);
+      color: var(--text-error);
+      font-size: calc(var(--text-hud) * var(--font-scale));
+    }
+
+    .keybind-btn {
+      min-width: 156px;
+      min-height: 34px;
+      padding: 5px 10px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-default);
+      color: var(--text-primary);
+      font-size: calc(13px * var(--font-scale));
+      cursor: pointer;
+    }
+
+    .keybind-btn.is-listening {
+      border: 2px solid var(--text-warn);
+      color: var(--text-warn);
+      background: #221c0c;
+    }
+
+    .keybind-btn.is-conflict {
+      border: 2px solid var(--text-error);
+      color: var(--text-error);
+      background: #240e12;
+    }
+
+    .conflict-badge {
+      padding: 2px 6px;
+      background: #240e12;
+      border: 1px solid var(--text-error);
+      color: var(--text-error);
+      font-size: 11px;
+    }
+
+    .settings-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      background: var(--bg-input);
+      border-top: 1px solid var(--border-dim);
     }
 
     /* Toast */
@@ -1219,17 +1603,22 @@
       border: 1px solid var(--text-warn);
       color: var(--text-warn);
       padding: 8px 16px;
-      font-size: 14px;
-      font-weight: 700;
-      z-index: 40;
+      font-size: calc(14px * var(--font-scale));
+      font-weight: var(--weight-body);
+      z-index: 70;
       max-width: calc(100vw - 32px);
       text-align: center;
     }
 
     @media (max-width: 1020px) {
+      :root {
+        --text-hero: 28px;
+        --text-panel: 17px;
+        --text-body: 18px;
+      }
       .gd-left-hud {
-        width: 156px;
-        flex: 0 0 156px;
+        width: 224px;
+        flex: 0 0 224px;
       }
       .gd-hp-bar {
         width: 42px;
@@ -1251,6 +1640,11 @@
     }
 
     @media (max-width: 680px) {
+      :root {
+        --text-hero: 22px;
+        --text-panel: 15px;
+        --text-body: 16px;
+      }
       .game-arena {
         flex-direction: column;
         gap: 8px;
@@ -1299,9 +1693,10 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.3.11</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.0</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
+      <button type="button" class="btn btn-sm" id="btn-settings">[ SETTINGS ]</button>
       <button type="button" class="btn btn-sm" id="btn-sfx-toggle" aria-pressed="true">[ SFX: ON ]</button>
     </div>
   </header>
@@ -1311,7 +1706,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.3.11 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
+        <p class="hero-sub">WEB CLIENT v1.4.0 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
       </div>
 
       <div class="panel">
@@ -1362,31 +1757,34 @@
     <!-- SCREEN 2: LOBBY -->
     <section id="screen-lobby" class="lobby-wrap hidden" aria-label="Room Lobby">
       <div class="panel">
-        <h2 class="panel-title">[ SHAREABLE ROOM CODE ]</h2>
+        <h2 class="panel-title">[ ROOM CODE ]</h2>
         <div class="code-panel-body">
-          <div>
-            <div class="room-code-display" id="lobby-room-code">---</div>
+          <div class="room-code-display" id="lobby-room-code">---</div>
+          <div class="code-panel-right">
+            <button type="button" class="btn btn-accent" id="btn-copy-code">[ COPY CODE ]</button>
             <div class="pill-tag" id="lobby-tunnel-pill"></div>
           </div>
-          <button type="button" class="btn btn-accent" id="btn-copy-code">[ COPY CODE ]</button>
         </div>
       </div>
 
       <div class="lobby-columns">
         <div class="panel">
-          <h2 class="panel-title" id="lobby-roster-title">[ CONNECTED PLAYERS ]</h2>
+          <h2 class="panel-title" id="lobby-roster-title">PLAYERS (0/6)</h2>
           <div class="roster-grid" id="lobby-roster"></div>
         </div>
 
         <div class="panel">
-          <h2 class="panel-title" id="lobby-settings-title">[ MATCH SETTINGS ]</h2>
+          <h2 class="panel-title" id="lobby-settings-title">MATCH SETTINGS</h2>
           <div class="settings-rows" id="lobby-settings"></div>
         </div>
       </div>
 
       <div class="lobby-footer">
         <button type="button" class="btn btn-danger" id="btn-leave-lobby">[ LEAVE ROOM ]</button>
-        <div class="waiting-box" id="lobby-waiting-msg">WAITING FOR HOST TO START...</div>
+        <div class="lobby-footer-right">
+          <div class="waiting-box" id="lobby-waiting-msg">WAITING FOR HOST TO START...</div>
+          <button type="button" class="btn btn-success hidden" id="btn-start-match">[ START MATCH ]</button>
+        </div>
       </div>
     </section>
 
@@ -1409,7 +1807,7 @@
         </div>
       </div>
 
-      <div class="game-arena">
+      <div class="game-arena" id="game-arena">
         <aside class="gd-left-hud hidden" id="gd-left-hud" aria-label="Player Vitals">
           <div class="gd-hearts-row" id="gd-hearts-row"></div>
           <div class="gd-vitals-body">
@@ -1418,14 +1816,38 @@
               <div class="gd-hp-bar" id="gd-hp-bar"></div>
               <div class="gd-hp-pct" id="gd-hp-pct">100%</div>
             </div>
-            <div class="gd-coins-row">
-              <div class="gd-coin-col" style="color: var(--text-warn);">
-                <span id="gd-yellow-coins">0</span>
-                <span id="gd-yellow-coin-icon"></span>
+            <div class="gd-left-side-col">
+              <div class="gd-coins-row">
+                <div class="gd-coin-col" style="color: var(--text-warn);">
+                  <span id="gd-yellow-coins">0</span>
+                  <span id="gd-yellow-coin-icon"></span>
+                </div>
+                <div class="gd-coin-col" style="color: #f43f5e;">
+                  <span id="gd-red-coins">0</span>
+                  <span id="gd-red-coin-icon"></span>
+                </div>
               </div>
-              <div class="gd-coin-col" style="color: #f43f5e;">
-                <span id="gd-red-coins">0</span>
-                <span id="gd-red-coin-icon"></span>
+
+              <div class="gd-shop-row hidden" id="gd-shop-row">
+                <button type="button" class="gd-medkit-btn hidden" id="btn-medkit" aria-label="Use Medkit">
+                  <span id="gd-medkit-icon-slot"></span>
+                  <span class="gd-medkit-cost">
+                    <span class="gd-medkit-cost-item" id="gd-medkit-cost-y" style="color: var(--text-warn);"></span>
+                    <span class="gd-medkit-cost-item" id="gd-medkit-cost-r" style="color: #f43f5e;"></span>
+                  </span>
+                  <span class="gd-medkit-cd-shade hidden" id="gd-medkit-cd-shade"></span>
+                  <span class="gd-medkit-cd-text hidden" id="gd-medkit-cd-text"></span>
+                </button>
+
+                <button type="button" class="gd-medkit-btn gd-ally-btn hidden" id="btn-buy-ally" aria-label="Spawn 6 Ally Reinforcements">
+                  <span class="gd-ally-qty" aria-hidden="true">x6</span>
+                  <span id="gd-ally-icon-slot"></span>
+                  <span class="gd-medkit-cost">
+                    <span class="gd-medkit-cost-item" id="gd-ally-cost-y" style="color: var(--text-warn);"></span>
+                  </span>
+                  <span class="gd-medkit-cd-shade hidden" id="gd-ally-cd-shade"></span>
+                  <span class="gd-medkit-cd-text hidden" id="gd-ally-cd-text"></span>
+                </button>
               </div>
             </div>
           </div>
@@ -1451,28 +1873,6 @@
             <div class="live-lb-header" id="live-lb-header">RANKINGS</div>
             <div class="live-lb-rows" id="live-lb-rows"></div>
           </aside>
-
-          <div class="gd-shop-row hidden" id="gd-shop-row">
-            <button type="button" class="gd-medkit-btn hidden" id="btn-medkit" aria-label="Use Medkit">
-              <span id="gd-medkit-icon-slot"></span>
-              <span class="gd-medkit-cost">
-                <span class="gd-medkit-cost-item" id="gd-medkit-cost-y" style="color: var(--text-warn);"></span>
-                <span class="gd-medkit-cost-item" id="gd-medkit-cost-r" style="color: #f43f5e;"></span>
-              </span>
-              <span class="gd-medkit-cd-shade hidden" id="gd-medkit-cd-shade"></span>
-              <span class="gd-medkit-cd-text hidden" id="gd-medkit-cd-text"></span>
-            </button>
-
-            <button type="button" class="gd-medkit-btn gd-ally-btn hidden" id="btn-buy-ally" aria-label="Spawn 6 Ally Reinforcements">
-              <span class="gd-ally-qty" aria-hidden="true">x6</span>
-              <span id="gd-ally-icon-slot"></span>
-              <span class="gd-medkit-cost">
-                <span class="gd-medkit-cost-item" id="gd-ally-cost-y" style="color: var(--text-warn);"></span>
-              </span>
-              <span class="gd-medkit-cd-shade hidden" id="gd-ally-cd-shade"></span>
-              <span class="gd-medkit-cd-text hidden" id="gd-ally-cd-text"></span>
-            </button>
-          </div>
         </div>
       </div>
 
@@ -1509,15 +1909,34 @@
     </section>
   </main>
 
+  <div id="settings-backdrop" class="settings-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="settings-modal" id="settings-modal">
+      <div class="settings-modal-head">
+        <h2 class="settings-modal-title" id="settings-modal-title">[ SETTINGS ]</h2>
+        <button type="button" class="btn btn-sm" id="btn-settings-close">[ X ]</button>
+      </div>
+      <div class="settings-tabs" role="tablist">
+        <button type="button" class="settings-tab-btn is-active" id="tab-audio" role="tab" aria-selected="true" data-tab="audio">AUDIO</button>
+        <button type="button" class="settings-tab-btn" id="tab-controls" role="tab" aria-selected="false" data-tab="controls">CONTROLS</button>
+        <button type="button" class="settings-tab-btn" id="tab-camera" role="tab" aria-selected="false" data-tab="camera">CAMERA &amp; DISPLAY</button>
+      </div>
+      <div class="settings-body" id="settings-body"></div>
+      <div class="settings-footer">
+        <button type="button" class="btn btn-sm btn-danger" id="btn-settings-reset-all">[ RESET ALL ]</button>
+        <button type="button" class="btn btn-sm btn-success" id="btn-settings-apply">[ APPLY &amp; BACK ]</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden" role="alert" aria-live="assertive"></div>
 
   <script>
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.3.11)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.4.0)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.3.11";
+    const APP_VERSION = "v1.4.0";
     const PROTOCOL_VERSION = 1;
     const DEFAULT_RELAY_URL = "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev";
     const MB2_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -1583,7 +2002,36 @@
     const GD_DIFF_MEDIUM = "MEDIUM";
     const GD_DIFF_HARD = "HARD";
     const GD_DIFF_MAX_LIVES = { EASY: 3, MEDIUM: 2, HARD: 1 };
-    const GD_PULSE_SPEED_BY_DIFF = { EASY: 2.5, MEDIUM: 3.5, HARD: 5.0 };
+    const GD_PULSE_SPEED_BY_DIFF = { EASY: 3.0, MEDIUM: 4.0, HARD: 5.0 };
+    const GD_UNIT_KIND_NORMAL = 0;
+    const GD_UNIT_KIND_ASSASSIN = 1;
+    const GD_ASSASSIN_FILL = "#22c55e";
+    const GD_ASSASSIN_OUTLINE = "#ef4444";
+    const GD_ASSASSIN_SIZE_SCALE = 1.4;
+    const GD_ASSASSIN_INNER_SHARPNESS = 0.36;
+    const GD_MIN_GRID = 35;
+    const GD_NEUTRAL_LOW = "LOW";
+    const GD_NEUTRAL_NORMAL = "NORMAL";
+    const GD_NEUTRAL_HIGH = "HIGH";
+    const GD_NEUTRAL_BASE_BY_PRESET = { LOW: 4, NORMAL: 6, HIGH: 8 };
+
+    function gdNeutralFlagCount(mazeSize, preset = GD_NEUTRAL_NORMAL) {
+      const base = GD_NEUTRAL_BASE_BY_PRESET[String(preset || GD_NEUTRAL_NORMAL).toUpperCase()] ?? 6;
+      const n = Math.max(GD_MIN_GRID, Math.floor(Number(mazeSize) || GD_MIN_GRID));
+      return Math.max(1, Math.round(base * Math.pow(n / 35, 1.15)));
+    }
+    const GD_POI_STRIPE_WIDTH_PX = 11;
+    const GD_POI_STRIPE_OPACITY = 0.32;
+    const GD_POI_STRIPE_ANGLE_DEG = 45;
+    const GD_POI_COLOR_ENEMY = "#22c55e";
+    const GD_POI_COLOR_ALLY = "#38bdf8";
+    const GD_POI_COLOR_NEUTRAL = "#94a3b8";
+    const GD_TILE_GROW_MODE = "enemy_only";
+    const GD_TILE_GROW_DUR_SEC = 0.40;
+    const GD_TILE_GROW_MIN_SCALE = 0.10;
+    const CAMERA_FOLLOW_LERP = 4.0;
+    const MINIMAP_ZOOM_THRESHOLD = 1.4;
+    const SETTINGS_STORAGE_KEY = "maze_battle_settings_v1";
     const HOLD_MOVE_DELAY_SEC = 0.18;
     const HOLD_MOVE_INTERVAL_SEC = 1 / 7;
     const HOLD_SHOOT_INTERVAL_SEC = 1 / 3;
@@ -1973,10 +2421,153 @@
         respawn_interval_sec: 20,
         fruits_per_wave: 1,
         max_waves: 0,
+        takeover_tiles: false,
         gd_difficulty: GD_DIFF_MEDIUM,
-        gd_neutral_pois: 5,
+        gd_neutral_preset: GD_NEUTRAL_NORMAL,
+        gd_neutral_pois: gdNeutralFlagCount(GD_MIN_GRID, GD_NEUTRAL_NORMAL),
         maze_gen: MAZE_GEN_V1,
       };
+    }
+
+    // ------------------------------------------------------------------
+    // User Settings Persistence, Validation & Keybind Conflict Helpers
+    // ------------------------------------------------------------------
+    const KEYBIND_SPECS = [
+      { action: "move_up", label: "Move Up", def: "KeyW" },
+      { action: "move_down", label: "Move Down", def: "KeyS" },
+      { action: "move_left", label: "Move Left", def: "KeyA" },
+      { action: "move_right", label: "Move Right", def: "KeyD" },
+      { action: "shoot", label: "Shoot", def: "Space", suffix: " / LMB" },
+      { action: "medkit", label: "Medkit", def: "Digit1" },
+      { action: "reinforcement", label: "Reinforcement", def: "Digit2" },
+      { action: "camera_mode", label: "Camera Mode", def: "KeyF" },
+    ];
+
+    function defaultUserSettings() {
+      return {
+        master_volume: 100,
+        sfx_volume: 100,
+        muted: false,
+        keybinds: {
+          move_up: "KeyW",
+          move_down: "KeyS",
+          move_left: "KeyA",
+          move_right: "KeyD",
+          shoot: "Space",
+          medkit: "Digit1",
+          reinforcement: "Digit2",
+          camera_mode: "KeyF",
+        },
+        aim_mode: "mouse_arrows",
+        camera_mode: "lock_player",
+        default_zoom: 1.0,
+        scroll_step_pct: 25,
+        max_zoom: 4.0,
+        smooth_follow: true,
+        font_scale: 100,
+      };
+    }
+
+    function clampNum(val, min, max, fallback) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return fallback;
+      return Math.max(min, Math.min(max, n));
+    }
+
+    function sanitizeUserSettings(raw) {
+      const def = defaultUserSettings();
+      const src = raw && typeof raw === "object" ? raw : {};
+      const kbSrc = src.keybinds && typeof src.keybinds === "object" ? src.keybinds : {};
+      const keybinds = {};
+      for (const spec of KEYBIND_SPECS) {
+        const candidate = kbSrc[spec.action];
+        keybinds[spec.action] = (typeof candidate === "string" && /^[A-Za-z0-9]{1,24}$/.test(candidate.trim()))
+          ? candidate.trim()
+          : spec.def;
+      }
+      const maxZoom = Math.round(clampNum(src.max_zoom, 2.5, 5.0, def.max_zoom) * 100) / 100;
+      const defZoom = Math.round(clampNum(src.default_zoom, 1.0, Math.min(3.0, maxZoom), def.default_zoom) * 100) / 100;
+      const fontScale = [100, 115, 130].includes(Number(src.font_scale)) ? Number(src.font_scale) : def.font_scale;
+      return {
+        master_volume: Math.round(clampNum(src.master_volume, 0, 100, def.master_volume)),
+        sfx_volume: Math.round(clampNum(src.sfx_volume, 0, 100, def.sfx_volume)),
+        muted: Boolean(src.muted),
+        keybinds,
+        aim_mode: src.aim_mode === "arrows_only" ? "arrows_only" : "mouse_arrows",
+        camera_mode: src.camera_mode === "full_maze" ? "full_maze" : "lock_player",
+        default_zoom: defZoom,
+        scroll_step_pct: Math.round(clampNum(src.scroll_step_pct, 5, 35, def.scroll_step_pct)),
+        max_zoom: maxZoom,
+        smooth_follow: src.smooth_follow === undefined ? def.smooth_follow : Boolean(src.smooth_follow),
+        font_scale: fontScale,
+      };
+    }
+
+    function loadUserSettings() {
+      try {
+        if (typeof localStorage === "undefined" || !localStorage) return defaultUserSettings();
+        const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+        if (!raw) return defaultUserSettings();
+        return sanitizeUserSettings(JSON.parse(raw));
+      } catch (_) {
+        return defaultUserSettings();
+      }
+    }
+
+    function saveUserSettings(cfg) {
+      const clean = sanitizeUserSettings(cfg);
+      try {
+        if (typeof localStorage !== "undefined" && localStorage) {
+          localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));
+        }
+      } catch (_) {
+        // Ignore restricted/private storage errors gracefully
+      }
+      return clean;
+    }
+
+    function computeEffectiveOutput(cfg) {
+      const c = cfg || userSettings;
+      if (!c || c.muted) return 0;
+      const m = clampNum(c.master_volume, 0, 100, 100) / 100;
+      const s = clampNum(c.sfx_volume, 0, 100, 100) / 100;
+      return Math.max(0, Math.min(1, m * s));
+    }
+
+    function computeEffectiveOutputPct(cfg) {
+      return Math.round(computeEffectiveOutput(cfg) * 100);
+    }
+
+    function detectKeybindConflicts(keybinds) {
+      const byCode = new Map();
+      const kb = keybinds || {};
+      for (const spec of KEYBIND_SPECS) {
+        const code = kb[spec.action] || spec.def;
+        if (!byCode.has(code)) byCode.set(code, []);
+        byCode.get(code).push(spec.action);
+      }
+      const conflicts = new Set();
+      const duplicates = new Map();
+      for (const [code, actions] of byCode.entries()) {
+        if (actions.length > 1) {
+          duplicates.set(code, actions);
+          for (const a of actions) conflicts.add(a);
+        }
+      }
+      return { conflicts, duplicates };
+    }
+
+    function formatKeyCode(code) {
+      const raw = String(code || "");
+      if (raw.startsWith("Key") && raw.length === 4) return raw.slice(3).toUpperCase();
+      if (raw.startsWith("Digit") && raw.length === 6) return raw.slice(5);
+      if (raw.startsWith("Numpad")) return `NUM ${raw.slice(6).toUpperCase()}`;
+      if (raw === "Space") return "SPACE";
+      if (raw === "ArrowUp") return "UP";
+      if (raw === "ArrowDown") return "DOWN";
+      if (raw === "ArrowLeft") return "LEFT";
+      if (raw === "ArrowRight") return "RIGHT";
+      return raw.toUpperCase() || "?";
     }
 
     function formatCountdown(seconds) {
@@ -2420,10 +3011,33 @@
       ctx.restore();
     }
 
-    function drawPoiOverlay(ctx, bx, by, edges, n, poi) {
+    function drawAssassinUnitShape(ctx, cx, cy, radius) {
+      const outerR = Math.max(3, Math.max(2, radius) * GD_ASSASSIN_SIZE_SCALE);
+      const innerR = outerR * GD_ASSASSIN_INNER_SHARPNESS;
+      ctx.save();
+      ctx.fillStyle = GD_ASSASSIN_FILL;
+      ctx.strokeStyle = GD_ASSASSIN_OUTLINE;
+      ctx.lineWidth = 1;
+      ctx.lineJoin = "miter";
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const rad = i % 2 === 0 ? outerR : innerR;
+        const a = -Math.PI / 2 + (i * Math.PI) / 4;
+        const x = cx + Math.cos(a) * rad;
+        const y = cy + Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawPoiHazardZone(ctx, bx, by, edges, n, poi, nowSec) {
       const gx = Number(poi.x || 0);
       const gy = Number(poi.y || 0);
-      const span = Math.max(1, Number(poi.span || 3));
+      const span = Math.max(1, Number(poi.span || (poi.radius != null ? Number(poi.radius) * 2 + 1 : 3)));
       const half = Math.floor(span / 2);
       const x0 = Math.max(0, gx - half);
       const y0 = Math.max(0, gy - half);
@@ -2433,36 +3047,81 @@
 
       const owner = String(poi.owner || "NEUTRAL").toUpperCase();
       const capTeam = poi.capturing_team ? String(poi.capturing_team).toUpperCase() : "";
-      let outlineCol;
-      let flagCol;
-      let barCol;
-      let barFrac;
-      if (owner === "ALLY") {
-        outlineCol = GD_ALLY_OUTLINE;
-        flagCol = GD_ALLY_OUTLINE;
-        barCol = GD_ALLY_OUTLINE;
-        barFrac = Math.max(0, Math.min(1, Number(poi.hp ?? 100) / 100));
-      } else if (owner === "ENEMY") {
-        outlineCol = GD_ENEMY_OUTLINE;
-        flagCol = GD_ENEMY_OUTLINE;
-        barCol = GD_ENEMY_OUTLINE;
-        barFrac = Math.max(0, Math.min(1, Number(poi.hp ?? 100) / 100));
-      } else {
-        flagCol = GD_NEUTRAL_FLAG;
-        outlineCol = capTeam === "ALLY" ? GD_ALLY_OUTLINE : (capTeam === "ENEMY" ? GD_ENEMY_OUTLINE : GD_NEUTRAL_OUTLINE);
-        barCol = outlineCol;
-        barFrac = Math.max(0, Math.min(1, Number(poi.capture_progress ?? 0) / 100));
-      }
+      const zoneCol = owner === "ALLY"
+        ? GD_POI_COLOR_ALLY
+        : (owner === "ENEMY" ? GD_POI_COLOR_ENEMY : GD_POI_COLOR_NEUTRAL);
 
       const zx = bx + edges[x0];
       const zy = by + edges[y0];
       const zw = edges[x1] - edges[x0];
       const zh = edges[y1] - edges[y0];
-      ctx.strokeStyle = outlineCol;
-      ctx.lineWidth = 2;
-      ctx.strokeRect(zx + 1, zy + 1, Math.max(2, zw - 2), Math.max(2, zh - 2));
+      if (zw <= 0 || zh <= 0) return;
 
+      ctx.save();
+      if (typeof ctx.rect === "function" && typeof ctx.clip === "function") {
+        ctx.beginPath();
+        ctx.rect(zx, zy, zw, zh);
+        ctx.clip();
+      }
+
+      // 1. Capture fill rising from bottom with capturing team color (captureFillStyle = "fill")
+      if (owner === "NEUTRAL" && (capTeam === "ALLY" || capTeam === "ENEMY")) {
+        const capFrac = Math.max(0, Math.min(1, Number(poi.capture_progress ?? 0) / 100));
+        if (capFrac > 0) {
+          const fillH = zh * capFrac;
+          ctx.fillStyle = capTeam === "ALLY" ? GD_POI_COLOR_ALLY : GD_POI_COLOR_ENEMY;
+          ctx.globalAlpha = 0.24;
+          ctx.fillRect(zx, zy + zh - fillH, zw, fillH);
+        }
+      }
+
+      // 2. Seamless edge-to-edge diagonal scrolling hazard stripes (11px, 0.32 opacity, 45deg, zero dark vignette/outline)
+      const stripeW = GD_POI_STRIPE_WIDTH_PX;
+      const period = stripeW * 2;
+      const scrollPx = ((Number(nowSec || 0) * 28) % period + period) % period;
+      const diag = Math.hypot(zw, zh) + period * 2;
+      ctx.save();
+      ctx.translate(zx + zw / 2, zy + zh / 2);
+      ctx.rotate((GD_POI_STRIPE_ANGLE_DEG * Math.PI) / 180);
+      ctx.fillStyle = zoneCol;
+      ctx.globalAlpha = GD_POI_STRIPE_OPACITY;
+      const startX = -diag / 2 - period + scrollPx;
+      for (let sx = startX; sx < diag / 2 + period; sx += period) {
+        ctx.fillRect(sx, -diag / 2, stripeW, diag);
+      }
+      ctx.restore();
+
+      ctx.restore();
+    }
+
+    function drawPoiFlagAndBar(ctx, bx, by, edges, n, poi) {
+      const gx = Number(poi.x || 0);
+      const gy = Number(poi.y || 0);
+      const span = Math.max(1, Number(poi.span || (poi.radius != null ? Number(poi.radius) * 2 + 1 : 3)));
+      const half = Math.floor(span / 2);
+      const y0 = Math.max(0, gy - half);
       if (gx < 0 || gx >= n || gy < 0 || gy >= n) return;
+
+      const owner = String(poi.owner || "NEUTRAL").toUpperCase();
+      const capTeam = poi.capturing_team ? String(poi.capturing_team).toUpperCase() : "";
+      let flagCol;
+      let barCol;
+      let barFrac;
+      if (owner === "ALLY") {
+        flagCol = GD_POI_COLOR_ALLY;
+        barCol = GD_POI_COLOR_ALLY;
+        barFrac = Math.max(0, Math.min(1, Number(poi.hp ?? 100) / 100));
+      } else if (owner === "ENEMY") {
+        flagCol = GD_POI_COLOR_ENEMY;
+        barCol = GD_POI_COLOR_ENEMY;
+        barFrac = Math.max(0, Math.min(1, Number(poi.hp ?? 100) / 100));
+      } else {
+        flagCol = GD_NEUTRAL_FLAG;
+        barCol = capTeam === "ALLY" ? GD_POI_COLOR_ALLY : (capTeam === "ENEMY" ? GD_POI_COLOR_ENEMY : GD_POI_COLOR_NEUTRAL);
+        barFrac = Math.max(0, Math.min(1, Number(poi.capture_progress ?? 0) / 100));
+      }
+
+      const zy = by + edges[y0];
       const uniCell = Math.max(4, Math.floor((edges[n] || 0) / Math.max(1, n)));
       const fcx = bx + (edges[gx] + edges[gx + 1]) / 2;
       const fcy = by + (edges[gy] + edges[gy + 1]) / 2 + 1;
@@ -2491,6 +3150,8 @@
     class SoundBank {
       constructor() {
         this.enabled = true;
+        this.masterVolume = 1.0;
+        this.sfxVolume = 1.0;
         this.ctx = null;
         this.buffers = {};
         this.loadingStarted = false;
@@ -2526,7 +3187,13 @@
           ally_hit_poi: 0.78,
           enemy_hit_poi: 0.80,
           player_hurt: 0.82,
+          assassin_spawn: 0.88,
         };
+      }
+
+      effectiveVolume() {
+        if (!this.enabled) return 0;
+        return Math.max(0, Math.min(1, Number(this.masterVolume || 0) * Number(this.sfxVolume || 0)));
       }
 
       unlock() {
@@ -2559,12 +3226,52 @@
         }
       }
 
+      playTestSfx(overrideGain = null) {
+        const gainVal = overrideGain !== null ? Math.max(0, Math.min(1, Number(overrideGain) || 0)) : this.effectiveVolume();
+        if (gainVal <= 0) return;
+        this.unlock();
+        if (!this.ctx) return;
+        // Crisp UI click + A-major chime (A5 -> C#6 -> E6/A6) scaled by effective gain
+        const seq = [
+          [[1320], 0.024, 0.24],
+          [[880], 0.055, 0.26],
+          [[1108.73], 0.06, 0.28],
+          [[1318.51, 1760], 0.16, 0.30],
+        ];
+        this._playSynthSeq(seq, gainVal);
+      }
+
+      _playSynthSeq(seq, vol) {
+        let t = this.ctx.currentTime + 0.004;
+        for (const [freqs, dur, baseAmp] of seq) {
+          const perOscAmp = (vol * baseAmp) / Math.max(1, freqs.length);
+          for (const f of freqs) {
+            for (const [mult, weight] of [[1, 1], [2, 0.34], [3, 0.12]]) {
+              const osc = this.ctx.createOscillator();
+              const gain = this.ctx.createGain();
+              osc.type = "sine";
+              osc.frequency.setValueAtTime(f * mult, t);
+              gain.gain.setValueAtTime(0.0001, t);
+              gain.gain.linearRampToValueAtTime(Math.max(0.0002, perOscAmp * weight), t + 0.004);
+              gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+              osc.connect(gain);
+              gain.connect(this.ctx.destination);
+              osc.start(t);
+              osc.stop(t + dur + 0.01);
+            }
+          }
+          t += dur;
+        }
+      }
+
       play(cue, volumeScale = 1.0) {
-        if (!this.enabled) return;
+        const eff = this.effectiveVolume();
+        if (eff <= 0) return;
         this.unlock();
         if (!this.ctx) return;
 
-        const vol = Math.max(0, Math.min(1, (this.volumes[cue] ?? 0.75) * volumeScale));
+        const vol = Math.max(0, Math.min(1, (this.volumes[cue] ?? 0.75) * volumeScale * eff));
+        if (vol <= 0) return;
         if (this.buffers[cue]) {
           const src = this.ctx.createBufferSource();
           src.buffer = this.buffers[cue];
@@ -2602,31 +3309,11 @@
           ally_hit_poi: [[[880], 0.045, 0.26], [[1108.73], 0.048, 0.28], [[1318.51, 1760], 0.12, 0.30]],
           enemy_hit_poi: [[[196, 130.81], 0.09, 0.30], [[146.83, 98], 0.18, 0.32]],
           player_hurt: [[[240, 170], 0.045, 0.30], [[135], 0.075, 0.28]],
+          assassin_spawn: [[[220, 440, 880], 0.052, 0.30], [[554.37, 1108.73], 0.052, 0.30], [[659.25, 1318.51, 1760], 0.16, 0.34]],
         };
         const seq = synthNotes[cue];
         if (!seq) return;
-
-        let t = this.ctx.currentTime + 0.004;
-        for (const [freqs, dur, baseAmp] of seq) {
-          const perOscAmp = (vol * baseAmp) / Math.max(1, freqs.length);
-          for (const f of freqs) {
-            // Warm bright arcade bell: fundamental + octave shimmer
-            for (const [mult, weight] of [[1, 1], [2, 0.34], [3, 0.12]]) {
-              const osc = this.ctx.createOscillator();
-              const gain = this.ctx.createGain();
-              osc.type = "sine";
-              osc.frequency.setValueAtTime(f * mult, t);
-              gain.gain.setValueAtTime(0.0001, t);
-              gain.gain.linearRampToValueAtTime(Math.max(0.0002, perOscAmp * weight), t + 0.004);
-              gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-              osc.connect(gain);
-              gain.connect(this.ctx.destination);
-              osc.start(t);
-              osc.stop(t + dur + 0.01);
-            }
-          }
-          t += dur;
-        }
+        this._playSynthSeq(seq, vol);
       }
     }
 
@@ -2634,6 +3321,7 @@
     // Application State & Network Controller
     // ------------------------------------------------------------------
     const sfx = new SoundBank();
+    let userSettings = loadUserSettings();
 
     const state = {
       screen: "TITLE", // TITLE | LOBBY | GAME | LEADERBOARD
@@ -2641,6 +3329,22 @@
       devMode: false,
       lobbyDevMode: false,
       secretBuffer: "",
+
+      // Settings modal state
+      settingsModalOpen: false,
+      settingsTab: "audio", // audio | controls | camera
+      settingsDraft: null,
+      settingsListeningAction: null,
+
+      // Camera zoom & follow state
+      cameraMode: userSettings.camera_mode,
+      cameraZoom: userSettings.camera_mode === "full_maze" ? 1.0 : userSettings.default_zoom,
+      cameraSavedLockZoom: userSettings.default_zoom,
+      cameraX: null,
+      cameraY: null,
+      cameraLastFrameSec: null,
+      lastCameraTransform: null,
+      lastMinimapRect: null,
 
       ws: null,
       pingTimer: null,
@@ -2720,6 +3424,7 @@
       gdUnitMotion: new Map(),
       gdUnitDeaths: [],
       gdTileRips: [],
+      gdTileGrow: new Map(),
       gdRedCoins: [],
       gdHealBubbles: [],
       gdLasers: [],
@@ -2747,8 +3452,19 @@
     const el = {
       topbarTitle: document.getElementById("topbar-title"),
       devBadge: document.getElementById("dev-badge"),
+      btnSettings: document.getElementById("btn-settings"),
       btnSfx: document.getElementById("btn-sfx-toggle"),
       toast: document.getElementById("toast"),
+
+      settingsBackdrop: document.getElementById("settings-backdrop"),
+      settingsModal: document.getElementById("settings-modal"),
+      btnSettingsClose: document.getElementById("btn-settings-close"),
+      tabAudio: document.getElementById("tab-audio"),
+      tabControls: document.getElementById("tab-controls"),
+      tabCamera: document.getElementById("tab-camera"),
+      settingsBody: document.getElementById("settings-body"),
+      btnSettingsResetAll: document.getElementById("btn-settings-reset-all"),
+      btnSettingsApply: document.getElementById("btn-settings-apply"),
 
       screenTitle: document.getElementById("screen-title"),
       screenLobby: document.getElementById("screen-lobby"),
@@ -2772,6 +3488,7 @@
       lobbySettings: document.getElementById("lobby-settings"),
       btnLeaveLobby: document.getElementById("btn-leave-lobby"),
       lobbyWaitingMsg: document.getElementById("lobby-waiting-msg"),
+      btnStartMatch: document.getElementById("btn-start-match"),
 
       escapeBanner: document.getElementById("escape-banner"),
       hudMe: document.getElementById("hud-me"),
@@ -2788,6 +3505,7 @@
       gdYellowCoinIcon: document.getElementById("gd-yellow-coin-icon"),
       gdRedCoins: document.getElementById("gd-red-coins"),
       gdRedCoinIcon: document.getElementById("gd-red-coin-icon"),
+      gameArena: document.getElementById("game-arena"),
       boardStage: document.getElementById("board-stage"),
       gdDevConsole: document.getElementById("gd-dev-console"),
       btnDevConsole: document.getElementById("btn-dev-console"),
@@ -3159,35 +3877,46 @@
     }
 
     // ------------------------------------------------------------------
-    // Lobby Rendering
+    // Lobby Rendering (v1.4.0 Restyled Split + Host Controls)
     // ------------------------------------------------------------------
+    function sendLobbySettingsUpdate(patch) {
+      if (!state.isHost) return;
+      const next = { ...defaultSettings(), ...state.lobbySettings, ...patch };
+      if (next.gamemode === MODE_GROUND && Number(next.grid_size) < GD_MIN_GRID) {
+        next.grid_size = GD_MIN_GRID;
+      }
+      const presetKey = String(next.gd_neutral_preset || GD_NEUTRAL_NORMAL).toUpperCase();
+      next.gd_neutral_preset = GD_NEUTRAL_BASE_BY_PRESET[presetKey] ? presetKey : GD_NEUTRAL_NORMAL;
+      if (!("gd_neutral_pois" in patch) && (next.gamemode === MODE_GROUND || "grid_size" in patch || "gd_neutral_preset" in patch)) {
+        next.gd_neutral_pois = gdNeutralFlagCount(next.grid_size, next.gd_neutral_preset);
+      }
+      state.lobbySettings = next;
+      sendPacket({ type: "UPDATE_SETTINGS", settings: next });
+      renderLobby();
+    }
+
     function renderLobby() {
       const displayCode = state.roomCode || state.localRoomCode || "Waiting...";
       const isLoopbackOnly = !state.tunnelActive && /^MBL-(?:127\.|LOCALHOST:)/i.test(displayCode);
       el.lobbyRoomCode.textContent = displayCode;
       el.lobbyTunnelPill.textContent = state.tunnelActive
-        ? "[ ENCRYPTED TUNNEL READY ]"
+        ? "CLOUDFLARE RELAY · READY"
         : isLoopbackOnly
-          ? "[ LOCAL / SAME-PC MODE ]"
-          : "[ LOCAL / LAN MODE ]";
+          ? "LOCAL · SAME-PC"
+          : "LOCAL · LAN";
       el.lobbyTunnelPill.style.color = state.tunnelActive ? "var(--text-success)" : "var(--text-warn)";
+      el.lobbyTunnelPill.style.borderColor = state.tunnelActive ? "var(--text-success)" : "var(--text-warn)";
 
       const gm = state.lobbySettings.gamemode || MODE_TILES;
       const cap = maxPlayersForGamemode(gm);
-      el.lobbyRosterTitle.textContent = `[ CONNECTED PLAYERS (${state.lobbyPlayers.length} / MAX ${cap}) ]`;
+      const minP = minPlayersForGamemode(gm);
+      el.lobbyRosterTitle.textContent = `PLAYERS (${state.lobbyPlayers.length}/${cap})`;
 
       el.lobbyRoster.textContent = "";
-      const bySlot = new Map();
-      let maxOccSlot = -1;
-      state.lobbyPlayers.forEach((p, idx) => {
-        const s = Number.isInteger(p.slot) ? p.slot : idx;
-        bySlot.set(s, p);
-        if (s > maxOccSlot) maxOccSlot = s;
-      });
-      const totalSlots = Math.min(MAX_PLAYERS, Math.max(cap, state.lobbyPlayers.length, maxOccSlot + 1));
-
-      for (let slot = 0; slot < totalSlots; slot++) {
-        const p = bySlot.get(slot);
+      const sortedPlayers = [...state.lobbyPlayers].sort((a, b) => Number(a.slot || 0) - Number(b.slot || 0));
+      for (let i = 0; i < sortedPlayers.length; i++) {
+        const p = sortedPlayers[i];
+        const slot = Number.isInteger(p.slot) ? p.slot : i;
         const meta = slotInfo(slot);
         const isYou = Boolean(p && p.player_id === state.localPlayerId);
 
@@ -3200,34 +3929,30 @@
 
         const nameEl = document.createElement("div");
         nameEl.className = "roster-name";
+        nameEl.textContent = `${String(p.username || `Player ${slot + 1}`)}${isYou ? " (YOU)" : ""}`;
+
         const subEl = document.createElement("div");
         subEl.className = "roster-sub";
-
-        if (p) {
-          const tags = [];
-          if (isYou) tags.push("(YOU)");
-          if (p.is_host) tags.push("[HOST]");
-          nameEl.textContent = `${String(p.username || `Player ${slot + 1}`)} ${tags.join(" ")}`.trim();
-          subEl.textContent = `${meta.colorName} ${meta.shape}`;
-          subEl.style.color = rgbStr(meta.rgb);
-        } else {
-          nameEl.textContent = `SLOT ${slot + 1}: [ OPEN ]`;
-          nameEl.style.color = "var(--border-dim)";
-          subEl.textContent = `${meta.colorName} ${meta.shape}`;
-          subEl.style.color = "var(--border-dim)";
-        }
+        subEl.textContent = `${meta.colorName} ${meta.shape}`;
+        subEl.style.color = rgbStr(meta.rgb);
 
         textBox.appendChild(nameEl);
         textBox.appendChild(subEl);
         row.appendChild(textBox);
+
+        const statusBadge = document.createElement("span");
+        statusBadge.className = `roster-status ${p.is_host ? "is-host" : "is-guest"}`;
+        statusBadge.textContent = p.is_host ? "HOST · READY" : "GUEST";
+        row.appendChild(statusBadge);
+
         el.lobbyRoster.appendChild(row);
       }
 
-      // Settings summary (read-only on browser guest client) + 5-gamemode catalog grid
+      // Settings panel (interactive for host, read-only display for guests)
       const s = state.lobbySettings;
       const gmMeta = GAMEMODE_CATALOG.find((m) => m.id === gm) || GAMEMODE_CATALOG[0];
       const playable = isPlayableGamemode(gm);
-      el.lobbySettingsTitle.textContent = "[ MATCH SETTINGS (READ-ONLY) ]";
+      el.lobbySettingsTitle.textContent = state.isHost ? "MATCH SETTINGS" : "MATCH SETTINGS (READ-ONLY)";
       el.lobbySettings.textContent = "";
 
       const gmHeader = document.createElement("div");
@@ -3238,7 +3963,8 @@
       const gmGrid = document.createElement("div");
       gmGrid.className = "gamemode-grid";
       for (const meta of GAMEMODE_CATALOG) {
-        const chip = document.createElement("div");
+        const chip = document.createElement(state.isHost ? "button" : "div");
+        if (state.isHost) chip.type = "button";
         const selected = gm === meta.id;
         chip.className = `gamemode-chip${selected ? " is-selected" : ""}${meta.playable ? "" : " is-soon"}`;
         if (selected) chip.setAttribute("aria-current", "true");
@@ -3250,6 +3976,12 @@
           soonSpan.className = "gamemode-soon-tag";
           soonSpan.textContent = "[SOON]";
           chip.appendChild(soonSpan);
+        }
+        if (state.isHost) {
+          chip.addEventListener("click", () => {
+            sfx.play("button");
+            sendLobbySettingsUpdate({ gamemode: meta.id });
+          });
         }
         gmGrid.appendChild(chip);
       }
@@ -3279,12 +4011,62 @@
         el.lobbyWaitingMsg.textContent = "HOST PREVIEWING COMING SOON MODE...";
         el.lobbyWaitingMsg.style.color = "var(--text-warn)";
         el.lobbyWaitingMsg.style.borderColor = "var(--text-warn)";
+        el.lobbyWaitingMsg.classList.toggle("hidden", state.isHost);
+        el.btnStartMatch.classList.toggle("hidden", !state.isHost);
+        el.btnStartMatch.disabled = true;
         return;
       }
 
       el.lobbyWaitingMsg.textContent = "WAITING FOR HOST TO START...";
       el.lobbyWaitingMsg.style.color = "";
       el.lobbyWaitingMsg.style.borderColor = "";
+      el.lobbyWaitingMsg.classList.toggle("hidden", state.isHost);
+      el.btnStartMatch.classList.toggle("hidden", !state.isHost);
+      el.btnStartMatch.disabled = state.lobbyPlayers.length < minP;
+
+      const appendTextRow = (label, value) => {
+        const r = document.createElement("div");
+        r.className = "setting-row";
+        const kEl = document.createElement("span");
+        kEl.className = "setting-key";
+        kEl.textContent = `${label}:`;
+        const vEl = document.createElement("span");
+        vEl.className = "setting-val";
+        vEl.textContent = value;
+        r.appendChild(kEl);
+        r.appendChild(vEl);
+        el.lobbySettings.appendChild(r);
+      };
+
+      const appendToggleRow = (label, options, currentVal, onSelect, idPrefix = "") => {
+        const r = document.createElement("div");
+        r.className = "setting-row";
+        const kEl = document.createElement("span");
+        kEl.className = "setting-key";
+        kEl.textContent = `${label}:`;
+        const ctrl = document.createElement("div");
+        ctrl.className = "setting-controls";
+        for (const opt of options) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          if (idPrefix) btn.id = `${idPrefix}-${opt.key}`;
+          const active = opt.val === currentVal;
+          btn.className = `toggle-btn${active ? (opt.green ? " is-active-green" : " is-active") : ""}`;
+          btn.textContent = opt.label;
+          btn.setAttribute("aria-pressed", String(active));
+          btn.disabled = !state.isHost;
+          if (state.isHost) {
+            btn.addEventListener("click", () => {
+              sfx.play("button");
+              onSelect(opt.val);
+            });
+          }
+          ctrl.appendChild(btn);
+        }
+        r.appendChild(kEl);
+        r.appendChild(ctrl);
+        el.lobbySettings.appendChild(r);
+      };
 
       const densityText = s.density_mode === DENSITY_CUSTOM
         ? `CUSTOM (${s.custom_density}%)`
@@ -3292,51 +4074,96 @@
           ? "DENSE (50-70%)"
           : "SPARSE (30-35%)";
 
-      let rows;
       if (gm === MODE_GROUND) {
-        rows = [
-          ["GAMEMODE", gmMeta.name],
-          ["DIFFICULTY", String(s.gd_difficulty || GD_DIFF_MEDIUM)],
-          ["MAZE SIZE", `${s.grid_size} x ${s.grid_size}`],
-          ["WALL DENSITY", densityText],
-          ["NEUTRAL BASES", `${Number(s.gd_neutral_pois ?? 5)}`],
-          ["PLAYER CAP", `1-${cap} PLAYERS`],
-        ];
+        const gdGrid = Math.max(GD_MIN_GRID, Number(s.grid_size) || GD_MIN_GRID);
+        const lowCnt = gdNeutralFlagCount(gdGrid, GD_NEUTRAL_LOW);
+        const normCnt = gdNeutralFlagCount(gdGrid, GD_NEUTRAL_NORMAL);
+        const highCnt = gdNeutralFlagCount(gdGrid, GD_NEUTRAL_HIGH);
+        let curPreset = String(s.gd_neutral_preset || "").toUpperCase();
+        if (!GD_NEUTRAL_BASE_BY_PRESET[curPreset]) {
+          const poisNum = Number(s.gd_neutral_pois ?? normCnt);
+          curPreset = poisNum <= lowCnt ? GD_NEUTRAL_LOW : (poisNum >= highCnt ? GD_NEUTRAL_HIGH : GD_NEUTRAL_NORMAL);
+        }
+
+        appendTextRow("MAZE SIZE", `${s.grid_size} x ${s.grid_size}`);
+        if (state.isHost) {
+          appendToggleRow(
+            "WALL DENSITY",
+            [
+              { key: "sparse", label: "[ SPARSE ]", val: DENSITY_SPARSE },
+              { key: "dense", label: "[ DENSE ]", val: DENSITY_DENSE },
+            ],
+            s.density_mode,
+            (val) => sendLobbySettingsUpdate({ density_mode: val })
+          );
+          appendToggleRow(
+            "DIFFICULTY",
+            [
+              { key: "easy", label: "[ EASY ]", val: GD_DIFF_EASY },
+              { key: "med", label: "[ MEDIUM ]", val: GD_DIFF_MEDIUM },
+              { key: "hard", label: "[ HARD ]", val: GD_DIFF_HARD },
+            ],
+            String(s.gd_difficulty || GD_DIFF_MEDIUM),
+            (val) => sendLobbySettingsUpdate({ gd_difficulty: val })
+          );
+        } else {
+          appendTextRow("WALL DENSITY", densityText);
+          appendTextRow("DIFFICULTY", String(s.gd_difficulty || GD_DIFF_MEDIUM));
+        }
+        appendToggleRow(
+          "NEUTRAL FLAGS",
+          [
+            { key: "low", label: `LOW (${lowCnt})`, val: GD_NEUTRAL_LOW },
+            { key: "normal", label: `NORMAL (${normCnt})`, val: GD_NEUTRAL_NORMAL },
+            { key: "high", label: `HIGH (${highCnt})`, val: GD_NEUTRAL_HIGH },
+          ],
+          curPreset,
+          (preset) => sendLobbySettingsUpdate({
+            gd_neutral_preset: preset,
+            gd_neutral_pois: gdNeutralFlagCount(gdGrid, preset),
+          }),
+          "btn-gd-neutral"
+        );
       } else {
-        rows = [
-          ["GAMEMODE", gmMeta.name],
-          ["PLAYER CAP", `${cap} PLAYERS MAX`],
-          ["MAZE SIZE", `${s.grid_size} x ${s.grid_size}`],
-          ["WALL DENSITY", densityText],
-          ["MATCH TIMER", `${Math.round((s.duration_sec || 120) / 60)}m (${s.duration_sec}s)`],
-        ];
+        appendTextRow("MAZE SIZE", `${s.grid_size} x ${s.grid_size}`);
+        if (state.isHost) {
+          appendToggleRow(
+            "WALL DENSITY",
+            [
+              { key: "sparse", label: "[ SPARSE ]", val: DENSITY_SPARSE },
+              { key: "dense", label: "[ DENSE ]", val: DENSITY_DENSE },
+            ],
+            s.density_mode,
+            (val) => sendLobbySettingsUpdate({ density_mode: val })
+          );
+        } else {
+          appendTextRow("WALL DENSITY", densityText);
+        }
+        appendTextRow("MATCH TIMER", `${Math.round((s.duration_sec || 120) / 60)}m (${s.duration_sec}s)`);
         if (gm === MODE_TILES) {
-          rows.push([
+          appendTextRow(
             "FRUIT WAVES",
             s.respawn_fruits
               ? `ON (${s.max_waves || 5} WAVES / ${s.respawn_interval_sec}s / ${s.fruits_per_wave} EA)`
-              : "OFF",
-          ]);
+              : "OFF"
+          );
+          appendToggleRow(
+            "TAKE OVER TILES",
+            [
+              { key: "off", label: "[ OFF ]", val: false },
+              { key: "on", label: "[ ON ]", val: true, green: true },
+            ],
+            Boolean(s.takeover_tiles),
+            (val) => sendLobbySettingsUpdate({ takeover_tiles: val }),
+            "btn-takeover-tiles"
+          );
         } else {
-          rows.push(["OBJECTIVE", "BLUE START -> GREEN EXIT (FASTEST TIME WINS)"]);
+          appendTextRow("OBJECTIVE", "BLUE START -> GREEN EXIT");
         }
       }
-      if (state.devMode || state.lobbyDevMode) {
-        rows.push(["MAZE GEN", s.maze_gen === MAZE_GEN_V2 ? "V2 (EXP)" : "V1"]);
-      }
 
-      for (const [k, v] of rows) {
-        const r = document.createElement("div");
-        r.className = "setting-row";
-        const kEl = document.createElement("span");
-        kEl.className = "setting-key";
-        kEl.textContent = `${k}:`;
-        const vEl = document.createElement("span");
-        vEl.className = "setting-val";
-        vEl.textContent = v;
-        r.appendChild(kEl);
-        r.appendChild(vEl);
-        el.lobbySettings.appendChild(r);
+      if (state.devMode || state.lobbyDevMode) {
+        appendTextRow("MAZE GEN", s.maze_gen === MAZE_GEN_V2 ? "V2 (EXP)" : "V1");
       }
     }
 
@@ -3387,6 +4214,7 @@
       state.lastCountdownDigit = 0;
       state.goAnimStart = null;
       state.youFadeStart = null;
+      resetCameraState();
       resetLiveLeaderboard();
       resetGdState();
 
@@ -3572,6 +4400,11 @@
             sfx.play("enemy_hit_poi");
           } else if (kind === "STRAY_BATCH_SPAWN" && !initial) {
             sfx.play("stray_spawn");
+          } else if (kind === "ASSASSIN_SPAWNED" && !initial) {
+            const localId = state.localPlayerId || state.playerId;
+            if (localId && ev.target_player_id === localId) {
+              sfx.play("assassin_spawn");
+            }
           } else if (kind === "RED_COIN_COLLECTED" && !initial) {
             const isMine = ev.player_id === state.localPlayerId;
             sfx.play("coin", isMine ? 1.0 : 0.40);
@@ -3636,6 +4469,7 @@
       state.gdUnitMotion.clear();
       state.gdUnitDeaths = [];
       state.gdTileRips = [];
+      state.gdTileGrow.clear();
       state.gdRedCoins = [];
       state.gdHealBubbles = [];
       state.gdLasers = [];
@@ -3852,7 +4686,12 @@
           if (Array.isArray(pt) && pt.length >= 2) {
             const k = `${Number(pt[0])},${Number(pt[1])}`;
             readdedKeys.add(k);
-            state.gdEnemyTiles.add(k);
+            if (!state.gdEnemyTiles.has(k)) {
+              state.gdEnemyTiles.add(k);
+              if (!initial) {
+                state.gdTileGrow.set(k, now);
+              }
+            }
           }
         }
       }
@@ -3873,6 +4712,7 @@
             const k = `${tx},${ty}`;
             if (state.gdEnemyTiles.has(k)) {
               state.gdEnemyTiles.delete(k);
+              state.gdTileGrow.delete(k);
               removedEnemy.push([tx, ty]);
             }
           }
@@ -3888,7 +4728,7 @@
           for (const p of gd.pulses) {
             if (Array.isArray(p) && p.length >= 3) newPids.add(Number(p[0]));
           }
-          const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 3.5;
+          const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 4.0;
           const dtPrev = Math.max(0, now - state.gdLastStateAt);
           for (const oldP of state.gdPulses) {
             if (!Array.isArray(oldP) || oldP.length < 3) continue;
@@ -3926,28 +4766,30 @@
           const nx = Number(u[3]);
           const ny = Number(u[4]);
           const speed = u.length >= 8 ? Number(u[7] || 1.5) : 1.5;
+          const isAssassin = u.length >= 9 && Number(u[8]) === GD_UNIT_KIND_ASSASSIN;
           alive.add(uid);
           if (!state.gdUnitSpawnAt.has(uid)) {
             state.gdUnitSpawnAt.set(uid, now);
           }
           const prev = state.gdUnitMotion.get(uid);
           if (!prev) {
-            state.gdUnitMotion.set(uid, { fromX: nx, fromY: ny, toX: nx, toY: ny, startAt: now, dur: 0.15, team, level, speed });
+            state.gdUnitMotion.set(uid, { fromX: nx, fromY: ny, toX: nx, toY: ny, startAt: now, dur: 0.15, team, level, speed, isAssassin });
           } else if (prev.toX !== nx || prev.toY !== ny) {
             const [rx, ry] = getGdUnitRenderPos(prev, now);
             const dur = Math.min(0.30, Math.max(0.10, 0.85 / Math.max(0.5, speed)));
-            state.gdUnitMotion.set(uid, { fromX: rx, fromY: ry, toX: nx, toY: ny, startAt: now, dur, team, level, speed });
+            state.gdUnitMotion.set(uid, { fromX: rx, fromY: ry, toX: nx, toY: ny, startAt: now, dur, team, level, speed, isAssassin });
           } else {
             prev.team = team;
             prev.level = level;
             prev.speed = speed;
+            prev.isAssassin = isAssassin;
           }
         }
         for (const [uid, prev] of Array.from(state.gdUnitMotion.entries())) {
           if (!alive.has(uid)) {
             if (!initial) {
               const [rx, ry] = getGdUnitRenderPos(prev, now);
-              state.gdUnitDeaths.push({ rx, ry, team: prev.team, level: prev.level, startAt: now, dur: GD_UNIT_DEATH_SEC });
+              state.gdUnitDeaths.push({ rx, ry, team: prev.team, level: prev.level, isAssassin: Boolean(prev.isAssassin), startAt: now, dur: GD_UNIT_DEATH_SEC });
               if (state.gdUnitDeaths.length > GD_UNIT_DEATH_MAX) {
                 state.gdUnitDeaths.splice(0, state.gdUnitDeaths.length - GD_UNIT_DEATH_MAX);
               }
@@ -4708,14 +5550,192 @@
       }
     }
 
+    // ------------------------------------------------------------------
+    // Camera Zoom, True-Center Player Lock & Minimap Overlay
+    // ------------------------------------------------------------------
+    function resetCameraState() {
+      state.cameraMode = userSettings.camera_mode === "full_maze" ? "full_maze" : "lock_player";
+      state.cameraSavedLockZoom = clampNum(userSettings.default_zoom, 1.0, userSettings.max_zoom, 1.0);
+      state.cameraZoom = state.cameraMode === "full_maze" ? 1.0 : state.cameraSavedLockZoom;
+      state.cameraX = null;
+      state.cameraY = null;
+      state.cameraLastFrameSec = null;
+      state.lastCameraTransform = null;
+      state.lastMinimapRect = null;
+      if (el.gameArena) el.gameArena.classList.remove("is-zoomed");
+    }
+
+    function getEffectiveCameraZoom() {
+      if (state.cameraMode === "full_maze") return 1.0;
+      return clampNum(state.cameraZoom, 1.0, userSettings.max_zoom, 1.0);
+    }
+
+    function isMinimapActive() {
+      return getEffectiveCameraZoom() > MINIMAP_ZOOM_THRESHOLD;
+    }
+
+    function toggleCameraMode() {
+      if (state.cameraMode === "lock_player") {
+        state.cameraSavedLockZoom = clampNum(state.cameraZoom, 1.0, userSettings.max_zoom, userSettings.default_zoom);
+        state.cameraMode = "full_maze";
+        state.cameraZoom = 1.0;
+      } else {
+        state.cameraMode = "lock_player";
+        state.cameraZoom = clampNum(state.cameraSavedLockZoom || userSettings.default_zoom, 1.0, userSettings.max_zoom, userSettings.default_zoom);
+      }
+    }
+
+    function stepCameraZoom(deltaSign) {
+      if (state.cameraMode === "full_maze") {
+        state.cameraZoom = 1.0;
+        return 1.0;
+      }
+      const step = clampNum(userSettings.scroll_step_pct, 5, 35, 25) / 100;
+      const cur = getEffectiveCameraZoom();
+      const next = cur + (deltaSign > 0 ? step : -step);
+      const clamped = Math.round(clampNum(next, 1.0, userSettings.max_zoom, 1.0) * 1000) / 1000;
+      state.cameraZoom = clamped;
+      state.cameraSavedLockZoom = clamped;
+      return clamped;
+    }
+
+    function resetCameraZoom() {
+      state.cameraZoom = 1.0;
+      if (state.cameraMode === "lock_player") {
+        state.cameraSavedLockZoom = 1.0;
+      }
+    }
+
+    function screenToWorldBoard(mx, my) {
+      const cam = state.lastCameraTransform;
+      if (!cam || !Number.isFinite(cam.zoom) || cam.zoom <= 0) return { x: mx, y: my };
+      return {
+        x: cam.camX + (mx - cam.viewCx) / cam.zoom,
+        y: cam.camY + (my - cam.viewCy) / cam.zoom,
+      };
+    }
+
+    function drawMinimapOverlay(ctx, canvasW, canvasH, bx, by, boardPx, n, cam) {
+      if (!cam || cam.zoom <= MINIMAP_ZOOM_THRESHOLD || n <= 0) {
+        state.lastMinimapRect = null;
+        return;
+      }
+      const mmSize = Math.max(88, Math.min(148, Math.round(Math.min(canvasW, canvasH) * 0.24)));
+      const mmX = Math.max(8, canvasW - mmSize - 12);
+      const mmY = Math.max(8, canvasH - mmSize - 12);
+      state.lastMinimapRect = { x: mmX, y: mmY, size: mmSize, canvasW, canvasH };
+      const cell = mmSize / n;
+
+      ctx.save();
+      ctx.fillStyle = "#080a0f";
+      ctx.fillRect(mmX, mmY, mmSize, mmSize);
+
+      if (state.gamemode === MODE_GROUND) {
+        ctx.fillStyle = "#1b536c";
+        for (const key of state.gdAllyTiles) {
+          const sep = key.indexOf(",");
+          const tx = Number(key.slice(0, sep));
+          const ty = Number(key.slice(sep + 1));
+          if (tx >= 0 && tx < n && ty >= 0 && ty < n) {
+            ctx.fillRect(mmX + tx * cell, mmY + ty * cell, Math.max(1, Math.ceil(cell)), Math.max(1, Math.ceil(cell)));
+          }
+        }
+        ctx.fillStyle = "#24622c";
+        for (const key of state.gdEnemyTiles) {
+          const sep = key.indexOf(",");
+          const tx = Number(key.slice(0, sep));
+          const ty = Number(key.slice(sep + 1));
+          if (tx >= 0 && tx < n && ty >= 0 && ty < n) {
+            ctx.fillRect(mmX + tx * cell, mmY + ty * cell, Math.max(1, Math.ceil(cell)), Math.max(1, Math.ceil(cell)));
+          }
+        }
+        for (const poi of state.gdPois) {
+          if (!poi || typeof poi !== "object") continue;
+          const owner = String(poi.owner || "NEUTRAL").toUpperCase();
+          ctx.fillStyle = owner === "ALLY" ? GD_POI_COLOR_ALLY : (owner === "ENEMY" ? GD_POI_COLOR_ENEMY : GD_POI_COLOR_NEUTRAL);
+          const px = mmX + (Number(poi.x || 0) + 0.5) * cell;
+          const py = mmY + (Number(poi.y || 0) + 0.5) * cell;
+          const ps = Math.max(3, Math.ceil(cell * 1.4));
+          ctx.fillRect(px - ps / 2, py - ps / 2, ps, ps);
+        }
+      } else if (state.gamemode === MODE_TILES) {
+        const slotHex = ["#38bdf8", "#facc15", "#e879f9", "#fb923c", "#a3e635", "#a78bfa", "#fb7185", "#2dd4bf", "#e2e8f0"];
+        ctx.globalAlpha = 0.45;
+        for (const [key, slot] of state.painted.entries()) {
+          const sep = key.indexOf(",");
+          const tx = Number(key.slice(0, sep));
+          const ty = Number(key.slice(sep + 1));
+          if (tx >= 0 && tx < n && ty >= 0 && ty < n) {
+            ctx.fillStyle = slotHex[slot] || "#38bdf8";
+            ctx.fillRect(mmX + tx * cell, mmY + ty * cell, Math.max(1, Math.ceil(cell)), Math.max(1, Math.ceil(cell)));
+          }
+        }
+        ctx.globalAlpha = 1;
+      } else {
+        if (state.startTile) {
+          ctx.fillStyle = "#2563eb";
+          ctx.fillRect(mmX + state.startTile[0] * cell, mmY + state.startTile[1] * cell, Math.max(3, cell), Math.max(3, cell));
+        }
+        if (state.exitTile) {
+          ctx.fillStyle = "#22c55e";
+          ctx.fillRect(mmX + state.exitTile[0] * cell, mmY + state.exitTile[1] * cell, Math.max(3, cell), Math.max(3, cell));
+        }
+      }
+
+      // Player dots
+      for (const p of state.gamePlayers) {
+        if (state.gamemode === MODE_ESCAPE && p.escaped) continue;
+        const px = Number(p.x);
+        const py = Number(p.y);
+        if (px < 0 || px >= n || py < 0 || py >= n) continue;
+        const isYou = p.player_id === state.localPlayerId;
+        ctx.fillStyle = isYou ? "#f2f5fa" : "#94a3b8";
+        const dotSz = isYou ? 4 : 3;
+        ctx.fillRect(mmX + (px + 0.5) * cell - dotSz / 2, mmY + (py + 0.5) * cell - dotSz / 2, dotSz, dotSz);
+      }
+
+      // Yellow viewport rectangle (clipped inside minimap bounds; matches full zoomed viewport aspect ratio)
+      if (typeof ctx.rect === "function" && typeof ctx.clip === "function") {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(mmX, mmY, mmSize, mmSize);
+        ctx.clip();
+      }
+      const viewWorldW = (cam.canvasW || boardPx) / cam.zoom;
+      const viewWorldH = (cam.canvasH || boardPx) / cam.zoom;
+      const vLeft = ((cam.camX - viewWorldW / 2 - bx) / boardPx) * mmSize;
+      const vTop = ((cam.camY - viewWorldH / 2 - by) / boardPx) * mmSize;
+      const vW = (viewWorldW / boardPx) * mmSize;
+      const vH = (viewWorldH / boardPx) * mmSize;
+      ctx.strokeStyle = "#facc15";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(mmX + vLeft, mmY + vTop, vW, vH);
+      if (typeof ctx.rect === "function" && typeof ctx.clip === "function") {
+        ctx.restore();
+      }
+
+      ctx.strokeStyle = "#485260";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mmX + 0.5, mmY + 0.5, mmSize - 1, mmSize - 1);
+      ctx.restore();
+    }
+
     function drawMazeFrame() {
-      const stageRect = el.boardStage.getBoundingClientRect();
+      const zoom = getEffectiveCameraZoom();
+      const isZoomed = zoom > 1.001;
+      if (el.gameArena) {
+        el.gameArena.classList.toggle("is-zoomed", isZoomed);
+      }
+      const arenaRect = isZoomed && el.gameArena ? el.gameArena.getBoundingClientRect() : null;
+      const stageRect = (arenaRect && arenaRect.width > 0 && arenaRect.height > 0)
+        ? arenaRect
+        : el.boardStage.getBoundingClientRect();
       const padTop = 28; // Headroom above row 0 so bold red "YOU" callout never clips
       const availW = Math.max(140, Math.floor(stageRect.width));
       const availH = Math.max(140, Math.floor(stageRect.height));
       const boardPx = Math.max(120, Math.min(availW - 8, availH - padTop - 4));
-      const canvasW = boardPx + 8;
-      const canvasH = boardPx + padTop + 4;
+      const canvasW = isZoomed ? availW : boardPx + 8;
+      const canvasH = isZoomed ? availH : boardPx + padTop + 4;
 
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       if (el.canvas.width !== Math.round(canvasW * dpr) || el.canvas.height !== Math.round(canvasH * dpr)) {
@@ -4730,13 +5750,58 @@
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, canvasW, canvasH);
 
-      const bx = 4;
-      const by = padTop;
+      const bx = isZoomed ? Math.round((canvasW - boardPx) / 2) : 4;
+      const by = isZoomed ? Math.round((canvasH - boardPx) / 2) : padTop;
       const n = Math.max(1, state.gridSize);
       const cellPx = boardPx / n;
       const edges = Array.from({ length: n + 1 }, (_, i) => Math.round((i * boardPx) / n));
       const now = performance.now() / 1000;
       state.lastBoardRect = { bx, by, boardPx, n };
+
+      // Camera target (True Center on local player when lock_player; board center when full_maze)
+      const viewCx = isZoomed ? canvasW / 2 : bx + boardPx / 2;
+      const viewCy = isZoomed ? canvasH / 2 : by + boardPx / 2;
+      let targetCamX = bx + boardPx / 2;
+      let targetCamY = by + boardPx / 2;
+      const meForCam = localGamePlayer();
+      if (state.cameraMode === "lock_player" && isZoomed && meForCam) {
+        const mxTile = Math.max(0, Math.min(n - 1, Number(meForCam.x || 0)));
+        const myTile = Math.max(0, Math.min(n - 1, Number(meForCam.y || 0)));
+        targetCamX = bx + (edges[mxTile] + edges[mxTile + 1]) / 2;
+        targetCamY = by + (edges[myTile] + edges[myTile + 1]) / 2;
+      }
+
+      const camDt = state.cameraLastFrameSec === null ? 0 : Math.max(0, Math.min(0.1, now - state.cameraLastFrameSec));
+      state.cameraLastFrameSec = now;
+      if (state.cameraX === null || state.cameraY === null || !userSettings.smooth_follow || !isZoomed) {
+        state.cameraX = targetCamX;
+        state.cameraY = targetCamY;
+      } else if (camDt > 0) {
+        const alpha = 1 - Math.exp(-CAMERA_FOLLOW_LERP * camDt);
+        state.cameraX += (targetCamX - state.cameraX) * alpha;
+        state.cameraY += (targetCamY - state.cameraY) * alpha;
+      }
+
+      const camTransform = { zoom, camX: state.cameraX, camY: state.cameraY, viewCx, viewCy, canvasW, canvasH, bx, by, boardPx, n };
+      state.lastCameraTransform = camTransform;
+
+      // Dark viewport backdrop behind zoomed out-of-bounds margins
+      ctx.fillStyle = rgbStr(FLOOR_RGB);
+      ctx.fillRect(0, 0, canvasW, canvasH);
+
+      // Clip & apply camera transform for world rendering (full viewport width/height when zoomed!)
+      ctx.save();
+      if (isZoomed) {
+        if (typeof ctx.rect === "function" && typeof ctx.clip === "function") {
+          ctx.beginPath();
+          ctx.rect(0, 0, canvasW, canvasH);
+          ctx.clip();
+        }
+        ctx.imageSmoothingEnabled = false;
+        ctx.translate(viewCx, viewCy);
+        ctx.scale(zoom, zoom);
+        ctx.translate(-state.cameraX, -state.cameraY);
+      }
 
       // 1. Base Floor
       ctx.fillStyle = rgbStr(FLOOR_RGB);
@@ -4769,13 +5834,13 @@
           const aCtx = state.gdAllyCacheCanvas.getContext("2d");
           aCtx.fillStyle = rgbStr(FLOOR_RGB);
           for (const [tx, ty] of state.gdAllyDirtyRem) {
-            if (tx >= 0 && tx < n && ty >= 0 && ty < n) {
+            if (tx >= 0 && tx < n && ty >= 0 && ty < n && !state.gdAllyTiles.has(`${tx},${ty}`)) {
               aCtx.fillRect(edges[tx], edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]);
             }
           }
           aCtx.fillStyle = GD_ALLY_TILE_COLOR;
           for (const [tx, ty] of state.gdAllyDirtyAdd) {
-            if (tx >= 0 && tx < n && ty >= 0 && ty < n) {
+            if (tx >= 0 && tx < n && ty >= 0 && ty < n && state.gdAllyTiles.has(`${tx},${ty}`)) {
               aCtx.fillRect(edges[tx], edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]);
             }
           }
@@ -4784,14 +5849,34 @@
         }
         ctx.drawImage(state.gdAllyCacheCanvas, bx, by);
 
-        // Calm base shade for all Enemy infected tiles
+        // Calm base shade for all Enemy infected tiles + 400ms easeOutCubic tile-grow animation (enemy_only)
         ctx.fillStyle = GD_ENEMY_GREEN_BASE;
         for (const key of state.gdEnemyTiles) {
           const sep = key.indexOf(",");
           const tx = Number(key.slice(0, sep));
           const ty = Number(key.slice(sep + 1));
           if (tx >= 0 && tx < n && ty >= 0 && ty < n) {
-            ctx.fillRect(bx + edges[tx], by + edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]);
+            const cw = edges[tx + 1] - edges[tx];
+            const ch = edges[ty + 1] - edges[ty];
+            const growStart = state.gdTileGrow.get(key);
+            if (growStart !== undefined) {
+              const dtGrow = now - growStart;
+              if (dtGrow >= GD_TILE_GROW_DUR_SEC) {
+                state.gdTileGrow.delete(key);
+                ctx.fillRect(bx + edges[tx], by + edges[ty], cw, ch);
+              } else {
+                const t = Math.max(0, Math.min(1, dtGrow / GD_TILE_GROW_DUR_SEC));
+                const ease = 1 - Math.pow(1 - t, 3);
+                const scale = GD_TILE_GROW_MIN_SCALE + (1.0 - GD_TILE_GROW_MIN_SCALE) * ease;
+                const sw = cw * scale;
+                const sh = ch * scale;
+                const cx = bx + edges[tx] + cw / 2;
+                const cy = by + edges[ty] + ch / 2;
+                ctx.fillRect(cx - sw / 2, cy - sh / 2, sw, sh);
+              }
+            } else {
+              ctx.fillRect(bx + edges[tx], by + edges[ty], cw, ch);
+            }
           }
         }
 
@@ -4809,7 +5894,7 @@
         // Rolling 1.12x swell + afterglow tile pulse wave (active + graceful fading tail-out, hidden inside POI zones)
         if (state.gdPulses.length > 0 || state.gdFadingPulses.length > 0) {
           const dtPulse = Math.max(0, now - state.gdLastStateAt);
-          const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 3.5;
+          const speedTps = GD_PULSE_SPEED_BY_DIFF[state.gdDifficulty] || 4.0;
           const pulseFx = new Map();
           const accumulatePulse = (flat, numPts, headF) => {
             const maxIdx = Math.min(numPts - 1, Math.ceil(headF));
@@ -4959,7 +6044,14 @@
         }
       }
 
-      // 3. Cached Edge-Wall Surface
+      // 2b. Ground Defense Hazard-Stripe POI Zones (rendered BELOW white walls; NO square border!)
+      if (state.gamemode === MODE_GROUND) {
+        for (const poi of state.gdPois) {
+          if (poi && typeof poi === "object") drawPoiHazardZone(ctx, bx, by, edges, n, poi, now);
+        }
+      }
+
+      // 3. Cached Edge-Wall Surface (crisp white walls rendered ON TOP of POI hazard stripes)
       const wKey = `${n}:${boardPx}:${state.walls.length}`;
       if (state.wallCacheKey !== wKey || !state.wallCacheCanvas) {
         state.wallCacheCanvas = buildWallOffscreen(state.walls, n, boardPx);
@@ -5022,7 +6114,7 @@
         }
 
         for (const poi of state.gdPois) {
-          if (poi && typeof poi === "object") drawPoiOverlay(ctx, bx, by, edges, n, poi);
+          if (poi && typeof poi === "object") drawPoiFlagAndBar(ctx, bx, by, edges, n, poi);
         }
 
         const coinR = Math.max(4, Math.min(8, Math.round(cellPx * 0.34)));
@@ -5056,12 +6148,18 @@
           const lvl = Number(u[2]);
           const ux = Number(u[3]);
           const uy = Number(u[4]);
+          const isAssassin = u.length >= 9 && Number(u[8]) === GD_UNIT_KIND_ASSASSIN;
           if (ux < 0 || ux >= n || uy < 0 || uy >= n) continue;
           const mot = state.gdUnitMotion.get(uid);
           const [rx, ry] = mot ? getGdUnitRenderPos(mot, now) : [ux, uy];
           const ucx = bx + gridToPxCenter(rx);
           const ucy = by + gridToPxCenter(ry);
           const baseR = teamInt === 0 ? allyR : enemyR;
+          const drawUnit = (rVal) => {
+            if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy, rVal);
+            else if (isAssassin) drawAssassinUnitShape(ctx, ucx, ucy, rVal);
+            else drawEnemyUnitShape(ctx, lvl, ucx, ucy, rVal);
+          };
           const spawnT = state.gdUnitSpawnAt.get(uid);
           const dtSpawn = spawnT !== undefined ? now - spawnT : GD_UNIT_SPAWN_TOTAL_SEC;
           if (dtSpawn >= 0 && dtSpawn < GD_UNIT_SPAWN_P1_SEC) {
@@ -5069,12 +6167,10 @@
             const scale = 2.26 + (1.0 - 2.26) * (p1u * p1u * p1u);
             ctx.save();
             ctx.globalAlpha = p1u;
-            if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy, baseR * scale);
-            else drawEnemyUnitShape(ctx, lvl, ucx, ucy, baseR * scale);
+            drawUnit(baseR * scale);
             ctx.restore();
           } else if (dtSpawn >= GD_UNIT_SPAWN_P1_SEC && dtSpawn < GD_UNIT_SPAWN_TOTAL_SEC) {
-            if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy, baseR);
-            else drawEnemyUnitShape(ctx, lvl, ucx, ucy, baseR);
+            drawUnit(baseR);
             const v = (dtSpawn - GD_UNIT_SPAWN_P1_SEC) / GD_UNIT_SPAWN_P2_SEC;
             const ringR = baseR * (1 + 2.2 * v);
             ctx.save();
@@ -5086,8 +6182,7 @@
             ctx.stroke();
             ctx.restore();
           } else {
-            if (teamInt === 0) drawAllyUnitShape(ctx, ucx, ucy, baseR);
-            else drawEnemyUnitShape(ctx, lvl, ucx, ucy, baseR);
+            drawUnit(baseR);
           }
         }
 
@@ -5105,6 +6200,7 @@
             ctx.save();
             ctx.globalAlpha = Math.max(0, 1 - du);
             if (d.team === 0) drawAllyUnitShape(ctx, dcx, dcy, baseR * scale);
+            else if (d.isAssassin) drawAssassinUnitShape(ctx, dcx, dcy, baseR * scale);
             else drawEnemyUnitShape(ctx, d.level, dcx, dcy, baseR * scale);
             ctx.restore();
           }
@@ -5313,20 +6409,30 @@
         ctx.restore();
       }
 
-      // 7. Smooth 60 FPS Countdown Overlay (3 -> 2 -> 1 -> GO!)
+      // End clipped/zoomed world transform
+      ctx.restore();
+
+      // 6b. Compact Minimap Overlay in bottom-right corner (auto-shown when zoom > 1.4x; Aim Reticle: OFF)
+      if (zoom > MINIMAP_ZOOM_THRESHOLD) {
+        drawMinimapOverlay(ctx, canvasW, canvasH, bx, by, boardPx, n, camTransform);
+      } else {
+        state.lastMinimapRect = null;
+      }
+
+      // 7. Smooth 60 FPS Countdown Overlay (3 -> 2 -> 1 -> GO!) in screen space
       if (state.serverCountdown > 0) {
         const digit = Math.min(3, Math.max(1, Math.ceil(displayCd)));
         const p = Math.max(0, Math.min(1, digit - displayCd)); // 0.0 -> 1.0 progress within digit
         const scale = p < 0.25 ? 0.72 + (p / 0.25) * 0.46 : 1.18 - ((p - 0.25) / 0.75) * 0.23;
         const alpha = p < 0.12 ? p / 0.12 : p > 0.75 ? Math.max(0, (1 - p) / 0.25) : 1;
-        drawCenterOverlay(ctx, bx + boardPx / 2, by + boardPx / 2, String(digit), scale, alpha, "#facc15", boardPx);
+        drawCenterOverlay(ctx, viewCx, viewCy, String(digit), scale, alpha, "#facc15", boardPx);
       } else if (state.goAnimStart !== null) {
         const dt = now - state.goAnimStart;
         if (dt < GO_ANIM_SEC) {
           const p = dt / GO_ANIM_SEC;
           const scale = 0.8 + 0.55 * (1 - Math.pow(1 - p, 3));
           const alpha = p < 0.18 ? p / 0.18 : Math.max(0, 1 - (p - 0.18) / 0.82);
-          drawCenterOverlay(ctx, bx + boardPx / 2, by + boardPx / 2, "GO!", scale, alpha, "#4ade80", boardPx);
+          drawCenterOverlay(ctx, viewCx, viewCy, "GO!", scale, alpha, "#4ade80", boardPx);
         } else {
           state.goAnimStart = null;
         }
@@ -5594,6 +6700,12 @@
       leaveRoom();
     });
 
+    el.btnStartMatch.addEventListener("click", () => {
+      if (!state.isHost || el.btnStartMatch.disabled) return;
+      sfx.play("button");
+      sendPacket({ type: "START_GAME" });
+    });
+
     el.btnLeaveGame.addEventListener("click", () => {
       sfx.play("button");
       leaveRoom();
@@ -5628,10 +6740,420 @@
       leaveRoom();
     });
 
-    el.btnSfx.addEventListener("click", () => {
-      sfx.enabled = !sfx.enabled;
+    // ------------------------------------------------------------------
+    // Minimalist Settings Modal (Audio, Controls, Camera & Display)
+    // ------------------------------------------------------------------
+    function applyUserSettings(cfg, syncCameraMode = false) {
+      userSettings = saveUserSettings(cfg);
+      sfx.masterVolume = userSettings.master_volume / 100;
+      sfx.sfxVolume = userSettings.sfx_volume / 100;
+      sfx.enabled = !userSettings.muted;
       el.btnSfx.textContent = sfx.enabled ? "[ SFX: ON ]" : "[ SFX: OFF ]";
       el.btnSfx.setAttribute("aria-pressed", String(sfx.enabled));
+
+      if (document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === "function") {
+        document.documentElement.style.setProperty("--font-scale", String(userSettings.font_scale / 100));
+      }
+
+      if (syncCameraMode) {
+        state.cameraMode = userSettings.camera_mode;
+        state.cameraSavedLockZoom = clampNum(userSettings.default_zoom, 1.0, userSettings.max_zoom, 1.0);
+        state.cameraZoom = state.cameraMode === "full_maze" ? 1.0 : state.cameraSavedLockZoom;
+      } else {
+        state.cameraZoom = clampNum(state.cameraZoom, 1.0, userSettings.max_zoom, 1.0);
+        state.cameraSavedLockZoom = clampNum(state.cameraSavedLockZoom, 1.0, userSettings.max_zoom, userSettings.default_zoom);
+      }
+    }
+
+    function openSettingsModal(initialTab = null) {
+      if (initialTab && ["audio", "controls", "camera"].includes(initialTab)) {
+        state.settingsTab = initialTab;
+      }
+      state.settingsDraft = sanitizeUserSettings(JSON.parse(JSON.stringify(userSettings)));
+      state.settingsListeningAction = null;
+      state.settingsModalOpen = true;
+      clearHeldInputs();
+      el.settingsBackdrop.classList.remove("hidden");
+      renderSettingsModal();
+    }
+
+    function closeSettingsModal(applyChanges = false) {
+      if (!state.settingsModalOpen) return;
+      if (applyChanges && state.settingsDraft) {
+        applyUserSettings(state.settingsDraft, true);
+      }
+      state.settingsModalOpen = false;
+      state.settingsListeningAction = null;
+      state.settingsDraft = null;
+      el.settingsBackdrop.classList.add("hidden");
+    }
+
+    function setSettingsTab(tab) {
+      if (!["audio", "controls", "camera"].includes(tab)) return;
+      state.settingsTab = tab;
+      state.settingsListeningAction = null;
+      renderSettingsModal();
+    }
+
+    function renderSettingsModal() {
+      if (!state.settingsModalOpen || !state.settingsDraft) return;
+      const d = state.settingsDraft;
+      const tab = state.settingsTab;
+      for (const [btn, key] of [
+        [el.tabAudio, "audio"],
+        [el.tabControls, "controls"],
+        [el.tabCamera, "camera"],
+      ]) {
+        const active = tab === key;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", String(active));
+      }
+
+      el.settingsBody.textContent = "";
+
+      const makeRow = (labelText) => {
+        const row = document.createElement("div");
+        row.className = "settings-row";
+        const lbl = document.createElement("span");
+        lbl.className = "settings-label";
+        lbl.textContent = labelText;
+        const grp = document.createElement("div");
+        grp.className = "settings-ctrl-group";
+        row.appendChild(lbl);
+        row.appendChild(grp);
+        el.settingsBody.appendChild(row);
+        return grp;
+      };
+
+      const makeToggle = (label, active, onClick, green = false) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `toggle-btn${active ? (green ? " is-active-green" : " is-active") : ""}`;
+        b.textContent = label;
+        b.setAttribute("aria-pressed", String(active));
+        b.addEventListener("click", onClick);
+        return b;
+      };
+
+      if (tab === "audio") {
+        // Master Volume + Mute toggle
+        const mGrp = makeRow("MASTER VOLUME");
+        const mSlider = document.createElement("input");
+        mSlider.type = "range";
+        mSlider.className = "settings-slider";
+        mSlider.id = "set-master-vol";
+        mSlider.min = "0";
+        mSlider.max = "100";
+        mSlider.step = "1";
+        mSlider.value = String(d.master_volume);
+        const mRead = document.createElement("span");
+        mRead.className = "settings-val-readout";
+        mRead.id = "set-master-vol-read";
+        mRead.textContent = `${d.master_volume}%`;
+        const muteBtn = makeToggle(d.muted ? "[ MUTE: ON ]" : "[ MUTE: OFF ]", d.muted, () => {
+          d.muted = !d.muted;
+          renderSettingsModal();
+        });
+        muteBtn.id = "set-mute-toggle";
+        mGrp.appendChild(mSlider);
+        mGrp.appendChild(mRead);
+        mGrp.appendChild(muteBtn);
+
+        // SFX Volume
+        const sGrp = makeRow("SFX VOLUME");
+        const sSlider = document.createElement("input");
+        sSlider.type = "range";
+        sSlider.className = "settings-slider";
+        sSlider.id = "set-sfx-vol";
+        sSlider.min = "0";
+        sSlider.max = "100";
+        sSlider.step = "1";
+        sSlider.value = String(d.sfx_volume);
+        const sRead = document.createElement("span");
+        sRead.className = "settings-val-readout";
+        sRead.id = "set-sfx-vol-read";
+        sRead.textContent = `${d.sfx_volume}%`;
+        sGrp.appendChild(sSlider);
+        sGrp.appendChild(sRead);
+
+        // Minimalist Audio Test Bar: ONLY [ TEST SFX ], segmented meter, EFFECTIVE OUTPUT: XX%
+        const testBar = document.createElement("div");
+        testBar.className = "audio-test-bar";
+        const testBtn = document.createElement("button");
+        testBtn.type = "button";
+        testBtn.className = "btn btn-sm btn-accent";
+        testBtn.id = "btn-test-sfx";
+        testBtn.textContent = "[ TEST SFX ]";
+        testBtn.addEventListener("click", () => {
+          sfx.playTestSfx(computeEffectiveOutput(d));
+        });
+
+        const meter = document.createElement("div");
+        meter.className = "audio-meter";
+        meter.setAttribute("aria-hidden", "true");
+        const totalSegs = 12;
+        const segNodes = [];
+        for (let i = 0; i < totalSegs; i++) {
+          const seg = document.createElement("div");
+          seg.className = "audio-meter-seg";
+          meter.appendChild(seg);
+          segNodes.push(seg);
+        }
+
+        const effRead = document.createElement("span");
+        effRead.className = "audio-eff-readout";
+        effRead.id = "audio-eff-readout";
+
+        const updateAudioMeterInPlace = () => {
+          const effPct = computeEffectiveOutputPct(d);
+          const litSegs = Math.round((effPct / 100) * totalSegs);
+          for (let i = 0; i < totalSegs; i++) {
+            let cls = "audio-meter-seg";
+            if (i < litSegs) {
+              cls += i < 7 ? " is-lit-low" : (i < 10 ? " is-lit-mid" : " is-lit-high");
+            }
+            segNodes[i].className = cls;
+          }
+          effRead.textContent = `EFFECTIVE OUTPUT: ${effPct}%`;
+        };
+        updateAudioMeterInPlace();
+
+        mSlider.addEventListener("input", () => {
+          d.master_volume = Math.round(clampNum(mSlider.value, 0, 100, d.master_volume));
+          mRead.textContent = `${d.master_volume}%`;
+          updateAudioMeterInPlace();
+        });
+        sSlider.addEventListener("input", () => {
+          d.sfx_volume = Math.round(clampNum(sSlider.value, 0, 100, d.sfx_volume));
+          sRead.textContent = `${d.sfx_volume}%`;
+          updateAudioMeterInPlace();
+        });
+
+        testBar.appendChild(testBtn);
+        testBar.appendChild(meter);
+        testBar.appendChild(effRead);
+        el.settingsBody.appendChild(testBar);
+      } else if (tab === "controls") {
+        const { conflicts } = detectKeybindConflicts(d.keybinds);
+        if (conflicts.size > 0) {
+          const banner = document.createElement("div");
+          banner.className = "conflict-banner";
+          banner.id = "keybind-conflict-banner";
+          banner.textContent = `[!] KEYBIND CONFLICT DETECTED (${conflicts.size} ACTIONS SHARE A KEY)`;
+          el.settingsBody.appendChild(banner);
+        }
+
+        for (const spec of KEYBIND_SPECS) {
+          const grp = makeRow(spec.label.toUpperCase());
+          const code = d.keybinds[spec.action] || spec.def;
+          const isListening = state.settingsListeningAction === spec.action;
+          const isConflict = conflicts.has(spec.action);
+          if (isConflict) {
+            const badge = document.createElement("span");
+            badge.className = "conflict-badge";
+            badge.textContent = "CONFLICT";
+            grp.appendChild(badge);
+          }
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.id = `kb-${spec.action}`;
+          btn.className = `keybind-btn${isListening ? " is-listening" : ""}${isConflict && !isListening ? " is-conflict" : ""}`;
+          btn.textContent = isListening
+            ? "[ PRESS KEY... ]"
+            : `[ ${formatKeyCode(code)}${spec.suffix || ""} ]`;
+          btn.addEventListener("click", () => {
+            state.settingsListeningAction = isListening ? null : spec.action;
+            renderSettingsModal();
+          });
+          grp.appendChild(btn);
+        }
+
+        // Aim Mode
+        const aimGrp = makeRow("AIM MODE");
+        aimGrp.appendChild(makeToggle("[ MOUSE + ARROWS ]", d.aim_mode === "mouse_arrows", () => {
+          d.aim_mode = "mouse_arrows";
+          renderSettingsModal();
+        }));
+        aimGrp.appendChild(makeToggle("[ ARROWS ONLY ]", d.aim_mode === "arrows_only", () => {
+          d.aim_mode = "arrows_only";
+          renderSettingsModal();
+        }));
+
+        // Reset Controls Defaults
+        const resetRow = makeRow("");
+        const resetBtn = document.createElement("button");
+        resetBtn.type = "button";
+        resetBtn.className = "btn btn-sm";
+        resetBtn.id = "btn-controls-reset";
+        resetBtn.textContent = "[ RESET DEFAULTS ]";
+        resetBtn.addEventListener("click", () => {
+          const def = defaultUserSettings();
+          d.keybinds = { ...def.keybinds };
+          d.aim_mode = def.aim_mode;
+          state.settingsListeningAction = null;
+          renderSettingsModal();
+        });
+        resetRow.appendChild(resetBtn);
+      } else {
+        // Camera & Display Tab
+        const camGrp = makeRow("CAMERA MODE");
+        camGrp.appendChild(makeToggle("[ FULL MAZE (FIXED) ]", d.camera_mode === "full_maze", () => {
+          d.camera_mode = "full_maze";
+          renderSettingsModal();
+        }));
+        camGrp.appendChild(makeToggle("[ LOCK ON PLAYER (ZOOM) ]", d.camera_mode === "lock_player", () => {
+          d.camera_mode = "lock_player";
+          renderSettingsModal();
+        }));
+
+        const dzGrp = makeRow("DEFAULT ZOOM");
+        const dzSlider = document.createElement("input");
+        dzSlider.type = "range";
+        dzSlider.className = "settings-slider";
+        dzSlider.id = "set-default-zoom";
+        dzSlider.min = "1.0";
+        dzSlider.max = String(Math.min(3.0, d.max_zoom));
+        dzSlider.step = "0.1";
+        dzSlider.value = String(d.default_zoom);
+        const dzRead = document.createElement("span");
+        dzRead.className = "settings-val-readout";
+        dzRead.id = "set-default-zoom-read";
+        dzRead.textContent = `${Number(d.default_zoom).toFixed(1)}×`;
+        dzSlider.addEventListener("input", () => {
+          d.default_zoom = Math.round(clampNum(dzSlider.value, 1.0, Math.min(3.0, d.max_zoom), d.default_zoom) * 10) / 10;
+          dzRead.textContent = `${Number(d.default_zoom).toFixed(1)}×`;
+        });
+        dzGrp.appendChild(dzSlider);
+        dzGrp.appendChild(dzRead);
+
+        const stepGrp = makeRow("SCROLL WHEEL ZOOM STEP");
+        const stepSlider = document.createElement("input");
+        stepSlider.type = "range";
+        stepSlider.className = "settings-slider";
+        stepSlider.id = "set-scroll-step";
+        stepSlider.min = "5";
+        stepSlider.max = "35";
+        stepSlider.step = "1";
+        stepSlider.value = String(d.scroll_step_pct);
+        const stepRead = document.createElement("span");
+        stepRead.className = "settings-val-readout";
+        stepRead.id = "set-scroll-step-read";
+        stepRead.textContent = `${d.scroll_step_pct}%`;
+        stepSlider.addEventListener("input", () => {
+          d.scroll_step_pct = Math.round(clampNum(stepSlider.value, 5, 35, d.scroll_step_pct));
+          stepRead.textContent = `${d.scroll_step_pct}%`;
+        });
+        stepGrp.appendChild(stepSlider);
+        stepGrp.appendChild(stepRead);
+
+        const mzGrp = makeRow("MAX ZOOM LIMIT");
+        const mzSlider = document.createElement("input");
+        mzSlider.type = "range";
+        mzSlider.className = "settings-slider";
+        mzSlider.id = "set-max-zoom";
+        mzSlider.min = "2.5";
+        mzSlider.max = "5.0";
+        mzSlider.step = "0.25";
+        mzSlider.value = String(d.max_zoom);
+        const mzRead = document.createElement("span");
+        mzRead.className = "settings-val-readout";
+        mzRead.id = "set-max-zoom-read";
+        mzRead.textContent = `${Number(d.max_zoom).toFixed(1)}×`;
+        mzSlider.addEventListener("input", () => {
+          d.max_zoom = Math.round(clampNum(mzSlider.value, 2.5, 5.0, d.max_zoom) * 100) / 100;
+          mzRead.textContent = `${Number(d.max_zoom).toFixed(1)}×`;
+          const dzCap = Math.min(3.0, d.max_zoom);
+          dzSlider.max = String(dzCap);
+          if (d.default_zoom > dzCap) {
+            d.default_zoom = dzCap;
+            dzSlider.value = String(d.default_zoom);
+            dzRead.textContent = `${Number(d.default_zoom).toFixed(1)}×`;
+          }
+        });
+        mzGrp.appendChild(mzSlider);
+        mzGrp.appendChild(mzRead);
+
+        const smGrp = makeRow("SMOOTH CAMERA FOLLOW");
+        smGrp.appendChild(makeToggle("[ ON ]", d.smooth_follow, () => {
+          d.smooth_follow = true;
+          renderSettingsModal();
+        }, true));
+        smGrp.appendChild(makeToggle("[ OFF ]", !d.smooth_follow, () => {
+          d.smooth_follow = false;
+          renderSettingsModal();
+        }));
+
+        const fsGrp = makeRow("FONT SCALE");
+        for (const pct of [100, 115, 130]) {
+          fsGrp.appendChild(makeToggle(`[ ${pct}% ]`, d.font_scale === pct, () => {
+            d.font_scale = pct;
+            renderSettingsModal();
+          }));
+        }
+      }
+    }
+
+    function getMoveDirForCode(code, isGd) {
+      const kb = userSettings.keybinds || defaultUserSettings().keybinds;
+      if (code === kb.move_up) return "UP";
+      if (code === kb.move_down) return "DOWN";
+      if (code === kb.move_left) return "LEFT";
+      if (code === kb.move_right) return "RIGHT";
+      if (!isGd && ARROW_TO_DIR[code]) return ARROW_TO_DIR[code];
+      return null;
+    }
+
+    function isBoundActionCode(code, action) {
+      const kb = userSettings.keybinds || defaultUserSettings().keybinds;
+      const bound = kb[action];
+      if (code === bound) return true;
+      if (action === "medkit" && bound === "Digit1" && code === "Numpad1") return true;
+      if (action === "reinforcement" && bound === "Digit2" && code === "Numpad2") return true;
+      return false;
+    }
+
+    applyUserSettings(userSettings, true);
+
+    el.btnSettings.addEventListener("click", () => {
+      sfx.play("button");
+      openSettingsModal();
+    });
+
+    el.btnSettingsClose.addEventListener("click", () => {
+      sfx.play("button");
+      closeSettingsModal(false);
+    });
+
+    el.tabAudio.addEventListener("click", () => {
+      sfx.play("button");
+      setSettingsTab("audio");
+    });
+
+    el.tabControls.addEventListener("click", () => {
+      sfx.play("button");
+      setSettingsTab("controls");
+    });
+
+    el.tabCamera.addEventListener("click", () => {
+      sfx.play("button");
+      setSettingsTab("camera");
+    });
+
+    el.btnSettingsResetAll.addEventListener("click", () => {
+      sfx.play("button");
+      state.settingsDraft = defaultUserSettings();
+      state.settingsListeningAction = null;
+      renderSettingsModal();
+    });
+
+    el.btnSettingsApply.addEventListener("click", () => {
+      sfx.play("button");
+      closeSettingsModal(true);
+    });
+
+    el.btnSfx.addEventListener("click", () => {
+      userSettings.muted = !userSettings.muted;
+      applyUserSettings(userSettings, false);
       if (sfx.enabled) sfx.play("button");
     });
 
@@ -5648,6 +7170,30 @@
       const activeTag = document.activeElement ? document.activeElement.tagName : "";
       const inInput = activeTag === "INPUT" || activeTag === "TEXTAREA";
 
+      // Settings modal takes priority (ESC closes modal without leaving match!)
+      if (state.settingsModalOpen) {
+        if (state.settingsListeningAction) {
+          e.preventDefault();
+          if (e.key === "Escape") {
+            state.settingsListeningAction = null;
+            renderSettingsModal();
+            return;
+          }
+          if (e.code && state.settingsDraft && state.settingsDraft.keybinds) {
+            state.settingsDraft.keybinds[state.settingsListeningAction] = e.code;
+            state.settingsListeningAction = null;
+            renderSettingsModal();
+          }
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeSettingsModal(false);
+          return;
+        }
+        return;
+      }
+
       if (state.screen === "GAME") {
         if (e.key === "Escape") {
           const now = Date.now();
@@ -5660,8 +7206,32 @@
           }
           return;
         }
+
+        // Camera Mode toggle keybind (default F) & quick zoom (- / + / 0) across all playable modes
+        if (isBoundActionCode(e.code, "camera_mode")) {
+          e.preventDefault();
+          if (e.repeat) return;
+          toggleCameraMode();
+          return;
+        }
+        if (e.code === "Equal" || e.code === "NumpadAdd") {
+          e.preventDefault();
+          stepCameraZoom(1);
+          return;
+        }
+        if (e.code === "Minus" || e.code === "NumpadSubtract") {
+          e.preventDefault();
+          stepCameraZoom(-1);
+          return;
+        }
+        if (e.code === "Digit0" || e.code === "Numpad0") {
+          e.preventDefault();
+          resetCameraZoom();
+          return;
+        }
+
         if (state.gamemode === MODE_GROUND) {
-          const moveDir = WASD_TO_DIR[e.code];
+          const moveDir = getMoveDirForCode(e.code, true);
           if (moveDir) {
             e.preventDefault();
             if (e.repeat) return;
@@ -5679,7 +7249,7 @@
             sendAim(aimDir);
             return;
           }
-          if (e.code === "Space") {
+          if (isBoundActionCode(e.code, "shoot")) {
             e.preventDefault();
             if (e.repeat) return;
             const nowSec = performance.now() / 1000;
@@ -5688,13 +7258,13 @@
             sendShoot(nowSec);
             return;
           }
-          if (e.code === "Digit1" || e.code === "Numpad1") {
+          if (isBoundActionCode(e.code, "medkit")) {
             e.preventDefault();
             if (e.repeat) return;
             if (!el.btnMedkit.disabled) el.btnMedkit.click();
             return;
           }
-          if (e.code === "Digit2" || e.code === "Numpad2") {
+          if (isBoundActionCode(e.code, "reinforcement")) {
             e.preventDefault();
             if (e.repeat) return;
             if (!el.btnBuyAlly.disabled) el.btnBuyAlly.click();
@@ -5708,7 +7278,7 @@
             return;
           }
         } else {
-          const dir = KEY_TO_DIR[e.code];
+          const dir = getMoveDirForCode(e.code, false);
           if (dir) {
             e.preventDefault();
             if (e.repeat) return;
@@ -5736,7 +7306,7 @@
     });
 
     window.addEventListener("keyup", (e) => {
-      if (e.code === "Space") {
+      if (isBoundActionCode(e.code, "shoot")) {
         state.spaceHeld = false;
       }
       if (state.heldMoveKeys.length > 0) {
@@ -5750,7 +7320,20 @@
       }
     });
 
+    window.addEventListener("wheel", (e) => {
+      if (state.settingsModalOpen || state.screen !== "GAME") return;
+      if (e.target && typeof e.target.closest === "function" && e.target.closest(".live-leaderboard, .settings-backdrop, .gd-dev-console")) {
+        return;
+      }
+      const dy = Number(e.deltaY);
+      if (!Number.isFinite(dy) || dy === 0) return;
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      stepCameraZoom(dy < 0 ? 1 : -1);
+    }, { passive: false });
+
     window.addEventListener("mousemove", (e) => {
+      if (state.settingsModalOpen) return;
+      if (userSettings.aim_mode === "arrows_only") return;
       if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
       if (state.serverCountdown > 0) return;
       const me = localGamePlayer();
@@ -5766,11 +7349,12 @@
       const rect = el.canvas.getBoundingClientRect();
       const mx = cx - rect.left;
       const my = cy - rect.top;
+      const world = screenToWorldBoard(mx, my);
       const cell = br.boardPx / br.n;
       const pCx = br.bx + (Number(me.x || 0) + 0.5) * cell;
       const pCy = br.by + (Number(me.y || 0) + 0.5) * cell;
-      const dx = mx - pCx;
-      const dy = my - pCy;
+      const dx = world.x - pCx;
+      const dy = world.y - pCy;
       if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
       const dir = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? "RIGHT" : "LEFT") : (dy >= 0 ? "DOWN" : "UP");
       sendAim(dir, true);
@@ -5778,8 +7362,10 @@
 
     window.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
+      if (state.settingsModalOpen) return;
+      if (userSettings.aim_mode === "arrows_only") return;
       if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
-      if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select, .gd-shop-row, .gd-dev-console")) {
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select, .gd-shop-row, .gd-dev-console, .settings-backdrop")) {
         return;
       }
       if (state.serverCountdown > 0) return;

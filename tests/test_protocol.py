@@ -272,7 +272,11 @@ class ProtocolContractTests(unittest.TestCase):
     def test_ground_defense_lobby_settings_and_packet_validation(self):
         self.assertEqual(protocol.GD_MIN_GRID, 35)
         self.assertEqual(protocol.GD_MIN_NEUTRAL_POIS, 3)
-        self.assertEqual(protocol.GD_MAX_NEUTRAL_POIS, 9)
+        self.assertEqual(protocol.GD_MAX_NEUTRAL_POIS, 32)
+        self.assertEqual(
+            protocol.GD_NEUTRAL_PRESETS,
+            (protocol.GD_NEUTRAL_LOW, protocol.GD_NEUTRAL_NORMAL, protocol.GD_NEUTRAL_HIGH),
+        )
         self.assertEqual(
             protocol.VALID_GD_DIFFICULTIES,
             {protocol.GD_DIFF_EASY, protocol.GD_DIFF_MEDIUM, protocol.GD_DIFF_HARD},
@@ -280,14 +284,18 @@ class ProtocolContractTests(unittest.TestCase):
         self.assertEqual(
             protocol.GD_PULSE_SPEED_BY_DIFF,
             {
-                protocol.GD_DIFF_EASY: 2.5,
-                protocol.GD_DIFF_MEDIUM: 3.5,
+                protocol.GD_DIFF_EASY: 3.0,
+                protocol.GD_DIFF_MEDIUM: 4.0,
                 protocol.GD_DIFF_HARD: 5.0,
             },
         )
+        self.assertEqual(protocol.GD_UNIT_KIND_NORMAL, 0)
+        self.assertEqual(protocol.GD_UNIT_KIND_ASSASSIN, 1)
         defaults = protocol.default_lobby_settings()
         self.assertEqual(defaults["gd_difficulty"], protocol.GD_DIFF_MEDIUM)
-        self.assertEqual(defaults["gd_neutral_pois"], 5)
+        self.assertEqual(defaults["gd_neutral_preset"], protocol.GD_NEUTRAL_NORMAL)
+        self.assertEqual(defaults["gd_neutral_pois"], 6)
+        self.assertIs(defaults["takeover_tiles"], False)
 
         # Ground Defense enforces grid_size >= 35 (up to 50 normal, 100 dev)
         with self.assertRaises(protocol.ProtocolError):
@@ -318,8 +326,9 @@ class ProtocolContractTests(unittest.TestCase):
 
         for bad_raw in (
             {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_difficulty": "NIGHTMARE"},
+            {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_neutral_preset": "EXTREME"},
             {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_neutral_pois": 2},
-            {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_neutral_pois": 10},
+            {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_neutral_pois": 33},
             {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_neutral_pois": True},
         ):
             with self.subTest(bad_raw=bad_raw):
@@ -389,6 +398,102 @@ class ProtocolContractTests(unittest.TestCase):
             self.assertEqual(cfg_dev_v2["maze_gen"], protocol.MAZE_GEN_V2)
             with self.assertRaises(protocol.ProtocolError):
                 protocol.validate_lobby_settings({"gamemode": mode, "grid_size": grid, "maze_gen": "V99"}, dev_mode=True)
+
+    def test_takeover_tiles_setting_default_and_boolean_validation(self):
+        defaults = protocol.default_lobby_settings()
+        self.assertIn("takeover_tiles", defaults)
+        self.assertIs(defaults["takeover_tiles"], False)
+
+        cfg_default = protocol.validate_lobby_settings({"gamemode": protocol.MODE_TILES})
+        self.assertIs(cfg_default["takeover_tiles"], False)
+
+        cfg_true = protocol.validate_lobby_settings({"gamemode": protocol.MODE_TILES, "takeover_tiles": True})
+        self.assertIs(cfg_true["takeover_tiles"], True)
+
+        cfg_false = protocol.validate_lobby_settings({"gamemode": protocol.MODE_TILES, "takeover_tiles": False})
+        self.assertIs(cfg_false["takeover_tiles"], False)
+
+        # Truthy / falsy non-bool inputs normalize cleanly to bool
+        cfg_truthy = protocol.validate_lobby_settings({"gamemode": protocol.MODE_TILES, "takeover_tiles": 1})
+        self.assertIs(cfg_truthy["takeover_tiles"], True)
+        cfg_falsy = protocol.validate_lobby_settings({"gamemode": protocol.MODE_TILES, "takeover_tiles": 0})
+        self.assertIs(cfg_falsy["takeover_tiles"], False)
+
+    def test_gd_neutral_flag_count_red_coin_cap_and_preset_validation(self):
+        # Neutral flag scaling across sizes and presets
+        expected_flags = {
+            35: (4, 6, 8),
+            50: (6, 9, 12),
+            70: (9, 13, 18),
+            100: (13, 20, 27),
+        }
+        for size, (low_n, norm_n, high_n) in expected_flags.items():
+            with self.subTest(maze_size=size):
+                self.assertEqual(protocol.gd_neutral_flag_count(size, protocol.GD_NEUTRAL_LOW), low_n)
+                self.assertEqual(protocol.gd_neutral_flag_count(size, protocol.GD_NEUTRAL_NORMAL), norm_n)
+                self.assertEqual(protocol.gd_neutral_flag_count(size, protocol.GD_NEUTRAL_HIGH), high_n)
+                # Unknown preset falls back cleanly to NORMAL base
+                self.assertEqual(protocol.gd_neutral_flag_count(size, "UNKNOWN"), norm_n)
+
+        # Grids below GD_MIN_GRID clamp to 35
+        self.assertEqual(protocol.gd_neutral_flag_count(20, protocol.GD_NEUTRAL_NORMAL), 6)
+
+        # Simultaneous red coin cap scaling across maze sizes
+        self.assertEqual(protocol.gd_red_coin_cap(35), 4)
+        self.assertEqual(protocol.gd_red_coin_cap(50), 6)
+        self.assertEqual(protocol.gd_red_coin_cap(100), 15)
+        self.assertEqual(protocol.gd_red_coin_cap(20), 4)
+
+        # validate_lobby_settings resolves gd_neutral_preset -> gd_neutral_pois across maze sizes
+        for size, preset, expected in (
+            (35, protocol.GD_NEUTRAL_LOW, 4),
+            (35, protocol.GD_NEUTRAL_NORMAL, 6),
+            (35, protocol.GD_NEUTRAL_HIGH, 8),
+            (50, protocol.GD_NEUTRAL_LOW, 6),
+            (50, protocol.GD_NEUTRAL_NORMAL, 9),
+            (50, protocol.GD_NEUTRAL_HIGH, 12),
+            (100, protocol.GD_NEUTRAL_LOW, 13),
+            (100, protocol.GD_NEUTRAL_NORMAL, 20),
+            (100, protocol.GD_NEUTRAL_HIGH, 27),
+        ):
+            with self.subTest(size=size, preset=preset):
+                cfg = protocol.validate_lobby_settings(
+                    {
+                        "gamemode": protocol.MODE_GROUND,
+                        "grid_size": size,
+                        "gd_neutral_preset": preset,
+                    },
+                    dev_mode=(size > 50),
+                )
+                self.assertEqual(cfg["gd_neutral_preset"], preset)
+                self.assertEqual(cfg["gd_neutral_pois"], expected)
+
+        # When gd_neutral_preset is passed alongside a stale gd_neutral_pois, preset recomputes it
+        cfg_recompute = protocol.validate_lobby_settings(
+            {
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 50,
+                "gd_neutral_preset": protocol.GD_NEUTRAL_HIGH,
+                "gd_neutral_pois": 5,
+            },
+            dev_mode=False,
+        )
+        self.assertEqual(cfg_recompute["gd_neutral_pois"], 12)
+
+        # When gd_neutral_pois is omitted without preset, default NORMAL scales with maze size
+        cfg_omitted = protocol.validate_lobby_settings(
+            {"gamemode": protocol.MODE_GROUND, "grid_size": 50},
+            dev_mode=False,
+        )
+        self.assertEqual(cfg_omitted["gd_neutral_preset"], protocol.GD_NEUTRAL_NORMAL)
+        self.assertEqual(cfg_omitted["gd_neutral_pois"], 9)
+
+        # Legacy explicit gd_neutral_pois without gd_neutral_preset preserves explicit count up to 32
+        cfg_legacy = protocol.validate_lobby_settings(
+            {"gamemode": protocol.MODE_GROUND, "grid_size": 100, "gd_neutral_pois": 27},
+            dev_mode=True,
+        )
+        self.assertEqual(cfg_legacy["gd_neutral_pois"], 27)
 
 
 if __name__ == "__main__":
