@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.4.1] - 2026-12-31
+
+### Fixed
+- **Zero-Latency Visual Client-Side Movement Prediction (`ui_app.py`, `docs/index.html`):** Local player rendering, Ground Defense mouse-aim origin, and Lock-on-Player camera tracking now use the wall-checked `predChain` head (`0.35s` reconciliation TTL) so remote Web and Desktop guests see `WASD` movement immediately (`0 ms` perceived latency) while the Host remains 100% authoritative.
+
 ## [1.4.0] - 2026-12-31
 
 ### Added

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.4.0</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.4.1</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -1693,7 +1693,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.0</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.1</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm" id="btn-settings">[ SETTINGS ]</button>
@@ -1706,7 +1706,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.4.0 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
+        <p class="hero-sub">WEB CLIENT v1.4.1 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
       </div>
 
       <div class="panel">
@@ -1934,9 +1934,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.4.0)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.4.1)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.4.0";
+    const APP_VERSION = "v1.4.1";
     const PROTOCOL_VERSION = 1;
     const DEFAULT_RELAY_URL = "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev";
     const MB2_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -5606,6 +5606,20 @@
       }
     }
 
+    function predictedLocalPos(me, nowSec = performance.now() / 1000) {
+      const sx = Number(me.x || 0);
+      const sy = Number(me.y || 0);
+      if (me.knocked_out || (state.gamemode === MODE_ESCAPE && me.escaped)) return [sx, sy];
+      if (state.predChain.length > 0 && state.predChain[0][2] <= nowSec) {
+        state.predChain = [];
+      }
+      if (state.predChain.length > 0) {
+        const tip = state.predChain[state.predChain.length - 1];
+        return [tip[0], tip[1]];
+      }
+      return [sx, sy];
+    }
+
     function screenToWorldBoard(mx, my) {
       const cam = state.lastCameraTransform;
       if (!cam || !Number.isFinite(cam.zoom) || cam.zoom <= 0) return { x: mx, y: my };
@@ -5765,8 +5779,9 @@
       let targetCamY = by + boardPx / 2;
       const meForCam = localGamePlayer();
       if (state.cameraMode === "lock_player" && isZoomed && meForCam) {
-        const mxTile = Math.max(0, Math.min(n - 1, Number(meForCam.x || 0)));
-        const myTile = Math.max(0, Math.min(n - 1, Number(meForCam.y || 0)));
+        const [predCamX, predCamY] = predictedLocalPos(meForCam, now);
+        const mxTile = Math.max(0, Math.min(n - 1, predCamX));
+        const myTile = Math.max(0, Math.min(n - 1, predCamY));
         targetCamX = bx + (edges[mxTile] + edges[mxTile + 1]) / 2;
         targetCamY = by + (edges[myTile] + edges[myTile + 1]) / 2;
       }
@@ -6272,8 +6287,8 @@
       let meCell = null;
       for (const p of ordered) {
         if (state.gamemode === MODE_ESCAPE && p.escaped) continue;
-        const px = Number(p.x);
-        const py = Number(p.y);
+        const isYou = p.player_id === state.localPlayerId;
+        const [px, py] = isYou ? predictedLocalPos(p, now) : [Number(p.x), Number(p.y)];
         if (px < 0 || px >= n || py < 0 || py >= n) continue;
 
         const cKey = `${px},${py}`;
@@ -6282,7 +6297,6 @@
 
         let cx = bx + (edges[px] + edges[px + 1]) / 2;
         let cy = by + (edges[py] + edges[py + 1]) / 2;
-        const isYou = p.player_id === state.localPlayerId;
         if (isYou) meCell = [px, py];
 
         if (!isYou && idxOnTile > 0 && cellPx >= 12) {
@@ -6518,10 +6532,10 @@
         }
         const [px, py] = state.predChain.length > 0 ? state.predChain[state.predChain.length - 1] : [sx, sy];
         if (state.predChain.length < 3 && canStepFrom(px, py, dir)) {
-          state.predChain.push([px + delta[0], py + delta[1], now + 0.25]);
+          state.predChain.push([px + delta[0], py + delta[1], now + 0.35]);
           sfx.play("move");
         } else if ((px !== sx || py !== sy) && canStepFrom(sx, sy, dir)) {
-          state.predChain = [[sx + delta[0], sy + delta[1], now + 0.25]];
+          state.predChain = [[sx + delta[0], sy + delta[1], now + 0.35]];
           sfx.play("move");
         } else {
           sfx.play("move_fail");
@@ -7351,8 +7365,9 @@
       const my = cy - rect.top;
       const world = screenToWorldBoard(mx, my);
       const cell = br.boardPx / br.n;
-      const pCx = br.bx + (Number(me.x || 0) + 0.5) * cell;
-      const pCy = br.by + (Number(me.y || 0) + 0.5) * cell;
+      const [predAimX, predAimY] = predictedLocalPos(me);
+      const pCx = br.bx + (predAimX + 0.5) * cell;
+      const pCy = br.by + (predAimY + 0.5) * cell;
       const dx = world.x - pCx;
       const dy = world.y - pCy;
       if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
