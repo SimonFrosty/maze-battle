@@ -1,4 +1,4 @@
-# Maze Battle (v1.4.1)
+# Maze Battle (v1.4.2)
 
 A stateless top-down 2D multiplayer maze game (**2–6 players** in **Tiles Coloring**, **2–9 players** in **Escape Master**, **1–9 players** co-op in **Ground Defense**, plus upcoming **Bullet Attack** and **Hide and Seek** lobby previews) built with Python 3.12, `pygame-ce`, and `websockets`, plus a zero-install browser edition. Styled with bundled **8-bit pixel fonts** and minimalist retro CLI aesthetics (connected white-line walls, 9 distinct colored player shapes, softer painted trails with standing-tile highlights, an osu!-style animated right-hand live leaderboard, host mid-match `[ ABORT GAME ]`, 3-second animated countdown, red `YOU` spawn callout, DaVinci-style AI/pulse animations, and cascading tile-rip destruction). Supports zero-account overseas play over TLS-encrypted Cloudflare Quick Tunnels (`wss://`) as well as instant Local/LAN rooms.
 

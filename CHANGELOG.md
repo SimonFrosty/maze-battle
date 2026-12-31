@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.4.2] - 2026-12-31
+
+### Fixed
+- **Reverted Visual Client-Side Movement Prediction (`ui_app.py`, `docs/index.html`):** The `v1.4.1` visual prediction rendered the local player, aim origin, and camera at an optimistic tile up to 3 steps ahead of the server, which could snap players backwards (teleport / rubberband / diagonal jumps) whenever the prediction chain filled up or desynced under relay latency. Movement rendering is back to authoritative server positions (as in `v1.4.0`); the wall-checked prediction chain once again only drives the instant move / wall-bump sound (`0.25s` expiry).
+
 ## [1.4.1] - 2026-12-31
 
 ### Fixed

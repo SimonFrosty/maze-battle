@@ -1984,17 +1984,6 @@ class MazeBattleApp:
             if float(self._settings_draft["camera"].get("default_zoom", 1.0)) > val:
                 self._settings_draft["camera"]["default_zoom"] = min(3.0, val)
 
-    def _predicted_local_pos(self, me: dict[str, Any], now: float | None = None) -> tuple[int, int]:
-        sx, sy = int(me.get("x", -1)), int(me.get("y", -1))
-        if me.get("knocked_out") or (self.gamemode == protocol.MODE_ESCAPE and me.get("escaped")):
-            return sx, sy
-        ts = time.monotonic() if now is None else now
-        if self._pred_chain and self._pred_chain[0][2] <= ts:
-            self._pred_chain.clear()
-        if self._pred_chain:
-            return self._pred_chain[-1][0], self._pred_chain[-1][1]
-        return sx, sy
-
     def _gd_aim_from_mouse(self, pos: tuple[int, int]) -> str | None:
         me = self._local_game_player()
         if me is None or me.get("knocked_out"):
@@ -2002,7 +1991,7 @@ class MazeBattleApp:
         n = self.grid_size
         if n <= 0:
             return None
-        px, py = self._predicted_local_pos(me)
+        px, py = int(me.get("x", -1)), int(me.get("y", -1))
         if not (0 <= px < n and 0 <= py < n):
             return None
         draw_bx, draw_by, scaled_px, _ = self._last_cam_transform
@@ -2422,10 +2411,10 @@ class MazeBattleApp:
             px, py = (self._pred_chain[-1][0], self._pred_chain[-1][1]) if self._pred_chain else (sx, sy)
             dx, dy = protocol.DIRECTIONS[direction]
             if len(self._pred_chain) < 3 and self._can_step_from(px, py, direction):
-                self._pred_chain.append((px + dx, py + dy, ts + 0.35))
+                self._pred_chain.append((px + dx, py + dy, ts + 0.25))
                 self.sfx.play("move")
             elif (px, py) != (sx, sy) and self._can_step_from(sx, sy, direction):
-                self._pred_chain = [(sx + dx, sy + dy, ts + 0.35)]
+                self._pred_chain = [(sx + dx, sy + dy, ts + 0.25)]
                 self.sfx.play("move")
             else:
                 self.sfx.play("move_fail")
@@ -3993,10 +3982,9 @@ class MazeBattleApp:
         vp = pygame.Rect(0, hud_bottom, self.win_w, max(120, self.win_h - hud_bottom))
         self._last_viewport_rect = vp
 
-        # True Center: target player's predicted tile center without clamping to maze corners
-        pred_x, pred_y = self._predicted_local_pos(me, now)
-        tx = float(pred_x) + 0.5
-        ty = float(pred_y) + 0.5
+        # True Center: target player's exact tile center without clamping to maze corners
+        tx = float(me.get("x", 0)) + 0.5
+        ty = float(me.get("y", 0)) + 0.5
         smooth = bool(cam_cfg.get("smooth_follow", True))
         if not self._cam_initialized or not smooth:
             self._cam_x = tx
@@ -4314,8 +4302,7 @@ class MazeBattleApp:
             for p in ordered_players:
                 if self.gamemode == protocol.MODE_ESCAPE and p.get("escaped"):
                     continue
-                is_you = p.get("player_id") == self.local_player_id
-                px, py = self._predicted_local_pos(p, now) if is_you else (int(p.get("x", -1)), int(p.get("y", -1)))
+                px, py = int(p.get("x", -1)), int(p.get("y", -1))
                 if not (0 <= px < n and 0 <= py < n):
                     continue
                 idx_on_tile = coord_counts.get((px, py), 0)
@@ -4323,6 +4310,7 @@ class MazeBattleApp:
 
                 cx = draw_bx + (edges[px] + edges[px + 1]) // 2
                 cy = draw_by + (edges[py] + edges[py + 1]) // 2
+                is_you = p.get("player_id") == self.local_player_id
                 if not is_you and idx_on_tile > 0 and cell_px >= 12:
                     offsets = ((-2, -2), (2, -2), (-2, 2), (2, 2))
                     ox, oy = offsets[idx_on_tile % len(offsets)]
@@ -4869,12 +4857,12 @@ class MazeBattleApp:
             player_r = max(3, int((cell_px - wall_lw) * 0.40) - (1 if outline_w >= 2 else 0))
             ordered_players = sorted(self.game_players, key=lambda p: 1 if p.get("player_id") == self.local_player_id else 0)
             for p in ordered_players:
-                is_you = p.get("player_id") == self.local_player_id
-                px, py = self._predicted_local_pos(p, now) if is_you else (int(p.get("x", -1)), int(p.get("y", -1)))
+                px, py = int(p.get("x", -1)), int(p.get("y", -1))
                 if not (0 <= px < n and 0 <= py < n):
                     continue
                 cx = draw_bx + (edges[px] + edges[px + 1]) // 2
                 cy = draw_by + (edges[py] + edges[py + 1]) // 2
+                is_you = p.get("player_id") == self.local_player_id
                 s_meta = slot_info(int(p.get("slot", 0)))
                 is_ko = bool(p.get("knocked_out", False))
                 if is_ko:
