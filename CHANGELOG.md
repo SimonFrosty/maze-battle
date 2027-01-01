@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.4.7] - 2027-01-02
+
+### Added
+- **Client-Owned `0 ms` Movement Across All Gamemodes (`protocol.py`, `maze_engine.py`, `ground_defense_engine.py`, `ui_app.py`, `docs/index.html`):**
+  - Added `MOVE_POS` (stepping trail up to 16 tiles) with zero snap-backs during active play, optimistic local tile painting (Ground Defense Blue tiles & Tiles Coloring), bounded open-wall BFS bridging for dropped packets, and idle drift healing.
+- **Dual WebRTC DataChannel & ICE-Gathering Audit (`net_host.py`, `net_client.py`, `docs/index.html`):**
+  - Added true-UDP `"maze-fast"` (`ordered: false, maxRetransmits: 0`) for `MOVE_POS`, `MOVE`, `AIM`, `PING`, `PONG` (showing `[P2P-UDP]` in `[ DEV ]`), keeping `STATE_UPDATE`, `SHOOT`, shop, and lifecycle packets on reliable direct P2P `"maze-battle"` / WS.
+  - Fixed `aiortc` `icegatheringstatechange` listener registration race and split STUN servers into per-URL `RTCIceServer` entries (`2.5s` gather timeout).
+- **Instant Local Laser + Straight-Ray Favor-the-Shooter (`ground_defense_engine.py`, `ui_app.py`, `docs/index.html`):**
+  - Instant `0 ms` 8-tile local laser beam & SFX (deduped against host echoes even at `>300 ms` RTT) and reliable `SHOOT` with unobstructed straight cardinal ray (`perp == 0`) lag assist + bidirectional wall-edge checks (diagonal/off-axis hits strictly removed).
+- **Ground Defense Damage Hit Flash & Low-HP Creeping Red Vignette (`ui_app.py`, `docs/index.html`):**
+  - Cached 60 FPS `edge_vignette` hit flash (`#ef4444`, `0.43` peak, `50/25/590ms`, `23%` spread, damage-scaled) and steady low-HP creeping red screen edges (`<49%` HP, `0.81` max opacity, `52%` spread, zero heartbeat pulse).
+
+### Fixed
+- **Stuck-Direction & Movement Audit (`ui_app.py`, `docs/index.html`):** Added Desktop live OS key/mouse watchdog, focus/F11/KO/modal clears (ignoring `APPMOUSEFOCUS` mouse-leave), Web `document.hasFocus()`/`visibilitychange`/`pagehide`/`contextmenu`/`pointercancel`/`dragstart` clears, Shift/layout `keyup` fallbacks (never canceling held WASD on GD arrow-aim), countdown hold-through on `GO!`, and modifier guards preserving rebound keys.
+
+### Changed
+- **Hold-Move & Hold-Shoot Tuning (`ui_app.py`, `docs/index.html`):** Faster hold-move delay (`0.18s → 0.12s`), `+20%` faster held WASD (`7.0 → 8.4 tiles/s` with 60 Hz drift-compensated accumulator), and faster hold-shoot (`3 → 6 shots/s`).
+
 ## [1.4.6] - 2027-01-01
 
 ### Added

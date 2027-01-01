@@ -974,8 +974,8 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_4_6_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
-        self.assertNotIn("v1.4.7", self.html, "Premature v1.4.7 string still present in docs/index.html")
+    def test_v1_4_7_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.4.6", self.html, "Stale v1.4.6 string still present in docs/index.html")
         self.assertNotIn("v1.4.5", self.html, "Stale v1.4.5 string still present in docs/index.html")
         self.assertNotIn("v1.4.4", self.html, "Stale v1.4.4 string still present in docs/index.html")
         self.assertNotIn("v1.4.3", self.html, "Stale v1.4.3 string still present in docs/index.html")
@@ -989,9 +989,9 @@ class WebClientTests(unittest.TestCase):
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.6</title>", self.html)
-        self.assertIn("WEB CLIENT v1.4.6", self.html)
-        self.assertIn("WEB CLIENT v1.4.6 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.7</title>", self.html)
+        self.assertIn("WEB CLIENT v1.4.7", self.html)
+        self.assertIn("WEB CLIENT v1.4.7 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
         self.assertIn('placeholder="MB2-XXXXXX"', self.html)
 
         res = _run_node_eval(
@@ -1090,7 +1090,7 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.4.6")
+        self.assertEqual(res["appVersion"], "v1.4.7")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 3.0, "MEDIUM": 4.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
