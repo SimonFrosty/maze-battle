@@ -227,12 +227,110 @@ def _clamp_u8(val: float | int) -> int:
 SPAWN_ANIM_SEC = 0.28
 COLLECT_ANIM_SEC = 0.25
 ESC_CONFIRM_WINDOW_SEC = 1.5
-HOLD_MOVE_INITIAL_DELAY_SEC = 0.18
-HOLD_MOVE_INTERVAL_SEC = 1.0 / 7.0
-HOLD_SHOOT_INTERVAL_SEC = 1.0 / 3.0
+HOLD_MOVE_INITIAL_DELAY_SEC = 0.12
+HOLD_MOVE_INTERVAL_SEC = 1.0 / 8.4
+HOLD_SHOOT_INTERVAL_SEC = 1.0 / 6.0
 LOCAL_SHOOT_COOLDOWN_SEC = 0.10
 LOCAL_HURT_SFX_MIN_INTERVAL_SEC = 0.18
 APP_USER_MODEL_ID = "Antigravity.MazeBattle.TerminalMultiplayer.1"
+
+# Ground Defense Damage Hit Flash & Low-HP Creeping Red Vignette preset
+GD_HIT_FLASH_COLOR = (239, 68, 68)
+GD_LOW_HP_CREEP_COLOR = (206, 41, 41)
+GD_HIT_FLASH_PEAK_OPACITY = 0.43
+GD_HIT_FLASH_FADE_IN_SEC = 0.050
+GD_HIT_FLASH_HOLD_SEC = 0.025
+GD_HIT_FLASH_FADE_OUT_SEC = 0.590
+GD_HIT_FLASH_SPREAD_PCT = 23
+
+GD_LOW_HP_ENABLED = True
+GD_LOW_HP_THRESHOLD_PCT = 49.0
+GD_LOW_HP_MAX_OPACITY = 0.81
+GD_LOW_HP_CREEP_SPREAD_PCT = 52
+GD_LOW_HP_MIN_SPREAD_PCT = 12.0
+GD_LOW_HP_HEARTBEAT_PULSE = False
+_GD_VIGNETTE_CACHE_MAX = 16
+
+
+def build_edge_vignette_surface(
+    width: int,
+    height: int,
+    color_rgb: tuple[int, int, int],
+    spread_pct: float,
+) -> pygame.Surface:
+    """Pre-bake a smooth radial edge-vignette RGBA surface with corner/edge deepening."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    r = _clamp_u8(color_rgb[0])
+    g = _clamp_u8(color_rgb[1])
+    b = _clamp_u8(color_rgb[2])
+    spread_frac = max(0.06, min(0.75, float(spread_pct) / 100.0))
+
+    bw = min(w, 96)
+    bh = min(h, 72)
+    cx = (bw - 1) * 0.5
+    cy = (bh - 1) * 0.5
+    outer_r = max(1.0, math.hypot(cx, cy))
+    inner_r = outer_r * max(0.08, 1.0 - spread_frac * 1.18)
+    inv_span = 1.0 / max(1e-4, outer_r - inner_r)
+    edge_band = max(2.0, min(bw, bh) * spread_frac * 0.85)
+    inv_band = 1.0 / edge_band
+
+    buf = bytearray(bw * bh * 4)
+    idx = 0
+    for py in range(bh):
+        dy = py - cy
+        ey = max(0.0, 1.0 - py * inv_band, 1.0 - (bh - 1 - py) * inv_band)
+        ey_s = 1.0 - ey * 0.48
+        for px in range(bw):
+            dist = math.hypot(px - cx, dy)
+            if dist <= inner_r:
+                rad_a = 0.0
+            else:
+                u = min(1.0, (dist - inner_r) * inv_span)
+                if u <= 0.48:
+                    rad_a = (u / 0.48) * 0.36
+                elif u <= 0.82:
+                    rad_a = 0.36 + ((u - 0.48) / 0.34) * 0.42
+                else:
+                    rad_a = 0.78 + ((u - 0.82) / 0.18) * 0.22
+            ex = max(0.0, 1.0 - px * inv_band, 1.0 - (bw - 1 - px) * inv_band)
+            strip_a = 1.0 - ey_s * (1.0 - ex * 0.48)
+            a_norm = 1.0 - (1.0 - rad_a) * (1.0 - strip_a)
+            buf[idx] = r
+            buf[idx + 1] = g
+            buf[idx + 2] = b
+            buf[idx + 3] = _clamp_u8(a_norm * 255.0)
+            idx += 4
+
+    base = pygame.image.frombuffer(bytes(buf), (bw, bh), "RGBA").copy()
+    if (bw, bh) != (w, h):
+        return pygame.transform.smoothscale(base, (w, h))
+    return base
+
+_BLOCKING_MOD_MASK = pygame.KMOD_CTRL | pygame.KMOD_ALT | pygame.KMOD_META
+
+
+def _has_blocking_modifier(key: int, mod: int) -> bool:
+    """Return True when Ctrl/Alt/Meta is held alongside a non-matching key (blocks OS shortcuts)."""
+    mask = _BLOCKING_MOD_MASK
+    if key in (pygame.K_LCTRL, pygame.K_RCTRL):
+        mask &= ~pygame.KMOD_CTRL
+    elif key in (pygame.K_LALT, pygame.K_RALT):
+        mask &= ~pygame.KMOD_ALT
+    elif key in (pygame.K_LMETA, pygame.K_RMETA):
+        mask &= ~pygame.KMOD_META
+    return bool(mod & mask)
+
+
+def _is_key_pressed_in_snapshot(pressed: Any, key: int) -> bool:
+    """Safely check whether a pygame keycode is currently pressed in a key-state snapshot."""
+    try:
+        if isinstance(pressed, dict):
+            return bool(pressed.get(key, False))
+        return bool(pressed[key])
+    except (IndexError, KeyError, TypeError):
+        return False
 
 WASD_TO_DIRECTION = {
     pygame.K_w: "UP",
@@ -755,6 +853,7 @@ class MazeBattleApp:
         self.start_tile: tuple[int, int] | None = None
         self.exit_tile: tuple[int, int] | None = None
         self.duration_sec = 120
+        self.takeover_tiles: bool = False
         self.painted: dict[tuple[int, int], int] = {}
         self.remaining_sec = 120.0
         self.elapsed_ms = 0
@@ -802,6 +901,7 @@ class MazeBattleApp:
         self._gd_local_aim_dir: str = "RIGHT"
         self._gd_local_aim_ts: float = 0.0
         self._gd_last_local_shot_t: float = -10.0
+        self._last_opt_laser_at: float = -10.0
         self._gd_pending_local_shots: int = 0
         self._gd_aim_tokens: float = 4.0
         self._gd_aim_token_ts: float = 0.0
@@ -809,6 +909,7 @@ class MazeBattleApp:
         self._gd_ally_cache_surf: pygame.Surface | None = None
         self._gd_ally_dirty_add: set[tuple[int, int]] = set()
         self._gd_ally_dirty_rem: set[tuple[int, int]] = set()
+        self._optimistic_ally_tiles: dict[tuple[int, int], float] = {}
         self._last_gd_squad_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
         self._last_gd_medkit_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
         self._last_gd_ally_btn_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
@@ -837,6 +938,15 @@ class MazeBattleApp:
         self._gd_last_local_hp: float | None = None
         self._gd_last_hurt_sfx_at: float = -10.0
         self._gd_last_mouse_aim_pos: tuple[int, int] | None = None
+        self._gd_hit_flash_active: bool = False
+        self._gd_hit_flash_start_at: float = 0.0
+        self._gd_hit_flash_start_alpha: float = 0.0
+        self._gd_hit_flash_peak_alpha: float = 0.0
+        self._gd_low_hp_disp_alpha: float = 0.0
+        self._gd_low_hp_disp_spread: float = 0.0
+        self._gd_low_hp_disp_sev: float = 0.0
+        self._gd_low_hp_last_ts: float | None = None
+        self._gd_vignette_cache: dict[tuple[int, int, int, str], pygame.Surface] = {}
 
         # Pre-match 3-second countdown + red YOU callout fade state
         self._countdown_end_at: float = 0.0
@@ -852,7 +962,10 @@ class MazeBattleApp:
         self._esc_confirm_until = 0.0
         self._move_seq: int = 0
         self._last_state_seq: int = 0
-        self._pending_moves: list[tuple[int, str, float]] = []
+        self._local_owned_pos: tuple[int, int] | None = None
+        self._unacked_steps: list[tuple[int, int, int, float]] = []
+        self._last_local_move_ts: float = 0.0
+        self._prev_local_ko: bool = False
         self._vis_player_pos: dict[str, tuple[float, float]] = {}
         self._vis_pos_last_ts: float | None = None
         self._held_move_keys: list[int] = []
@@ -943,6 +1056,7 @@ class MazeBattleApp:
         self._mm_bg_surf = None
         self._mm_bg_key = None
         self._mm_dirty = True
+        self._gd_vignette_cache.clear()
 
     def _desktop_fallback_size(self) -> tuple[int, int]:
         fb_w, fb_h = self._windowed_size
@@ -956,6 +1070,7 @@ class MazeBattleApp:
         return (max(840, int(fb_w)), max(640, int(fb_h)))
 
     def _toggle_fullscreen(self) -> None:
+        self._clear_held_inputs()
         if not self._is_fullscreen:
             prev_windowed = (max(840, int(self.win_w)), max(640, int(self.win_h)))
             self._windowed_size = prev_windowed
@@ -1064,7 +1179,10 @@ class MazeBattleApp:
     def _reset_move_prediction(self) -> None:
         self._move_seq = 0
         self._last_state_seq = 0
-        self._pending_moves.clear()
+        self._local_owned_pos = None
+        self._unacked_steps.clear()
+        self._last_local_move_ts = 0.0
+        self._prev_local_ko = False
         self._vis_player_pos.clear()
         self._vis_pos_last_ts = None
 
@@ -1075,6 +1193,18 @@ class MazeBattleApp:
         self._next_shoot_repeat_at = 0.0
         self._lmb_shoot_held = False
         self._lmb_shoot_next_at = 0.0
+        self._settings_dragging_slider = None
+        self._lobby_settings_dragging_sb = False
+
+    def _clear_gd_damage_indicators(self) -> None:
+        self._gd_hit_flash_active = False
+        self._gd_hit_flash_start_at = 0.0
+        self._gd_hit_flash_start_alpha = 0.0
+        self._gd_hit_flash_peak_alpha = 0.0
+        self._gd_low_hp_disp_alpha = 0.0
+        self._gd_low_hp_disp_spread = 0.0
+        self._gd_low_hp_disp_sev = 0.0
+        self._gd_low_hp_last_ts = None
 
     def _reset_gd_state(self) -> None:
         self.gd_difficulty = protocol.GD_DIFF_MEDIUM
@@ -1099,6 +1229,7 @@ class MazeBattleApp:
         self._gd_local_aim_dir = "RIGHT"
         self._gd_local_aim_ts = 0.0
         self._gd_last_local_shot_t = -10.0
+        self._last_opt_laser_at = -10.0
         self._gd_pending_local_shots = 0
         self._gd_aim_tokens = 4.0
         self._gd_aim_token_ts = 0.0
@@ -1106,11 +1237,13 @@ class MazeBattleApp:
         self._gd_ally_cache_surf = None
         self._gd_ally_dirty_add.clear()
         self._gd_ally_dirty_rem.clear()
+        self._optimistic_ally_tiles.clear()
         self._gd_display_hp.clear()
         self._gd_hp_anim_last_ts = None
         self._gd_last_local_hp = None
         self._gd_last_hurt_sfx_at = -10.0
         self._gd_last_mouse_aim_pos = None
+        self._clear_gd_damage_indicators()
         self._gd_tutorial_active = False
         self._gd_tutorial_slide_idx = 0
         self._gd_tutorial_slide_started_at = 0.0
@@ -1435,6 +1568,7 @@ class MazeBattleApp:
                 self._reset_move_prediction()
                 self._gd_pulse_paths.clear()
                 self._clear_held_inputs()
+                self._clear_gd_damage_indicators()
                 self._close_gd_tutorial(restore_smooth=False)
                 self._gd_tutorial_auto_ran_match = False
                 gm = pkt.get("gamemode", self.gamemode)
@@ -1486,6 +1620,8 @@ class MazeBattleApp:
             p.get("player_id") == self.local_player_id and p.get("is_host") for p in self.lobby_players
         )
         if self.screen != "LOBBY":
+            self._clear_held_inputs()
+            self._clear_gd_damage_indicators()
             if self.screen == "GAME":
                 self._esc_confirm_until = 0.0
                 self._reset_move_prediction()
@@ -1494,7 +1630,6 @@ class MazeBattleApp:
                 self._you_callout_fade_end = 0.0
                 self._lb_anim_state.clear()
                 self._lb_last_render_t = None
-                self._clear_held_inputs()
                 self._reset_gd_state()
             self.screen = "LOBBY"
             self.focused_id = "btn_copy_code"
@@ -1508,6 +1643,9 @@ class MazeBattleApp:
         self.start_tile = (int(st[0]), int(st[1])) if isinstance(st, (list, tuple)) and len(st) == 2 else None
         self.exit_tile = (int(ex[0]), int(ex[1])) if isinstance(ex, (list, tuple)) and len(ex) == 2 else None
         self.duration_sec = int(pkt.get("duration_sec", 120))
+        self.takeover_tiles = bool(
+            pkt.get("takeover_tiles", self.lobby_settings.get("takeover_tiles", False))
+        )
 
         self.painted.clear()
         for item in pkt.get("initial_painted", []):
@@ -1587,38 +1725,68 @@ class MazeBattleApp:
         if not initial and "countdown_sec" in pkt:
             srv_cd = float(pkt.get("countdown_sec") or 0.0)
             if srv_cd <= 0.0 and self._countdown_end_at > now:
+                old_cd_end = self._countdown_end_at
                 self._countdown_end_at = now
                 self._go_flash_until = now + 0.45
                 self._you_callout_fade_end = now + 1.6
+                if self._held_move_keys and self._next_move_repeat_at >= old_cd_end - 1e-6:
+                    self._next_move_repeat_at = now
+                if (self._space_held or self._lmb_shoot_held) and self._next_shoot_repeat_at >= old_cd_end - 1e-6:
+                    self._next_shoot_repeat_at = now
             elif srv_cd > 0.0 and abs((now + srv_cd) - self._countdown_end_at) > 0.10:
-                self._countdown_end_at = now + srv_cd
-                self._go_flash_until = now + srv_cd + 0.45
-                self._you_callout_fade_end = now + srv_cd + 1.6
+                old_cd_end = self._countdown_end_at
+                new_cd_end = now + srv_cd
+                self._countdown_end_at = new_cd_end
+                self._go_flash_until = new_cd_end + 0.45
+                self._you_callout_fade_end = new_cd_end + 1.6
+                if self._held_move_keys and old_cd_end > 0.0 and self._next_move_repeat_at >= old_cd_end - 1e-6:
+                    self._next_move_repeat_at = new_cd_end
+                if (self._space_held or self._lmb_shoot_held) and old_cd_end > 0.0 and self._next_shoot_repeat_at >= old_cd_end - 1e-6:
+                    self._next_shoot_repeat_at = new_cd_end
 
         pid_to_slot = {p.get("player_id"): int(p.get("slot", 0)) for p in self.game_players}
         me_after = self._local_game_player()
         my_slot = int(me_after["slot"]) if me_after and "slot" in me_after else None
-        if me_after and self._pending_moves:
-            if me_after.get("escaped") or me_after.get("knocked_out"):
-                self._pending_moves.clear()
-            else:
-                ack_seq = int(me_after.get("last_move_seq", 0) or 0)
-                self._pending_moves = [
-                    (seq, d, sent_at)
-                    for (seq, d, sent_at) in self._pending_moves
-                    if seq > ack_seq
+        if me_after:
+            mx = int(me_after.get("x", 0))
+            my = int(me_after.get("y", 0))
+            is_ko = bool(me_after.get("knocked_out", False))
+            is_esc = bool(me_after.get("escaped", False))
+            just_revived = self._prev_local_ko and not is_ko
+            self._prev_local_ko = is_ko
+
+            ack_seq = int(me_after.get("last_move_seq", 0) or 0)
+            if self._unacked_steps:
+                self._unacked_steps = [
+                    step for step in self._unacked_steps if step[0] > ack_seq
                 ]
-                if self._pending_moves and (now - self._pending_moves[0][2]) > 1.5:
-                    self._pending_moves.clear()
+
+            if initial or self._local_owned_pos is None or is_ko or is_esc or just_revived:
+                self._local_owned_pos = (mx, my)
+                self._unacked_steps.clear()
+                if is_ko or is_esc:
+                    self._clear_held_inputs()
+                if is_ko:
+                    self._optimistic_ally_tiles.clear()
+            elif not self._unacked_steps and (now - self._last_local_move_ts) > 2.0:
+                if self._local_owned_pos != (mx, my):
+                    self._local_owned_pos = (mx, my)
         if self.gamemode == protocol.MODE_GROUND and me_after:
             srv_aim = me_after.get("aim_dir")
             if isinstance(srv_aim, str) and srv_aim in protocol.DIRECTIONS and (now - self._gd_local_aim_ts) > 0.15:
                 self._gd_local_aim_dir = srv_aim
-            cur_hp = 0.0 if me_after.get("knocked_out") else float(me_after.get("hp", 100.0))
+            is_ko_gd = bool(me_after.get("knocked_out", False))
+            cur_hp = 0.0 if is_ko_gd else float(me_after.get("hp", 100.0))
             if not initial and self._gd_last_local_hp is not None:
-                if (self._gd_last_local_hp - cur_hp) >= 0.5 and (now - self._gd_last_hurt_sfx_at) >= LOCAL_HURT_SFX_MIN_INTERVAL_SEC:
-                    self.sfx.play("player_hurt")
-                    self._gd_last_hurt_sfx_at = now
+                dmg = self._gd_last_local_hp - cur_hp
+                if dmg >= 0.5:
+                    if not is_ko_gd:
+                        self._trigger_gd_hit_flash(dmg, now)
+                    if (now - self._gd_last_hurt_sfx_at) >= LOCAL_HURT_SFX_MIN_INTERVAL_SEC:
+                        self.sfx.play("player_hurt")
+                        self._gd_last_hurt_sfx_at = now
+            if is_ko_gd:
+                self._clear_gd_damage_indicators()
             self._gd_last_local_hp = cur_hp
 
         dev_stats_pkt = pkt.get("dev_stats")
@@ -1669,14 +1837,18 @@ class MazeBattleApp:
                 if ev.get("player_id") == self.local_player_id or (my_slot is not None and ev.get("slot") == my_slot):
                     self.sfx.play("escaped")
             elif kind == "LASER_FIRED":
+                is_mine = ev.get("player_id") == self.local_player_id
+                is_opt_dup = (not initial) and is_mine and (
+                    (now - self._last_opt_laser_at) <= 0.30 or self._gd_pending_local_shots > 0
+                )
                 x0, y0 = ev.get("x0"), ev.get("y0")
                 x1, y1 = ev.get("x1"), ev.get("y1")
-                if all(isinstance(v, int) for v in (x0, y0, x1, y1)):
+                if not is_opt_dup and all(isinstance(v, int) for v in (x0, y0, x1, y1)):
                     self.gd_lasers.append((int(x0), int(y0), int(x1), int(y1), now, bool(ev.get("hit"))))
                 if not initial:
-                    is_mine = ev.get("player_id") == self.local_player_id
-                    if is_mine and self._gd_pending_local_shots > 0:
-                        self._gd_pending_local_shots -= 1
+                    if is_opt_dup:
+                        if self._gd_pending_local_shots > 0:
+                            self._gd_pending_local_shots -= 1
                     else:
                         self.sfx.play("laser", volume_scale=1.0 if is_mine else 0.40)
             elif kind == "POI_CAPTURED":
@@ -1865,6 +2037,7 @@ class MazeBattleApp:
             if isinstance(item, (list, tuple)) and len(item) >= 2:
                 pos = (int(item[0]), int(item[1]))
                 readded_pts.add(pos)
+                self._optimistic_ally_tiles.pop(pos, None)
                 if pos not in self.gd_ally_tiles:
                     self.gd_ally_tiles.add(pos)
                     self._gd_ally_dirty_add.add(pos)
@@ -2104,6 +2277,10 @@ class MazeBattleApp:
         self._settings_dragging_slider = None
         self._settings_open = True
 
+    def _begin_rebind(self, action: str) -> None:
+        self._clear_held_inputs()
+        self._settings_rebind_action = action
+
     def _close_settings(self, apply_changes: bool = False) -> None:
         if apply_changes:
             self.user_settings = settings_store.sanitize_settings(self._settings_draft)
@@ -2115,7 +2292,7 @@ class MazeBattleApp:
             self.sfx.apply_audio_settings(self.user_settings["audio"])
         self._settings_open = False
         self._settings_rebind_action = None
-        self._settings_dragging_slider = None
+        self._clear_held_inputs()
 
     def _reset_all_settings(self) -> None:
         self._settings_draft = settings_store.default_settings()
@@ -2170,6 +2347,7 @@ class MazeBattleApp:
     def _start_gd_tutorial(self, now: float | None = None) -> None:
         if self.screen != "GAME" or self.gamemode != protocol.MODE_GROUND:
             return
+        self._clear_held_inputs()
         ts = self._last_frame_now if (now is None and self._last_frame_now > 0.0) else (time.monotonic() if now is None else float(now))
         self._gd_tutorial_active = True
         self._gd_tutorial_restoring = False
@@ -2514,9 +2692,16 @@ class MazeBattleApp:
                 self._handle_keydown(event, now)
             elif event.type == pygame.KEYUP:
                 self._handle_keyup(event)
-            elif hasattr(pygame, "WINDOWFOCUSLOST") and event.type == pygame.WINDOWFOCUSLOST:
+            elif event.type in (
+                getattr(pygame, "WINDOWFOCUSLOST", -1),
+                getattr(pygame, "WINDOWMINIMIZED", -1),
+                getattr(pygame, "WINDOWHIDDEN", -1),
+                getattr(pygame, "KEYMAPCHANGED", -1),
+            ):
                 self._clear_held_inputs()
-            elif event.type == pygame.ACTIVEEVENT and getattr(event, "gain", 1) == 0:
+            elif event.type == pygame.ACTIVEEVENT and getattr(event, "gain", 1) == 0 and (
+                getattr(event, "state", 0) & (pygame.APPINPUTFOCUS | pygame.APPACTIVE)
+            ):
                 self._clear_held_inputs()
 
     def _handle_mouse_motion(self, pos: tuple[int, int], now: float) -> None:
@@ -2561,22 +2746,68 @@ class MazeBattleApp:
         if event.key in self._held_move_keys:
             self._held_move_keys = [k for k in self._held_move_keys if k != event.key]
         shoot_code = self._action_key_code("shoot")
-        if event.key == shoot_code or event.key == pygame.K_SPACE:
+        if event.key == shoot_code or (shoot_code is None and event.key == pygame.K_SPACE):
             self._space_held = False
 
-    def _process_held_inputs(self, now: float) -> None:
-        if self._settings_open or self.screen != "GAME" or self.client is None or now < self._countdown_end_at:
+    def _sync_live_os_held_inputs(self) -> None:
+        """Prune phantom held keys/buttons against live OS state when not under SDL dummy driver."""
+        if os.environ.get("SDL_VIDEODRIVER", "").lower() == "dummy":
             return
-        if self._held_move_keys and now >= self._next_move_repeat_at:
+        if not pygame.get_init():
+            return
+        try:
+            if not pygame.key.get_focused():
+                self._clear_held_inputs()
+                return
+        except Exception:
+            return
+        if self._held_move_keys or self._space_held:
+            try:
+                pressed = pygame.key.get_pressed()
+            except Exception:
+                pressed = None
+            if pressed is not None:
+                if self._held_move_keys:
+                    self._held_move_keys = [
+                        k for k in self._held_move_keys
+                        if _is_key_pressed_in_snapshot(pressed, k)
+                    ]
+                if self._space_held:
+                    shoot_code = self._action_key_code("shoot")
+                    shoot_key = shoot_code if shoot_code is not None else pygame.K_SPACE
+                    if not _is_key_pressed_in_snapshot(pressed, shoot_key):
+                        self._space_held = False
+        if self._lmb_shoot_held:
+            try:
+                if not pygame.mouse.get_pressed(3)[0]:
+                    self._lmb_shoot_held = False
+            except Exception:
+                pass
+
+    def _process_held_inputs(self, now: float) -> None:
+        if self._settings_open or self.screen != "GAME" or self.client is None:
+            return
+        self._sync_live_os_held_inputs()
+        me = self._local_game_player()
+        if me is not None and (me.get("knocked_out") or me.get("escaped")):
+            if self._held_move_keys or self._space_held or self._lmb_shoot_held:
+                self._clear_held_inputs()
+            return
+        if now < self._countdown_end_at:
+            return
+        if self._held_move_keys:
             key_map = self._move_key_map()
-            active_key = self._held_move_keys[-1]
-            if active_key in key_map:
+            self._held_move_keys = [k for k in self._held_move_keys if k in key_map]
+            if self._held_move_keys and now >= self._next_move_repeat_at:
+                active_key = self._held_move_keys[-1]
                 self._send_move_key(active_key, now)
-            self._next_move_repeat_at = now + HOLD_MOVE_INTERVAL_SEC
+                next_move = self._next_move_repeat_at + HOLD_MOVE_INTERVAL_SEC
+                self._next_move_repeat_at = next_move if next_move > now else (now + HOLD_MOVE_INTERVAL_SEC)
         if self.gamemode == protocol.MODE_GROUND:
             if (self._space_held or self._lmb_shoot_held) and now >= self._next_shoot_repeat_at:
                 self._send_shoot_key(now)
-                self._next_shoot_repeat_at = now + HOLD_SHOOT_INTERVAL_SEC
+                next_shoot = self._next_shoot_repeat_at + HOLD_SHOOT_INTERVAL_SEC
+                self._next_shoot_repeat_at = next_shoot if next_shoot > now else (now + HOLD_SHOOT_INTERVAL_SEC)
 
     def _handle_mouse_click(self, pos: tuple[int, int], now: float | None = None) -> None:
         if self._settings_open:
@@ -2635,7 +2866,7 @@ class MazeBattleApp:
             if self._dev_console_open and self._last_dev_panel_rect.collidepoint(pos):
                 return
             ts = time.monotonic() if now is None else now
-            if ts >= self._countdown_end_at:
+            if self.client is not None and ts >= self._countdown_end_at:
                 me = self._local_game_player()
                 if me is not None and not me.get("knocked_out"):
                     self._lmb_shoot_held = True
@@ -2687,6 +2918,7 @@ class MazeBattleApp:
 
         mods = event.mod
         ctrl_held = bool(mods & pygame.KMOD_CTRL)
+        mod_combo = _has_blocking_modifier(event.key, mods)
 
         if self.screen == "GAME":
             if self.gamemode == protocol.MODE_GROUND and self._gd_tutorial_active:
@@ -2712,6 +2944,9 @@ class MazeBattleApp:
                     self._show_toast("Press ESC again to leave match", 1.6)
                 return
 
+            if mod_combo:
+                return
+
             cam_code = self._action_key_code("camera_mode")
             if cam_code is not None and event.key == cam_code:
                 self._toggle_camera_mode()
@@ -2726,6 +2961,8 @@ class MazeBattleApp:
                 self._reset_camera_zoom()
                 return
 
+            me = self._local_game_player()
+            local_inactive = me is not None and bool(me.get("knocked_out") or me.get("escaped"))
             move_map = self._move_key_map()
             if self.gamemode == protocol.MODE_GROUND:
                 if self._is_gd_dev_console_available() and event.key in (pygame.K_F3, pygame.K_BACKQUOTE):
@@ -2735,23 +2972,26 @@ class MazeBattleApp:
                 med_code = self._action_key_code("medkit")
                 reinf_code = self._action_key_code("reinforcement")
                 if event.key in move_map:
-                    if event.key in self._held_move_keys:
-                        self._held_move_keys.remove(event.key)
-                    self._held_move_keys.append(event.key)
-                    if now >= self._countdown_end_at:
-                        self._send_move_key(event.key, now)
-                        self._next_move_repeat_at = now + HOLD_MOVE_INITIAL_DELAY_SEC
-                    else:
-                        self._next_move_repeat_at = self._countdown_end_at
+                    if not local_inactive:
+                        if event.key in self._held_move_keys:
+                            self._held_move_keys.remove(event.key)
+                        self._held_move_keys.append(event.key)
+                        if now >= self._countdown_end_at:
+                            self._send_move_key(event.key, now)
+                            self._next_move_repeat_at = now + HOLD_MOVE_INITIAL_DELAY_SEC
+                        else:
+                            self._next_move_repeat_at = self._countdown_end_at
                 elif event.key in ARROW_TO_DIRECTION:
-                    self._send_aim_key(event.key, now)
+                    if not local_inactive:
+                        self._send_aim_key(event.key, now)
                 elif shoot_code is not None and event.key == shoot_code:
-                    self._space_held = True
-                    if now >= self._countdown_end_at:
-                        self._send_shoot_key(now)
-                        self._next_shoot_repeat_at = now + HOLD_SHOOT_INTERVAL_SEC
-                    else:
-                        self._next_shoot_repeat_at = self._countdown_end_at
+                    if not local_inactive:
+                        self._space_held = True
+                        if now >= self._countdown_end_at:
+                            self._send_shoot_key(now)
+                            self._next_shoot_repeat_at = now + HOLD_SHOOT_INTERVAL_SEC
+                        else:
+                            self._next_shoot_repeat_at = self._countdown_end_at
                 elif (med_code is not None and event.key == med_code) or (med_code == pygame.K_1 and event.key == pygame.K_KP1):
                     if self._can_buy_gd_medkit():
                         self.sfx.play("button")
@@ -2761,14 +3001,15 @@ class MazeBattleApp:
                         self.sfx.play("button")
                         self._on_click_buy_ally()
             elif event.key in move_map:
-                if event.key in self._held_move_keys:
-                    self._held_move_keys.remove(event.key)
-                self._held_move_keys.append(event.key)
-                if now >= self._countdown_end_at:
-                    self._send_move_key(event.key, now)
-                    self._next_move_repeat_at = now + HOLD_MOVE_INITIAL_DELAY_SEC
-                else:
-                    self._next_move_repeat_at = self._countdown_end_at
+                if not local_inactive:
+                    if event.key in self._held_move_keys:
+                        self._held_move_keys.remove(event.key)
+                    self._held_move_keys.append(event.key)
+                    if now >= self._countdown_end_at:
+                        self._send_move_key(event.key, now)
+                        self._next_move_repeat_at = now + HOLD_MOVE_INITIAL_DELAY_SEC
+                    else:
+                        self._next_move_repeat_at = self._countdown_end_at
             if not ctrl_held and event.unicode:
                 self._feed_secret_char(event.unicode)
             return
@@ -2863,24 +3104,17 @@ class MazeBattleApp:
     def _predicted_local_pos(self, me: dict[str, Any] | None, now: float) -> tuple[int, int]:
         if me is None:
             return (0, 0)
-        px, py = int(me.get("x", 0)), int(me.get("y", 0))
         if (
-            not self._pending_moves
-            or now < self._countdown_end_at
-            or me.get("escaped")
-            or me.get("knocked_out")
-            or (now - self._pending_moves[0][2]) > 1.5
+            self._local_owned_pos is not None
+            and now >= self._countdown_end_at
+            and not me.get("escaped")
+            and not me.get("knocked_out")
         ):
-            return (px, py)
-        n = max(1, self.grid_size)
-        if not (0 <= px < n and 0 <= py < n):
-            return (px, py)
-        for _seq, direction, _sent_at in self._pending_moves:
-            if self._can_step_from(px, py, direction):
-                dx, dy = protocol.DIRECTIONS[direction]
-                px += dx
-                py += dy
-        return (px, py)
+            lx, ly = self._local_owned_pos
+            n = max(1, self.grid_size)
+            if 0 <= lx < n and 0 <= ly < n:
+                return (lx, ly)
+        return (int(me.get("x", 0)), int(me.get("y", 0)))
 
     def _update_vis_player_positions(self, n: int, now: float) -> dict[str, tuple[float, float]]:
         if self._vis_pos_last_ts is None:
@@ -2923,6 +3157,61 @@ class MazeBattleApp:
             self._vis_player_pos.pop(stale_pid, None)
         return self._vis_player_pos
 
+    def _prune_optimistic_ally_tiles(self, now: float) -> None:
+        if not self._optimistic_ally_tiles:
+            return
+        stale = [
+            pos
+            for pos, ts in self._optimistic_ally_tiles.items()
+            if (now - ts) >= 1.5 or pos in self.gd_ally_tiles or pos in self.gd_enemy_tiles
+        ]
+        for pos in stale:
+            self._optimistic_ally_tiles.pop(pos, None)
+
+    def _gd_poi_owner_at(self, tx: int, ty: int) -> str | None:
+        for poi in self.gd_pois:
+            if not isinstance(poi, dict):
+                continue
+            gx = int(poi.get("x", -100))
+            gy = int(poi.get("y", -100))
+            if "radius" in poi:
+                rad = max(0, int(poi["radius"]))
+            elif "span" in poi:
+                rad = max(0, int(poi["span"]) // 2)
+            else:
+                rad = 2 if poi.get("is_center") else 1
+            if abs(tx - gx) <= rad and abs(ty - gy) <= rad:
+                return str(poi.get("owner", "NEUTRAL")).upper()
+        return None
+
+    def _try_optimistic_paint(self, nx: int, ny: int, me: dict[str, Any] | None, ts: float) -> None:
+        if self.gamemode == protocol.MODE_GROUND:
+            self._prune_optimistic_ally_tiles(ts)
+            pos = (nx, ny)
+            if pos in self.gd_ally_tiles or pos in self.gd_enemy_tiles:
+                return
+            if self._gd_poi_owner_at(nx, ny) is not None:
+                return
+            for d_name, (ddx, ddy) in protocol.DIRECTIONS.items():
+                if not self._can_step_from(nx, ny, d_name):
+                    continue
+                adj = (nx + ddx, ny + ddy)
+                if (
+                    adj in self.gd_ally_tiles
+                    or adj in self._optimistic_ally_tiles
+                    or self._gd_poi_owner_at(adj[0], adj[1]) == "ALLY"
+                ):
+                    self._optimistic_ally_tiles[pos] = ts
+                    self._mm_dirty = True
+                    return
+        elif self.gamemode == protocol.MODE_TILES and me is not None:
+            pos = (nx, ny)
+            my_slot = int(me.get("slot", 0))
+            if pos not in self.painted or (self.takeover_tiles and self.painted.get(pos) != my_slot):
+                self.painted[pos] = my_slot
+                self._painted_dirty_queue[pos] = my_slot
+                self._mm_dirty = True
+
     def _send_move_key(self, key: int, now: float | None = None) -> None:
         if self.client is None or self.screen != "GAME":
             return
@@ -2937,20 +3226,50 @@ class MazeBattleApp:
         if not direction:
             return
 
-        if me is not None and len(self.walls) == self.grid_size:
-            px, py = self._predicted_local_pos(me, ts)
-            if self._can_step_from(px, py, direction):
-                self.sfx.play("move")
-            else:
-                self.sfx.play("move_fail")
+        if self._local_owned_pos is not None:
+            lx, ly = self._local_owned_pos
+        elif me is not None:
+            lx, ly = int(me.get("x", 0)), int(me.get("y", 0))
+            self._local_owned_pos = (lx, ly)
         else:
             self.sfx.play("move")
+            self._move_seq += 1
+            seq = self._move_seq
+            try:
+                self.client.send_move(direction, seq=seq)
+            except TypeError:
+                try:
+                    self.client.send_move(direction)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            return
+
+        if not self._can_step_from(lx, ly, direction):
+            self.sfx.play("move_fail")
+            return
+
+        dx, dy = protocol.DIRECTIONS[direction]
+        nx, ny = lx + dx, ly + dy
+        self._local_owned_pos = (nx, ny)
+        self._last_local_move_ts = ts
+        self.sfx.play("move")
+        self._try_optimistic_paint(nx, ny, me, ts)
 
         self._move_seq += 1
         seq = self._move_seq
-        if len(self._pending_moves) < 16:
-            self._pending_moves.append((seq, direction, ts))
+        self._unacked_steps.append((seq, nx, ny, ts))
+        if len(self._unacked_steps) > 16:
+            self._unacked_steps = self._unacked_steps[-16:]
 
+        steps_payload = [[sx, sy] for _, sx, sy, _ in self._unacked_steps]
+        if hasattr(self.client, "send_move_pos"):
+            try:
+                self.client.send_move_pos(nx, ny, seq, steps=steps_payload)
+                return
+            except Exception:
+                return
         try:
             self.client.send_move(direction, seq=seq)
         except TypeError:
@@ -2978,6 +3297,57 @@ class MazeBattleApp:
         except Exception:
             pass
 
+    def _scan_local_laser_ray(
+        self,
+        lx: int,
+        ly: int,
+        aim_dir: str,
+        now: float,
+    ) -> tuple[int, int, bool, int | None]:
+        dx, dy = protocol.DIRECTIONS.get(aim_dir, (1, 0))
+        enemy_by_pos: dict[tuple[int, int], int] = {}
+        for u in self.gd_units:
+            if not isinstance(u, (list, tuple)) or len(u) < 5 or int(u[1]) != 1:
+                continue
+            uid = int(u[0])
+            motion = self._gd_unit_motion.get(uid)
+            if motion is not None:
+                rx, ry = self._gd_unit_render_pos(motion, now)
+                ux, uy = int(round(rx)), int(round(ry))
+            else:
+                ux, uy = int(u[3]), int(u[4])
+            enemy_by_pos.setdefault((ux, uy), uid)
+
+        enemy_poi_cores: set[tuple[int, int]] = {
+            (int(p.get("x", -100)), int(p.get("y", -100)))
+            for p in self.gd_pois
+            if isinstance(p, dict) and str(p.get("owner", "")).upper() == "ENEMY"
+        }
+
+        cx, cy = lx, ly
+        beam_x1, beam_y1 = lx, ly
+        opt_hit = False
+        target_uid: int | None = None
+
+        for step in range(1, 9):
+            if not self._can_step_from(cx, cy, aim_dir):
+                break
+            cx += dx
+            cy += dy
+            beam_x1, beam_y1 = cx, cy
+            pos = (cx, cy)
+            hit_uid = enemy_by_pos.get(pos)
+            if hit_uid is not None:
+                if step <= 6:
+                    target_uid = hit_uid
+                opt_hit = True
+                break
+            if pos in enemy_poi_cores or pos in self.gd_enemy_tiles:
+                opt_hit = True
+                break
+
+        return (beam_x1, beam_y1, opt_hit, target_uid)
+
     def _send_shoot_key(self, now: float | None = None) -> None:
         if self.client is None or self.screen != "GAME" or self.gamemode != protocol.MODE_GROUND:
             return
@@ -2989,15 +3359,26 @@ class MazeBattleApp:
         me = self._local_game_player()
         if me and me.get("knocked_out"):
             return
-        if me is not None and (int(me.get("x", -1)), int(me.get("y", -1))) in self.gd_enemy_tiles:
+        lx, ly = self._predicted_local_pos(me, ts) if me is not None else (-1, -1)
+        if me is not None and (lx, ly) in self.gd_enemy_tiles:
             self.sfx.play("move_fail")
             return
         aim_dir = self._gd_local_aim_dir or (str(me.get("aim_dir", "RIGHT")) if me else "RIGHT")
+        beam_x1, beam_y1, opt_hit, target_uid = self._scan_local_laser_ray(lx, ly, aim_dir, ts)
+
         self._gd_last_local_shot_t = ts
+        self._last_opt_laser_at = ts
         self._gd_pending_local_shots = min(8, self._gd_pending_local_shots + 1)
+        if 0 <= lx < self.grid_size and 0 <= ly < self.grid_size:
+            self.gd_lasers.append((lx, ly, beam_x1, beam_y1, ts, opt_hit))
         self.sfx.play("laser")
         try:
-            self.client.send_shoot(aim_dir)
+            self.client.send_shoot(aim_dir, x=lx, y=ly, target_unit_id=target_uid)
+        except TypeError:
+            try:
+                self.client.send_shoot(aim_dir)
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -3522,7 +3903,7 @@ class MazeBattleApp:
                 f"btn_rebind_{act_key}",
                 pygame.Rect(rx + col_w - btn_w, ry, btn_w, row_h),
                 btn_lbl,
-                lambda k=act_key: setattr(self, "_settings_rebind_action", k),
+                lambda k=act_key: self._begin_rebind(k),
                 selected=is_listening,
                 accent=btn_acc,
                 font_size=12,
@@ -4515,6 +4896,7 @@ class MazeBattleApp:
 
     def _on_click_abort_game(self) -> None:
         if self.client is not None and self.is_host:
+            self._clear_held_inputs()
             try:
                 self.client.send_abort_game()
             except Exception as exc:
@@ -5255,6 +5637,7 @@ class MazeBattleApp:
             vy0 = max(0, int(math.floor((viewport_rect.top - draw_by) / cell_px)) - 1) if zoomed else 0
             vy1 = min(n, int(math.ceil((viewport_rect.bottom - draw_by) / cell_px)) + 1) if zoomed else n
 
+            self._prune_optimistic_ally_tiles(now)
             if not zoomed:
                 a_key = (n, board_px)
                 if self._gd_ally_cache_key != a_key or self._gd_ally_cache_surf is None:
@@ -5277,12 +5660,18 @@ class MazeBattleApp:
                     self._gd_ally_dirty_add.clear()
                     self._gd_ally_dirty_rem.clear()
                 self.surface.blit(self._gd_ally_cache_surf, (draw_bx, draw_by))
+                for tx, ty in self._optimistic_ally_tiles:
+                    if 0 <= tx < n and 0 <= ty < n:
+                        self.surface.fill(
+                            gd_gfx.GD_ALLY_TILE_RGB,
+                            pygame.Rect(draw_bx + edges[tx], draw_by + edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]),
+                        )
             else:
                 for ty in range(vy0, vy1):
                     ey0 = draw_by + edges[ty]
                     eh = edges[ty + 1] - edges[ty]
                     for tx in range(vx0, vx1):
-                        if (tx, ty) in self.gd_ally_tiles:
+                        if (tx, ty) in self.gd_ally_tiles or (tx, ty) in self._optimistic_ally_tiles:
                             self.surface.fill(
                                 gd_gfx.GD_ALLY_TILE_RGB,
                                 pygame.Rect(draw_bx + edges[tx], ey0, edges[tx + 1] - edges[tx], eh),
@@ -5667,9 +6056,135 @@ class MazeBattleApp:
         self._render_you_callout(me, draw_bx, draw_by, edges, n, cell_px, hud_bottom, sb_x - 8, now)
         self._render_countdown_overlay(viewport_rect.x if zoomed else bx, viewport_rect.y if zoomed else by, min(viewport_rect.width, viewport_rect.height) if zoomed else board_px, now)
 
+        # 14b. Damage Hit Flash & Low-HP Creeping Red Vignette (over arena/HUD edges, below tutorial/settings)
+        self._render_gd_damage_overlay(me, now)
+
         # 15. Animated Guided Camera-Zoom Tutorial Overlay (purely local, non-blocking)
         if self._gd_tutorial_active:
             self._render_gd_tutorial_overlay(draw_bx, draw_by, scaled_px, viewport_rect, hud_bottom, n, me, now)
+
+    def _compute_gd_hit_peak_alpha(self, damage: float) -> float:
+        dmg = max(0.0, float(damage))
+        scale = max(0.55, min(1.35, 0.55 + 0.45 * (dmg / 20.0)))
+        return min(0.85, GD_HIT_FLASH_PEAK_OPACITY * scale)
+
+    def _trigger_gd_hit_flash(self, damage: float, now: float) -> None:
+        cur_alpha = self._sample_gd_hit_flash_alpha(now)
+        base_peak = self._compute_gd_hit_peak_alpha(damage)
+        eff_peak = max(base_peak, min(0.85, cur_alpha + 0.08)) if cur_alpha > 0.002 else base_peak
+        self._gd_hit_flash_active = True
+        self._gd_hit_flash_start_at = float(now)
+        self._gd_hit_flash_start_alpha = min(cur_alpha, eff_peak)
+        self._gd_hit_flash_peak_alpha = eff_peak
+
+    def _sample_gd_hit_flash_alpha(self, now: float) -> float:
+        if not self._gd_hit_flash_active:
+            return 0.0
+        elapsed = float(now) - self._gd_hit_flash_start_at
+        total = GD_HIT_FLASH_FADE_IN_SEC + GD_HIT_FLASH_HOLD_SEC + GD_HIT_FLASH_FADE_OUT_SEC
+        if elapsed < 0.0:
+            return max(0.0, min(0.85, self._gd_hit_flash_start_alpha))
+        if elapsed >= total:
+            self._gd_hit_flash_active = False
+            self._gd_hit_flash_start_alpha = 0.0
+            self._gd_hit_flash_peak_alpha = 0.0
+            return 0.0
+        if elapsed < GD_HIT_FLASH_FADE_IN_SEC and GD_HIT_FLASH_FADE_IN_SEC > 0.0:
+            t = elapsed / GD_HIT_FLASH_FADE_IN_SEC
+            eased = 1.0 - (1.0 - t) ** 2
+            return self._gd_hit_flash_start_alpha + (self._gd_hit_flash_peak_alpha - self._gd_hit_flash_start_alpha) * eased
+        if elapsed < GD_HIT_FLASH_FADE_IN_SEC + GD_HIT_FLASH_HOLD_SEC:
+            return self._gd_hit_flash_peak_alpha
+        out_elapsed = elapsed - GD_HIT_FLASH_FADE_IN_SEC - GD_HIT_FLASH_HOLD_SEC
+        t = min(1.0, out_elapsed / GD_HIT_FLASH_FADE_OUT_SEC) if GD_HIT_FLASH_FADE_OUT_SEC > 0.0 else 1.0
+        return self._gd_hit_flash_peak_alpha * ((1.0 - t) ** 1.85)
+
+    def _compute_gd_low_hp_target(self, me: dict[str, Any] | None) -> tuple[float, float, float]:
+        """Return steady (target_alpha, target_spread_pct, severity) for low-HP vignette (no heartbeat pulse)."""
+        if not GD_LOW_HP_ENABLED or me is None or me.get("knocked_out"):
+            return (0.0, 0.0, 0.0)
+        hp_pct = float(me.get("hp", 100.0))
+        if hp_pct <= 0.0 or hp_pct >= GD_LOW_HP_THRESHOLD_PCT:
+            return (0.0, 0.0, 0.0)
+        linear_sev = max(0.0, min(1.0, (GD_LOW_HP_THRESHOLD_PCT - hp_pct) / GD_LOW_HP_THRESHOLD_PCT))
+        severity = linear_sev ** 1.15
+        alpha = min(GD_LOW_HP_MAX_OPACITY, GD_LOW_HP_MAX_OPACITY * severity)
+        max_spread = float(GD_LOW_HP_CREEP_SPREAD_PCT)
+        min_spread = float(GD_LOW_HP_MIN_SPREAD_PCT)
+        spread_pct = min_spread + (max_spread - min_spread) * (linear_sev ** 0.90)
+        return (alpha, spread_pct, severity)
+
+    def _update_gd_low_hp_creep(self, me: dict[str, Any] | None, now: float) -> tuple[float, float, float]:
+        if me is None or me.get("knocked_out"):
+            self._gd_low_hp_disp_alpha = 0.0
+            self._gd_low_hp_disp_spread = 0.0
+            self._gd_low_hp_disp_sev = 0.0
+            self._gd_low_hp_last_ts = float(now)
+            return (0.0, 0.0, 0.0)
+
+        target_alpha, target_spread, target_sev = self._compute_gd_low_hp_target(me)
+        if self._gd_low_hp_last_ts is None:
+            dt = 0.0
+            snap = True
+        else:
+            dt = max(0.0, min(0.25, float(now) - self._gd_low_hp_last_ts))
+            snap = False
+        self._gd_low_hp_last_ts = float(now)
+
+        if snap:
+            self._gd_low_hp_disp_alpha = target_alpha
+            self._gd_low_hp_disp_spread = target_spread
+            self._gd_low_hp_disp_sev = target_sev
+        elif dt > 0.0:
+            k = 1.0 - math.exp(-dt * 9.0)
+            if target_alpha > 0.0 and self._gd_low_hp_disp_spread <= 0.0:
+                self._gd_low_hp_disp_spread = target_spread
+            spread_goal = target_spread if target_alpha > 0.0 else float(GD_LOW_HP_MIN_SPREAD_PCT)
+            self._gd_low_hp_disp_alpha += (target_alpha - self._gd_low_hp_disp_alpha) * k
+            self._gd_low_hp_disp_spread += (spread_goal - self._gd_low_hp_disp_spread) * k
+            self._gd_low_hp_disp_sev += (target_sev - self._gd_low_hp_disp_sev) * k
+            if target_alpha <= 0.0 and self._gd_low_hp_disp_alpha < 0.003:
+                self._gd_low_hp_disp_alpha = 0.0
+                self._gd_low_hp_disp_spread = 0.0
+                self._gd_low_hp_disp_sev = 0.0
+
+        return (self._gd_low_hp_disp_alpha, self._gd_low_hp_disp_spread, self._gd_low_hp_disp_sev)
+
+    def _get_cached_vignette_surface(self, spread_pct: float, tone: str) -> pygame.Surface:
+        w = max(1, int(self.win_w))
+        h = max(1, int(self.win_h))
+        spread_bucket = max(8, min(60, int(round(float(spread_pct) / 4.0) * 4)))
+        key = (w, h, spread_bucket, tone)
+        cached = self._gd_vignette_cache.get(key)
+        if cached is not None:
+            return cached
+        if len(self._gd_vignette_cache) >= _GD_VIGNETTE_CACHE_MAX:
+            oldest_key = next(iter(self._gd_vignette_cache))
+            self._gd_vignette_cache.pop(oldest_key, None)
+        color = GD_HIT_FLASH_COLOR if tone == "flash" else GD_LOW_HP_CREEP_COLOR
+        surf = build_edge_vignette_surface(w, h, color, float(spread_bucket))
+        self._gd_vignette_cache[key] = surf
+        return surf
+
+    def _render_gd_damage_overlay(self, me: dict[str, Any] | None, now: float) -> None:
+        if self.screen != "GAME" or self.gamemode != protocol.MODE_GROUND:
+            return
+        if me is None or me.get("knocked_out"):
+            self._clear_gd_damage_indicators()
+            return
+
+        creep_alpha, creep_spread, _ = self._update_gd_low_hp_creep(me, now)
+        hit_alpha = self._sample_gd_hit_flash_alpha(now)
+
+        if creep_alpha > 0.002 and creep_spread > 0.5:
+            creep_surf = self._get_cached_vignette_surface(creep_spread, "creep")
+            creep_surf.set_alpha(_clamp_u8(creep_alpha * 255.0))
+            self.surface.blit(creep_surf, (0, 0))
+
+        if hit_alpha > 0.002:
+            flash_surf = self._get_cached_vignette_surface(float(GD_HIT_FLASH_SPREAD_PCT), "flash")
+            flash_surf.set_alpha(_clamp_u8(hit_alpha * 255.0))
+            self.surface.blit(flash_surf, (0, 0))
 
     def _wrap_text_lines(self, text: str, font: pygame.font.Font, max_width: int) -> list[str]:
         words = text.split(" ")

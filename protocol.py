@@ -189,14 +189,17 @@ DIR_WALL_BITS = {
 
 PING = "PING"
 PONG = "PONG"
+MOVE_POS = "MOVE_POS"
 RTC_OFFER = "RTC_OFFER"
 RTC_ANSWER = "RTC_ANSWER"
 RTC_ICE = "RTC_ICE"
 RTC_SIGNAL_TYPES = frozenset({RTC_OFFER, RTC_ANSWER, RTC_ICE})
+FAST_CHANNEL_TYPES = frozenset({MOVE_POS, "MOVE", "AIM", PING, PONG})
 
 ALLOWED_CLIENT_TYPES = {
     "JOIN",
     "MOVE",
+    MOVE_POS,
     "AIM",
     "SHOOT",
     "USE_MEDKIT",
@@ -543,12 +546,44 @@ def parse_packet(raw: str | bytes, allowed_types: set[str]) -> dict[str, Any]:
             seq = data["seq"]
             if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0 or seq > 2_147_483_647:
                 raise ProtocolError("VALIDATION_ERROR", "Invalid move sequence number.")
+    elif pkt_type == MOVE_POS:
+        x = data.get("x")
+        y = data.get("y")
+        seq = data.get("seq")
+        if (
+            not isinstance(x, int) or isinstance(x, bool) or not (0 <= x <= 255)
+            or not isinstance(y, int) or isinstance(y, bool) or not (0 <= y <= 255)
+        ):
+            raise ProtocolError("VALIDATION_ERROR", "MOVE_POS requires integer x and y in 0..255.")
+        if not isinstance(seq, int) or isinstance(seq, bool) or not (1 <= seq <= 2_147_483_647):
+            raise ProtocolError("VALIDATION_ERROR", "MOVE_POS requires integer seq in 1..2147483647.")
+        if "steps" in data and data["steps"] is not None:
+            steps = data["steps"]
+            if not isinstance(steps, list) or len(steps) > 16:
+                raise ProtocolError("VALIDATION_ERROR", "MOVE_POS steps must be a list of at most 16 coordinate pairs.")
+            for pair in steps:
+                if (
+                    not isinstance(pair, list)
+                    or len(pair) != 2
+                    or not isinstance(pair[0], int) or isinstance(pair[0], bool) or not (0 <= pair[0] <= 255)
+                    or not isinstance(pair[1], int) or isinstance(pair[1], bool) or not (0 <= pair[1] <= 255)
+                ):
+                    raise ProtocolError("VALIDATION_ERROR", "MOVE_POS steps entries must be [int, int] in 0..255.")
     elif pkt_type == "AIM":
         if data.get("direction") not in DIRECTIONS:
             raise ProtocolError("VALIDATION_ERROR", "Invalid aim direction.")
     elif pkt_type == "SHOOT":
         if "direction" in data and data["direction"] is not None and data["direction"] not in DIRECTIONS:
             raise ProtocolError("VALIDATION_ERROR", "Invalid shoot direction.")
+        for coord_key in ("x", "y"):
+            if coord_key in data and data[coord_key] is not None:
+                val = data[coord_key]
+                if not isinstance(val, int) or isinstance(val, bool) or not (0 <= val <= 255):
+                    raise ProtocolError("VALIDATION_ERROR", f"SHOOT {coord_key} must be an integer in 0..255.")
+        if "target_unit_id" in data and data["target_unit_id"] is not None:
+            tid = data["target_unit_id"]
+            if not isinstance(tid, int) or isinstance(tid, bool) or tid < 0:
+                raise ProtocolError("VALIDATION_ERROR", "SHOOT target_unit_id must be a non-negative integer.")
     elif pkt_type == "UPDATE_SETTINGS":
         if not isinstance(data.get("settings"), dict):
             raise ProtocolError("VALIDATION_ERROR", "UPDATE_SETTINGS requires a settings object.")

@@ -1693,6 +1693,16 @@
       }
     }
 
+    /* Ground Defense Damage Hit Flash & Low-HP Creeping Red Vignette (strictly below tutorial/toast/settings) */
+    .gd-hit-overlay {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 30;
+    }
+
     /* Ground Defense Guided Camera-Zoom Tutorial Overlay */
     @keyframes gdTutFadeIn {
       from {
@@ -2055,6 +2065,8 @@
     </section>
   </main>
 
+  <canvas id="gd-hit-overlay" class="gd-hit-overlay hidden" aria-hidden="true"></canvas>
+
   <div id="gd-tutorial-overlay" class="gd-tut-overlay hidden" role="dialog" aria-modal="false" aria-labelledby="gd-tut-title">
     <div id="gd-tut-spotlight" class="gd-tut-spotlight"></div>
     <div id="gd-tut-card" class="gd-tut-card">
@@ -2200,9 +2212,9 @@
     const CAMERA_FOLLOW_LERP = 12.0;
     const MINIMAP_ZOOM_THRESHOLD = 1.4;
     const SETTINGS_STORAGE_KEY = "maze_battle_settings_v1";
-    const HOLD_MOVE_DELAY_SEC = 0.18;
-    const HOLD_MOVE_INTERVAL_SEC = 1 / 7;
-    const HOLD_SHOOT_INTERVAL_SEC = 1 / 3;
+    const HOLD_MOVE_DELAY_SEC = 0.12;
+    const HOLD_MOVE_INTERVAL_SEC = 1 / 8.4;
+    const HOLD_SHOOT_INTERVAL_SEC = 1 / 6;
     const GD_SHOOT_COOLDOWN_SEC = 0.10;
     const GD_ALLY_TILE_COLOR = "rgb(27, 83, 108)";
     const GD_ENEMY_BASE_RGB = [36, 98, 44];
@@ -2237,6 +2249,28 @@
     const GD_TILE_RIP_MAX = 96;
     const GD_FADING_PULSE_MAX = 64;
     const GD_JAMMED_CARET_COLOR = "#f87171";
+    const GD_HIT_FLASH_CONFIG = Object.freeze({
+      style: "edge_vignette",
+      color: "#ef4444",
+      rgb: [239, 68, 68],
+      peakOpacity: 0.43,
+      fadeInMs: 50,
+      holdMs: 25,
+      fadeOutMs: 590,
+      edgeSpreadPct: 23,
+      scaleWithDamage: true,
+    });
+    const GD_LOW_HP_CREEP_CONFIG = Object.freeze({
+      enabled: true,
+      color: "#ef4444",
+      rgb: [239, 68, 68],
+      startThresholdPct: 49,
+      maxOpacity: 0.81,
+      creepSpreadPct: 52,
+      heartbeatPulse: false,
+      pulseSpeedHz: 0.5,
+      pulseStrength: 0,
+    });
 
     const GD_TUTORIAL_CONFIG = {
       cameraPanSpeed: 7,
@@ -2429,8 +2463,13 @@
     const RTC_ICE_SERVERS = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
     const RTC_OPEN_TIMEOUT_MS = 6000;
     const RTC_SIGNALING_TYPES = new Set(["RTC_OFFER", "RTC_ANSWER", "RTC_ICE", "JOIN"]);
+    const FAST_CHANNEL_TYPES = new Set(["MOVE_POS", "MOVE", "AIM", "PING", "PONG"]);
     const PENDING_MOVE_CAP = 16;
     const PENDING_MOVE_TTL_MS = 1500;
+    const GD_OPT_ALLY_TTL_MS = 1500;
+    const GD_OPT_LASER_DEDUP_SEC = 0.30;
+    const GD_LASER_RANGE_TILES = 8;
+    const GD_LASER_ASSIST_RANGE_TILES = 6;
     const VIS_GLIDE_RATE = 24;
 
     const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -3655,23 +3694,30 @@
       fruitSpawnAnims: new Map(), // "x,y" -> startSec
       fruitCollectAnims: [], // {x, y, startSec, color}
 
-      // Transport & telemetry (WebRTC P2P + PING/PONG)
+      // Transport & telemetry (WebRTC P2P + True-UDP maze-fast + PING/PONG)
       transportMode: "RELAY",
       isLoopbackConn: false,
       rtcPc: null,
       rtcDc: null,
+      rtcFastDc: null,
       rtcTimeout: null,
       rttMs: null,
 
-      // Prediction, held inputs & ESC double-tap
+      // Client-owned movement, held inputs & ESC double-tap
       moveSeq: 0,
       lastStateSeq: 0,
       pendingMoves: [],
+      localOwnedPos: null,
+      unackedSteps: [],
+      lastLocalMoveAt: 0,
+      lastLocalKo: false,
+      takeoverTiles: false,
       visPlayerPos: new Map(),
       visLastFrameSec: null,
       heldMoveKeys: [],
       moveRepeatNextAt: 0,
       spaceHeld: false,
+      shootHeldCode: null,
       spaceRepeatNextAt: 0,
       lmbHeld: false,
       lmbRepeatNextAt: 0,
@@ -3694,6 +3740,7 @@
       gdDifficulty: GD_DIFF_MEDIUM,
       gdPois: [],
       gdAllyTiles: new Set(),
+      gdOptimisticAllyTiles: new Map(),
       gdEnemyTiles: new Set(),
       gdPulses: [],
       gdFadingPulses: [],
@@ -3715,6 +3762,7 @@
       gdLocalAimDir: "RIGHT",
       gdLocalAimTs: 0,
       gdLastLocalShotT: -10,
+      gdLastOptLaserAt: -10,
       gdPendingLocalShots: 0,
       gdAimTokens: 4,
       gdAimTokenTs: 0,
@@ -3727,6 +3775,9 @@
       gdHpAnimLastSec: null,
       gdLastLocalHp: null,
       gdLastHurtSfxAt: 0,
+      gdHitFlashAnim: null,
+      gdHitOverlayVisible: false,
+      gdLastOverlayState: { hitAlpha: 0, creepAlpha: 0, creepSpreadFrac: 0 },
 
       // Leaderboard
       gameOverData: null,
@@ -3741,6 +3792,7 @@
       btnSfx: document.getElementById("btn-sfx-toggle"),
       toast: document.getElementById("toast"),
 
+      gdHitOverlay: document.getElementById("gd-hit-overlay"),
       gdTutorialOverlay: document.getElementById("gd-tutorial-overlay"),
       gdTutSpotlight: document.getElementById("gd-tut-spotlight"),
       gdTutCard: document.getElementById("gd-tut-card"),
@@ -3887,6 +3939,7 @@
         stopGameLoop();
         stopGdTutorial(false);
         clearHeldInputs();
+        clearGdHitOverlay();
         state.gdDisplayHp.clear();
         state.gdHpAnimLastSec = null;
       }
@@ -3911,13 +3964,41 @@
       state.moveSeq = 0;
       state.lastStateSeq = 0;
       state.pendingMoves = [];
+      state.localOwnedPos = null;
+      state.unackedSteps = [];
+      state.lastLocalMoveAt = 0;
+      state.lastLocalKo = false;
       state.visPlayerPos.clear();
       state.visLastFrameSec = null;
+    }
+
+    function updateTransportMode() {
+      if (state.rtcFastDc && state.rtcFastDc.readyState === "open") {
+        state.transportMode = "P2P-UDP";
+      } else if (state.rtcDc && state.rtcDc.readyState === "open") {
+        state.transportMode = "P2P";
+      } else {
+        state.transportMode = state.isLoopbackConn ? "LOCAL" : "RELAY";
+      }
+      if (state.screen === "GAME") renderDevConsole();
     }
 
     function teardownRtc() {
       clearTimeout(state.rtcTimeout);
       state.rtcTimeout = null;
+      if (state.rtcFastDc) {
+        const fastDc = state.rtcFastDc;
+        state.rtcFastDc = null;
+        fastDc.onopen = null;
+        fastDc.onmessage = null;
+        fastDc.onclose = null;
+        fastDc.onerror = null;
+        try {
+          fastDc.close();
+        } catch (err) {
+          void err;
+        }
+      }
       if (state.rtcDc) {
         const dc = state.rtcDc;
         state.rtcDc = null;
@@ -3942,8 +4023,7 @@
           void err;
         }
       }
-      state.transportMode = state.isLoopbackConn ? "LOCAL" : "RELAY";
-      if (state.screen === "GAME") renderDevConsole();
+      updateTransportMode();
     }
 
     function cleanupConnection() {
@@ -4024,15 +4104,30 @@
 
     function sendPacket(obj) {
       const isSignaling = Boolean(obj && RTC_SIGNALING_TYPES.has(obj.type));
-      if (!isSignaling && state.rtcDc && state.rtcDc.readyState === "open") {
-        const json = JSON.stringify(obj);
-        if (new TextEncoder().encode(json).length > MAX_PACKET_BYTES) return false;
-        try {
-          state.rtcDc.send(json);
-          return true;
-        } catch (err) {
-          void err;
-          teardownRtc();
+      if (!isSignaling) {
+        const isFast = Boolean(obj && FAST_CHANNEL_TYPES.has(obj.type));
+        if (isFast && state.rtcFastDc && state.rtcFastDc.readyState === "open") {
+          const json = JSON.stringify(obj);
+          if (new TextEncoder().encode(json).length > MAX_PACKET_BYTES) return false;
+          try {
+            state.rtcFastDc.send(json);
+            return true;
+          } catch (err) {
+            void err;
+            state.rtcFastDc = null;
+            updateTransportMode();
+          }
+        }
+        if (state.rtcDc && state.rtcDc.readyState === "open") {
+          const json = JSON.stringify(obj);
+          if (new TextEncoder().encode(json).length > MAX_PACKET_BYTES) return false;
+          try {
+            state.rtcDc.send(json);
+            return true;
+          } catch (err) {
+            void err;
+            teardownRtc();
+          }
         }
       }
       return sendWsPacket(obj);
@@ -4060,9 +4155,11 @@
       teardownRtc();
       let pc;
       let dc;
+      let fastDc = null;
       try {
         pc = new RTCPeerConnection({ iceServers: RTC_ICE_SERVERS });
         dc = pc.createDataChannel("maze-battle", { ordered: true });
+        fastDc = pc.createDataChannel("maze-fast", { ordered: false, maxRetransmits: 0 });
       } catch (err) {
         void err;
         teardownRtc();
@@ -4070,9 +4167,14 @@
       }
       state.rtcPc = pc;
       state.rtcDc = dc;
+      state.rtcFastDc = fastDc;
 
       state.rtcTimeout = setTimeout(() => {
-        if (state.rtcPc === pc && (!state.rtcDc || state.rtcDc.readyState !== "open")) {
+        if (
+          state.rtcPc === pc &&
+          (!state.rtcDc || state.rtcDc.readyState !== "open") &&
+          (!state.rtcFastDc || state.rtcFastDc.readyState !== "open")
+        ) {
           teardownRtc();
         }
       }, RTC_OPEN_TIMEOUT_MS);
@@ -4100,8 +4202,7 @@
         if (state.rtcDc !== dc) return;
         clearTimeout(state.rtcTimeout);
         state.rtcTimeout = null;
-        state.transportMode = "P2P";
-        if (state.screen === "GAME") renderDevConsole();
+        updateTransportMode();
       };
 
       dc.onmessage = (evt) => {
@@ -4118,6 +4219,32 @@
         if (state.rtcDc !== dc) return;
         teardownRtc();
       };
+
+      if (fastDc) {
+        fastDc.onopen = () => {
+          if (state.rtcFastDc !== fastDc) return;
+          clearTimeout(state.rtcTimeout);
+          state.rtcTimeout = null;
+          updateTransportMode();
+        };
+
+        fastDc.onmessage = (evt) => {
+          if (state.rtcFastDc !== fastDc) return;
+          handleIncomingRawFrame(evt ? evt.data : null);
+        };
+
+        fastDc.onclose = () => {
+          if (state.rtcFastDc !== fastDc) return;
+          state.rtcFastDc = null;
+          updateTransportMode();
+        };
+
+        fastDc.onerror = () => {
+          if (state.rtcFastDc !== fastDc) return;
+          state.rtcFastDc = null;
+          updateTransportMode();
+        };
+      }
 
       Promise.resolve()
         .then(() => pc.createOffer())
@@ -4708,6 +4835,11 @@
       state.paintedDirtyQueue = [];
       state.escConfirmUntil = 0;
       resetMovePrediction();
+      state.takeoverTiles = Boolean(
+        (pkt.settings && pkt.settings.takeover_tiles) ||
+        pkt.takeover_tiles ||
+        (state.lobbySettings && state.lobbySettings.takeover_tiles)
+      );
       clearHeldInputs();
       state.serverCountdown = 0;
       state.countdownEndAt = 0;
@@ -4821,14 +4953,39 @@
       const pidToSlot = new Map(state.gamePlayers.map((p) => [p.player_id, Number(p.slot || 0)]));
       const me = localGamePlayer();
       const mySlot = me && me.slot != null ? Number(me.slot) : null;
-      if (me && state.pendingMoves.length > 0) {
-        if (me.escaped || me.knocked_out) {
+      if (me) {
+        const sx = Number(me.x || 0);
+        const sy = Number(me.y || 0);
+        const isKo = Boolean(me.knocked_out);
+        const isEsc = Boolean(me.escaped);
+        const justRevived = state.lastLocalKo && !isKo;
+        state.lastLocalKo = isKo;
+
+        if (isKo || isEsc) {
+          state.unackedSteps = [];
           state.pendingMoves = [];
+          state.localOwnedPos = [sx, sy];
+          if (isKo) state.gdOptimisticAllyTiles.clear();
+          clearHeldInputs();
+        } else if (state.localOwnedPos === null || justRevived) {
+          state.unackedSteps = [];
+          state.pendingMoves = [];
+          state.localOwnedPos = [sx, sy];
         } else {
           const ackSeq = Number(me.last_move_seq || 0);
-          state.pendingMoves = state.pendingMoves.filter((m) => m.seq > ackSeq);
-          if (state.pendingMoves.length > 0 && (performance.now() - state.pendingMoves[0].sentAt) > PENDING_MOVE_TTL_MS) {
-            state.pendingMoves = [];
+          if (state.unackedSteps.length > 0) {
+            state.unackedSteps = state.unackedSteps.filter((s) => s.seq > ackSeq);
+          }
+          if (state.pendingMoves.length > 0) {
+            state.pendingMoves = state.pendingMoves.filter((m) => m.seq > ackSeq);
+          }
+          // Idle drift resync (>2s idle with no unacked steps)
+          if (
+            state.unackedSteps.length === 0 &&
+            (performance.now() - state.lastLocalMoveAt) > 2000 &&
+            (state.localOwnedPos[0] !== sx || state.localOwnedPos[1] !== sy)
+          ) {
+            state.localOwnedPos = [sx, sy];
           }
         }
       }
@@ -4838,7 +4995,14 @@
 
       if (state.gamemode === MODE_GROUND && me) {
         const curLocalHp = me.knocked_out ? 0 : Number(me.hp ?? 100);
-        if (!initial && state.gdLastLocalHp !== null && (state.gdLastLocalHp - curLocalHp) >= 0.5) {
+        const dmg = state.gdLastLocalHp !== null ? (state.gdLastLocalHp - curLocalHp) : 0;
+        if (me.knocked_out) {
+          clearGdHitOverlay();
+        }
+        if (!initial && dmg >= 0.5) {
+          if (!me.knocked_out) {
+            triggerGdHitFlash(dmg, now * 1000);
+          }
           if ((now - state.gdLastHurtSfxAt) >= 0.18) {
             sfx.play("player_hurt");
             state.gdLastHurtSfxAt = now;
@@ -4895,18 +5059,21 @@
               sfx.play("escaped");
             }
           } else if (kind === "LASER_FIRED") {
-            const x0 = ev.x0;
-            const y0 = ev.y0;
-            const x1 = ev.x1;
-            const y1 = ev.y1;
-            if ([x0, y0, x1, y1].every(Number.isInteger)) {
-              state.gdLasers.push({ x0, y0, x1, y1, startSec: now, hit: Boolean(ev.hit) });
-            }
-            if (!initial) {
-              const isMine = ev.player_id === state.localPlayerId;
-              if (isMine && state.gdPendingLocalShots > 0) {
-                state.gdPendingLocalShots -= 1;
-              } else {
+            const isMine = ev.player_id === state.localPlayerId;
+            const dupLocalOpt = !initial && isMine && (
+              (now - state.gdLastOptLaserAt) <= GD_OPT_LASER_DEDUP_SEC || state.gdPendingLocalShots > 0
+            );
+            if (dupLocalOpt) {
+              if (state.gdPendingLocalShots > 0) state.gdPendingLocalShots -= 1;
+            } else {
+              const x0 = ev.x0;
+              const y0 = ev.y0;
+              const x1 = ev.x1;
+              const y1 = ev.y1;
+              if ([x0, y0, x1, y1].every(Number.isInteger)) {
+                state.gdLasers.push({ x0, y0, x1, y1, startSec: now, hit: Boolean(ev.hit) });
+              }
+              if (!initial) {
                 sfx.play("laser", isMine ? 1.0 : 0.40);
               }
             }
@@ -4980,6 +5147,7 @@
       state.gdDifficulty = GD_DIFF_MEDIUM;
       state.gdPois = [];
       state.gdAllyTiles.clear();
+      state.gdOptimisticAllyTiles.clear();
       state.gdEnemyTiles.clear();
       state.gdPulses = [];
       state.gdFadingPulses = [];
@@ -4998,6 +5166,7 @@
       state.gdLocalAimDir = "RIGHT";
       state.gdLocalAimTs = 0;
       state.gdLastLocalShotT = -10;
+      state.gdLastOptLaserAt = -10;
       state.gdPendingLocalShots = 0;
       state.gdAimTokens = 4;
       state.gdAimTokenTs = 0;
@@ -5010,6 +5179,7 @@
       state.gdHpAnimLastSec = null;
       state.gdLastLocalHp = null;
       state.gdLastHurtSfxAt = 0;
+      clearGdHitOverlay();
       state.gdLastMouseClient = null;
       state.lastBoardRect = null;
     }
@@ -5181,6 +5351,7 @@
             const ty = Number(pt[1]);
             const k = `${tx},${ty}`;
             readdedKeys.add(k);
+            state.gdOptimisticAllyTiles.delete(k);
             if (!state.gdAllyTiles.has(k)) {
               state.gdAllyTiles.add(k);
               state.gdAllyDirtyAdd.push([tx, ty]);
@@ -5208,6 +5379,7 @@
           if (Array.isArray(pt) && pt.length >= 2) {
             const k = `${Number(pt[0])},${Number(pt[1])}`;
             readdedKeys.add(k);
+            state.gdOptimisticAllyTiles.delete(k);
             if (!state.gdEnemyTiles.has(k)) {
               state.gdEnemyTiles.add(k);
               if (!initial) {
@@ -5592,6 +5764,191 @@
       renderGdSquadSidebar();
     }
 
+    function computeGdHitPeakAlpha(damage) {
+      const hf = GD_HIT_FLASH_CONFIG;
+      if (!hf.scaleWithDamage) return hf.peakOpacity;
+      const factor = Math.max(0.55, Math.min(1.30, 0.52 + (Math.max(0, Number(damage) || 0) / 20) * 0.44));
+      return Math.min(0.92, hf.peakOpacity * factor);
+    }
+
+    function triggerGdHitFlash(damage, nowMs = performance.now()) {
+      const hf = GD_HIT_FLASH_CONFIG;
+      const curAlpha = sampleGdHitFlashAlpha(nowMs);
+      const peakAlpha = computeGdHitPeakAlpha(damage);
+      const boostedPeak = Math.min(0.92, Math.max(peakAlpha, curAlpha + peakAlpha * 0.25));
+      state.gdHitFlashAnim = {
+        startMs: nowMs,
+        startAlpha: Math.min(curAlpha, boostedPeak),
+        peakAlpha: boostedPeak,
+        fadeInMs: hf.fadeInMs,
+        holdMs: hf.holdMs,
+        fadeOutMs: hf.fadeOutMs,
+      };
+    }
+
+    function sampleGdHitFlashAlpha(nowMs = performance.now()) {
+      const a = state.gdHitFlashAnim;
+      if (!a) return 0;
+      const elapsed = nowMs - a.startMs;
+      const total = a.fadeInMs + a.holdMs + a.fadeOutMs;
+      if (elapsed < 0) return a.startAlpha;
+      if (elapsed >= total) {
+        state.gdHitFlashAnim = null;
+        return 0;
+      }
+      if (elapsed < a.fadeInMs && a.fadeInMs > 0) {
+        const t = elapsed / a.fadeInMs;
+        const eased = 1 - Math.pow(1 - t, 2);
+        return a.startAlpha + (a.peakAlpha - a.startAlpha) * eased;
+      }
+      if (elapsed < a.fadeInMs + a.holdMs) {
+        return a.peakAlpha;
+      }
+      const outElapsed = elapsed - a.fadeInMs - a.holdMs;
+      const t = a.fadeOutMs > 0 ? Math.min(1, outElapsed / a.fadeOutMs) : 1;
+      return a.peakAlpha * Math.pow(1 - t, 1.85);
+    }
+
+    function sampleGdLowHpCreep(hpPct, isKo = false) {
+      const lc = GD_LOW_HP_CREEP_CONFIG;
+      const hp = Number(hpPct);
+      if (!lc.enabled || isKo || !Number.isFinite(hp) || hp <= 0 || hp >= lc.startThresholdPct) {
+        return { alpha: 0, spreadFrac: 0, severity: 0 };
+      }
+      const thresh = Math.max(1, lc.startThresholdPct);
+      const linearSev = Math.max(0, Math.min(1, (thresh - hp) / thresh));
+      const severity = Math.pow(linearSev, 1.15);
+      const alpha = Math.min(0.95, lc.maxOpacity * severity);
+      const maxSpread = Math.max(0.15, Math.min(0.75, lc.creepSpreadPct / 100));
+      const minSpread = Math.min(0.10, maxSpread * 0.28);
+      const spreadFrac = minSpread + (maxSpread - minSpread) * Math.pow(linearSev, 0.90);
+      return { alpha, spreadFrac, severity };
+    }
+
+    function clearGdHitOverlay() {
+      state.gdHitFlashAnim = null;
+      state.gdLastOverlayState = { hitAlpha: 0, creepAlpha: 0, creepSpreadFrac: 0 };
+      if (el.gdHitOverlay) {
+        el.gdHitOverlay.classList.add("hidden");
+        if (state.gdHitOverlayVisible && el.gdHitOverlay.width > 0 && el.gdHitOverlay.height > 0) {
+          const ctx = el.gdHitOverlay.getContext("2d");
+          if (ctx) ctx.clearRect(0, 0, el.gdHitOverlay.width, el.gdHitOverlay.height);
+        }
+      }
+      state.gdHitOverlayVisible = false;
+    }
+
+    function drawGdVignettePass(ctx, w, h, r, g, b, strength, spreadFrac) {
+      if (strength <= 0.002 || spreadFrac <= 0.005) return;
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const outerR = Math.hypot(cx, cy);
+      const innerR = outerR * Math.max(0.08, 1.0 - spreadFrac * 1.18);
+      if (typeof ctx.createRadialGradient === "function") {
+        const rad = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+        rad.addColorStop(0.0, `rgba(${r}, ${g}, ${b}, 0)`);
+        rad.addColorStop(0.48, `rgba(${r}, ${g}, ${b}, ${(strength * 0.36).toFixed(4)})`);
+        rad.addColorStop(0.82, `rgba(${r}, ${g}, ${b}, ${(strength * 0.78).toFixed(4)})`);
+        rad.addColorStop(1.0, `rgba(${r}, ${g}, ${b}, ${strength.toFixed(4)})`);
+        ctx.fillStyle = rad;
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      const minDim = Math.min(w, h);
+      const edgePx = Math.max(16, Math.round(minDim * spreadFrac * 0.85));
+      const stripAlpha = strength * 0.48;
+
+      const topG = ctx.createLinearGradient(0, 0, 0, edgePx);
+      topG.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${stripAlpha.toFixed(4)})`);
+      topG.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+      ctx.fillStyle = topG;
+      ctx.fillRect(0, 0, w, edgePx);
+
+      const botG = ctx.createLinearGradient(0, h, 0, h - edgePx);
+      botG.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${stripAlpha.toFixed(4)})`);
+      botG.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+      ctx.fillStyle = botG;
+      ctx.fillRect(0, h - edgePx, w, edgePx);
+
+      const leftG = ctx.createLinearGradient(0, 0, edgePx, 0);
+      leftG.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${stripAlpha.toFixed(4)})`);
+      leftG.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+      ctx.fillStyle = leftG;
+      ctx.fillRect(0, 0, edgePx, h);
+
+      const rightG = ctx.createLinearGradient(w, 0, w - edgePx, 0);
+      rightG.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${stripAlpha.toFixed(4)})`);
+      rightG.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+      ctx.fillStyle = rightG;
+      ctx.fillRect(w - edgePx, 0, edgePx, h);
+    }
+
+    function renderGdHitOverlay(nowMs = performance.now()) {
+      if (state.screen !== "GAME" || state.gamemode !== MODE_GROUND) {
+        clearGdHitOverlay();
+        return;
+      }
+      const me = localGamePlayer();
+      const isKo = !me || Boolean(me.knocked_out);
+      const myPid = me ? String(me.player_id) : "";
+      const hpPct = isKo
+        ? 0
+        : (state.gdDisplayHp.has(myPid) ? state.gdDisplayHp.get(myPid) : Number(me.hp ?? 100));
+
+      const creep = sampleGdLowHpCreep(hpPct, isKo);
+      const hitAlpha = isKo ? 0 : sampleGdHitFlashAlpha(nowMs);
+      state.gdLastOverlayState = {
+        hitAlpha,
+        creepAlpha: creep.alpha,
+        creepSpreadFrac: creep.spreadFrac,
+      };
+
+      if (creep.alpha <= 0.002 && hitAlpha <= 0.002) {
+        if (state.gdHitOverlayVisible && el.gdHitOverlay) {
+          const ctx = el.gdHitOverlay.getContext("2d");
+          if (ctx && el.gdHitOverlay.width > 0 && el.gdHitOverlay.height > 0) {
+            ctx.clearRect(0, 0, el.gdHitOverlay.width, el.gdHitOverlay.height);
+          }
+          el.gdHitOverlay.classList.add("hidden");
+          state.gdHitOverlayVisible = false;
+        }
+        return;
+      }
+
+      const canvas = el.gdHitOverlay;
+      if (!canvas) return;
+      const w = Math.max(1, Math.round(Number(window.innerWidth) || 1280));
+      const h = Math.max(1, Math.round(Number(window.innerHeight) || 720));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      if (!state.gdHitOverlayVisible) {
+        canvas.classList.remove("hidden");
+        state.gdHitOverlayVisible = true;
+      }
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.clearRect(0, 0, w, h);
+
+      // Layer 1: Steady Low-HP Creeping Red Vignette (NO heartbeat pulse)
+      if (creep.alpha > 0.002) {
+        const [lr, lg, lb] = GD_LOW_HP_CREEP_CONFIG.rgb;
+        const cr = Math.max(0, Math.round(lr * (0.94 - creep.severity * 0.14)));
+        const cg = Math.max(0, Math.round(lg * (0.78 - creep.severity * 0.35)));
+        const cb = Math.max(0, Math.round(lb * (0.78 - creep.severity * 0.35)));
+        drawGdVignettePass(ctx, w, h, cr, cg, cb, creep.alpha, creep.spreadFrac);
+      }
+
+      // Layer 2: Sharp Damage Hit Flash Edge Vignette on top
+      if (hitAlpha > 0.002) {
+        const [hr, hg, hb] = GD_HIT_FLASH_CONFIG.rgb;
+        const spreadFrac = GD_HIT_FLASH_CONFIG.edgeSpreadPct / 100;
+        drawGdVignettePass(ctx, w, h, hr, hg, hb, hitAlpha, spreadFrac);
+      }
+    }
+
     function renderGdSquadSidebar() {
       const players = [...state.gamePlayers].sort((a, b) => Number(a.slot || 0) - Number(b.slot || 0));
       const activePids = new Set(players.map((p, i) => String(p.player_id ?? i)));
@@ -5855,6 +6212,8 @@
     // ------------------------------------------------------------------
     function handleGameOver(pkt) {
       stopGdTutorial(false);
+      clearHeldInputs();
+      clearGdHitOverlay();
       state.gameOverData = pkt;
       state.escConfirmUntil = 0;
       resetMovePrediction();
@@ -6081,6 +6440,7 @@
         drawMazeFrame();
         if (state.gamemode === MODE_GROUND) {
           stepGdDisplayHp(nowSec);
+          renderGdHitOverlay(nowSec * 1000);
         } else {
           updateLiveLeaderboard(nowSec);
         }
@@ -6231,10 +6591,9 @@
       // Player dots
       for (const p of state.gamePlayers) {
         if (state.gamemode === MODE_ESCAPE && p.escaped) continue;
-        const px = Number(p.x);
-        const py = Number(p.y);
-        if (px < 0 || px >= n || py < 0 || py >= n) continue;
         const isYou = p.player_id === state.localPlayerId;
+        const [px, py] = isYou ? computePredictedLocalPos(p) : [Number(p.x), Number(p.y)];
+        if (px < 0 || px >= n || py < 0 || py >= n) continue;
         ctx.fillStyle = isYou ? "#f2f5fa" : "#94a3b8";
         const dotSz = isYou ? 4 : 3;
         ctx.fillRect(mmX + (px + 0.5) * cell - dotSz / 2, mmY + (py + 0.5) * cell - dotSz / 2, dotSz, dotSz);
@@ -6716,6 +7075,7 @@
 
     function startGdTutorial(nowSec = performance.now() / 1000) {
       if (state.screen !== "GAME" || state.gamemode !== MODE_GROUND) return false;
+      clearHeldInputs();
       if (!state.gdTutorialActive) {
         state.gdTutorialCamZoom = getEffectiveCameraZoom();
         state.gdTutorialCamX = state.cameraX;
@@ -7051,6 +7411,24 @@
           state.gdAllyDirtyRem = [];
         }
         ctx.drawImage(state.gdAllyCacheCanvas, bx, by);
+
+        // Optimistic local Ally blue tiles (0ms feedback before host delta arrives, 1500ms TTL)
+        if (state.gdOptimisticAllyTiles.size > 0) {
+          const nowMs = performance.now();
+          ctx.fillStyle = GD_ALLY_TILE_COLOR;
+          for (const [key, expMs] of Array.from(state.gdOptimisticAllyTiles.entries())) {
+            if (expMs <= nowMs || state.gdAllyTiles.has(key)) {
+              state.gdOptimisticAllyTiles.delete(key);
+              continue;
+            }
+            const sep = key.indexOf(",");
+            const tx = Number(key.slice(0, sep));
+            const ty = Number(key.slice(sep + 1));
+            if (tx >= 0 && tx < n && ty >= 0 && ty < n && !state.gdEnemyTiles.has(key)) {
+              ctx.fillRect(bx + edges[tx], by + edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]);
+            }
+          }
+        }
 
         // Calm base shade for all Enemy infected tiles + 400ms easeOutCubic tile-grow animation (enemy_only)
         ctx.fillStyle = GD_ENEMY_GREEN_BASE;
@@ -7674,24 +8052,50 @@
       state.heldMoveKeys = [];
       state.moveRepeatNextAt = 0;
       state.spaceHeld = false;
+      state.shootHeldCode = null;
       state.spaceRepeatNextAt = 0;
       state.lmbHeld = false;
       state.lmbRepeatNextAt = 0;
     }
 
     function processHeldInputs(nowSec) {
-      if (state.screen !== "GAME" || !state.connected || state.serverCountdown > 0) return;
+      if (
+        (typeof document.hasFocus === "function" && !document.hasFocus()) ||
+        document.hidden ||
+        state.settingsModalOpen
+      ) {
+        clearHeldInputs();
+        return;
+      }
+      if (state.screen !== "GAME" || !state.connected) {
+        clearHeldInputs();
+        return;
+      }
+      if (state.serverCountdown > 0) return;
       const me = localGamePlayer();
-      if (me && (me.escaped || me.knocked_out)) return;
+      if (me && (me.escaped || me.knocked_out)) {
+        clearHeldInputs();
+        return;
+      }
 
       if (state.heldMoveKeys.length > 0 && nowSec + 1e-6 >= state.moveRepeatNextAt) {
         const top = state.heldMoveKeys[state.heldMoveKeys.length - 1];
-        state.moveRepeatNextAt = nowSec + HOLD_MOVE_INTERVAL_SEC;
+        if (state.moveRepeatNextAt > 0) {
+          const nextMove = state.moveRepeatNextAt + HOLD_MOVE_INTERVAL_SEC;
+          state.moveRepeatNextAt = nextMove > nowSec ? nextMove : (nowSec + HOLD_MOVE_INTERVAL_SEC);
+        } else {
+          state.moveRepeatNextAt = nowSec + HOLD_MOVE_INTERVAL_SEC;
+        }
         sendMove(top.dir, nowSec);
       }
 
       if (state.gamemode === MODE_GROUND && (state.spaceHeld || state.lmbHeld) && nowSec + 1e-6 >= state.spaceRepeatNextAt) {
-        state.spaceRepeatNextAt = nowSec + HOLD_SHOOT_INTERVAL_SEC;
+        if (state.spaceRepeatNextAt > 0) {
+          const nextShot = state.spaceRepeatNextAt + HOLD_SHOOT_INTERVAL_SEC;
+          state.spaceRepeatNextAt = nextShot > nowSec ? nextShot : (nowSec + HOLD_SHOOT_INTERVAL_SEC);
+        } else {
+          state.spaceRepeatNextAt = nowSec + HOLD_SHOOT_INTERVAL_SEC;
+        }
         sendShoot(nowSec);
       }
     }
@@ -7711,26 +8115,64 @@
 
     function computePredictedLocalPos(me) {
       if (!me) return [0, 0];
-      let x = Number(me.x || 0);
-      let y = Number(me.y || 0);
       if (
-        state.serverCountdown > 0 ||
-        me.escaped ||
-        me.knocked_out ||
-        state.pendingMoves.length === 0 ||
-        state.walls.length !== state.gridSize
+        state.localOwnedPos &&
+        state.serverCountdown <= 0 &&
+        !me.escaped &&
+        !me.knocked_out
       ) {
-        return [x, y];
+        return [state.localOwnedPos[0], state.localOwnedPos[1]];
       }
-      for (let i = 0; i < state.pendingMoves.length; i++) {
-        const dir = state.pendingMoves[i].direction;
-        if (canStepFrom(x, y, dir)) {
-          const [dx, dy] = DIRECTIONS[dir];
-          x += dx;
-          y += dy;
+      return [Number(me.x || 0), Number(me.y || 0)];
+    }
+
+    function isAllyPoiTile(tx, ty) {
+      for (const poi of state.gdPois) {
+        if (poi && String(poi.owner || "").toUpperCase() === "ALLY" && isTileInPoi(tx, ty, poi)) return true;
+      }
+      return false;
+    }
+
+    function isNonAllyPoiTile(tx, ty) {
+      for (const poi of state.gdPois) {
+        if (poi && String(poi.owner || "").toUpperCase() !== "ALLY" && isTileInPoi(tx, ty, poi)) return true;
+      }
+      return false;
+    }
+
+    function hasOpenAdjacentAllyTile(nx, ny, nowMs) {
+      for (const dirName of ["UP", "DOWN", "LEFT", "RIGHT"]) {
+        if (!canStepFrom(nx, ny, dirName)) continue;
+        const [dx, dy] = DIRECTIONS[dirName];
+        const ax = nx + dx;
+        const ay = ny + dy;
+        const ak = `${ax},${ay}`;
+        if (state.gdAllyTiles.has(ak)) return true;
+        const optExp = state.gdOptimisticAllyTiles.get(ak);
+        if (optExp !== undefined && optExp > nowMs) return true;
+        if (isAllyPoiTile(ax, ay)) return true;
+      }
+      return false;
+    }
+
+    function applyOptimisticLocalTilePaint(nx, ny, me, nowMs) {
+      const k = `${nx},${ny}`;
+      if (state.gamemode === MODE_GROUND) {
+        if (
+          !state.gdAllyTiles.has(k) &&
+          !state.gdEnemyTiles.has(k) &&
+          !isNonAllyPoiTile(nx, ny) &&
+          hasOpenAdjacentAllyTile(nx, ny, nowMs)
+        ) {
+          state.gdOptimisticAllyTiles.set(k, nowMs + GD_OPT_ALLY_TTL_MS);
+        }
+      } else if (state.gamemode === MODE_TILES) {
+        const slot = me && me.slot != null ? Number(me.slot) : 0;
+        if (!state.painted.has(k) || state.takeoverTiles) {
+          state.painted.set(k, slot);
+          state.paintedDirtyQueue.push([nx, ny, slot]);
         }
       }
-      return [x, y];
     }
 
     function sendMove(dir, nowSec = performance.now() / 1000) {
@@ -7741,24 +8183,44 @@
       const delta = DIRECTIONS[dir];
       if (!delta) return;
 
-      if (me && state.walls.length === state.gridSize) {
-        const [px, py] = computePredictedLocalPos(me);
-        if (canStepFrom(px, py, dir)) {
-          sfx.play("move");
-        } else {
-          // Wall-bump SFX feedback only — never drop MOVE packets; let host validate authoritatively
-          sfx.play("move_fail");
-        }
-      } else {
-        sfx.play("move");
+      if (!state.localOwnedPos && me) {
+        state.localOwnedPos = [Number(me.x || 0), Number(me.y || 0)];
+      }
+      const lx = state.localOwnedPos ? state.localOwnedPos[0] : (me ? Number(me.x || 0) : 0);
+      const ly = state.localOwnedPos ? state.localOwnedPos[1] : (me ? Number(me.y || 0) : 0);
+
+      if (state.walls.length === state.gridSize && !canStepFrom(lx, ly, dir)) {
+        sfx.play("move_fail");
+        return;
       }
 
+      const nx = Math.max(0, Math.min(state.gridSize - 1, lx + delta[0]));
+      const ny = Math.max(0, Math.min(state.gridSize - 1, ly + delta[1]));
+      if (nx === lx && ny === ly) {
+        sfx.play("move_fail");
+        return;
+      }
+
+      state.localOwnedPos = [nx, ny];
+      sfx.play("move");
+
+      const nowMs = performance.now();
       state.moveSeq += 1;
-      if (state.pendingMoves.length < PENDING_MOVE_CAP) {
-        state.pendingMoves.push({ seq: state.moveSeq, direction: dir, sentAt: performance.now() });
+      state.lastLocalMoveAt = nowMs;
+      state.unackedSteps.push({ seq: state.moveSeq, x: nx, y: ny, sentAt: nowMs });
+      if (state.unackedSteps.length > PENDING_MOVE_CAP) {
+        state.unackedSteps = state.unackedSteps.slice(-PENDING_MOVE_CAP);
       }
 
-      sendPacket({ type: "MOVE", direction: dir, seq: state.moveSeq });
+      applyOptimisticLocalTilePaint(nx, ny, me, nowMs);
+
+      sendPacket({
+        type: "MOVE_POS",
+        x: nx,
+        y: ny,
+        seq: state.moveSeq,
+        steps: state.unackedSteps.map((s) => [s.x, s.y]),
+      });
     }
 
     function sendAim(dir, fromMouse = false) {
@@ -7781,21 +8243,88 @@
       sendPacket({ type: "AIM", direction: dir });
     }
 
+    function scanLocalLaserRay(lx, ly, aimDir, nowSec) {
+      const delta = DIRECTIONS[aimDir];
+      if (!delta) return { x1: lx, y1: ly, hit: false, targetUnitId: null };
+      const [dx, dy] = delta;
+      const rayTiles = [];
+      let cx = lx;
+      let cy = ly;
+      for (let step = 0; step < GD_LASER_RANGE_TILES; step++) {
+        if (state.walls.length === state.gridSize && !canStepFrom(cx, cy, aimDir)) break;
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= state.gridSize || ny < 0 || ny >= state.gridSize) break;
+        cx = nx;
+        cy = ny;
+        rayTiles.push([cx, cy]);
+      }
+
+      const maxFwd = rayTiles.length;
+      let exactBest = null;
+      for (const u of state.gdUnits) {
+        if (!Array.isArray(u) || u.length < 5 || Number(u[1]) !== 1) continue;
+        const uid = Number(u[0]);
+        const mot = state.gdUnitMotion.get(uid);
+        const [rx, ry] = mot ? getGdUnitRenderPos(mot, nowSec) : [Number(u[3]), Number(u[4])];
+        const ux = Math.round(rx);
+        const uy = Math.round(ry);
+        const fwd = dx !== 0 ? (ux - lx) * dx : (uy - ly) * dy;
+        const perp = dx !== 0 ? Math.abs(uy - ly) : Math.abs(ux - lx);
+        if (fwd < 0 || fwd > maxFwd || perp !== 0) continue;
+        if (!exactBest || fwd < exactBest.fwd) {
+          exactBest = { uid, fwd, x: ux, y: uy };
+        }
+      }
+
+      if (exactBest) {
+        const endPt = exactBest.fwd >= 1 ? rayTiles[exactBest.fwd - 1] : [lx, ly];
+        const targetId = exactBest.fwd <= GD_LASER_ASSIST_RANGE_TILES ? exactBest.uid : null;
+        return { x1: endPt[0], y1: endPt[1], hit: true, targetUnitId: targetId };
+      }
+
+      // Check enemy tile / enemy POI along ray for visual hit spark
+      let hitTile = null;
+      for (const [rx, ry] of rayTiles) {
+        if (state.gdEnemyTiles.has(`${rx},${ry}`)) {
+          hitTile = [rx, ry];
+          break;
+        }
+        for (const poi of state.gdPois) {
+          if (poi && String(poi.owner || "").toUpperCase() === "ENEMY" && isTileInPoi(rx, ry, poi)) {
+            hitTile = [rx, ry];
+            break;
+          }
+        }
+        if (hitTile) break;
+      }
+      if (hitTile) {
+        return { x1: hitTile[0], y1: hitTile[1], hit: true, targetUnitId: null };
+      }
+      return { x1: cx, y1: cy, hit: false, targetUnitId: null };
+    }
+
     function sendShoot(nowSec = performance.now() / 1000) {
       if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
       if (state.serverCountdown > 0) return;
       if ((nowSec - state.gdLastLocalShotT) < GD_SHOOT_COOLDOWN_SEC - 1e-6) return;
       const me = localGamePlayer();
       if (me && me.knocked_out) return;
-      if (me && state.gdEnemyTiles.has(`${Number(me.x)},${Number(me.y)}`)) {
+      const [lx, ly] = me ? computePredictedLocalPos(me) : [0, 0];
+      if (me && state.gdEnemyTiles.has(`${lx},${ly}`)) {
         sfx.play("move_fail");
         return;
       }
       const aimDir = state.gdLocalAimDir || (me && me.aim_dir) || "RIGHT";
+      const ray = scanLocalLaserRay(lx, ly, aimDir, nowSec);
       state.gdLastLocalShotT = nowSec;
+      state.gdLastOptLaserAt = nowSec;
       state.gdPendingLocalShots = Math.min(8, state.gdPendingLocalShots + 1);
+      state.gdLasers.push({ x0: lx, y0: ly, x1: ray.x1, y1: ray.y1, startSec: nowSec, hit: ray.hit, optimistic: true });
       sfx.play("laser");
-      sendPacket({ type: "SHOOT", direction: aimDir });
+      const pkt = { type: "SHOOT", direction: aimDir, x: lx, y: ly };
+      if (ray.targetUnitId !== null) pkt.target_unit_id = ray.targetUnitId;
+      sendPacket(pkt);
     }
 
     // ------------------------------------------------------------------
@@ -8011,6 +8540,7 @@
       state.settingsModalOpen = false;
       state.settingsListeningAction = null;
       state.settingsDraft = null;
+      clearHeldInputs();
       el.settingsBackdrop.classList.add("hidden");
     }
 
@@ -8188,6 +8718,7 @@
             ? "[ PRESS KEY... ]"
             : `[ ${formatKeyCode(code)}${spec.suffix || ""} ]`;
           btn.addEventListener("click", () => {
+            clearHeldInputs();
             state.settingsListeningAction = isListening ? null : spec.action;
             renderSettingsModal();
           });
@@ -8343,12 +8874,54 @@
       return null;
     }
 
+    function getFallbackMoveDirForKeyEvent(e) {
+      if (!e) return null;
+      const isGd = state.gamemode === MODE_GROUND;
+      if (e.code) {
+        const mapped = getMoveDirForCode(e.code, isGd);
+        if (mapped) return mapped;
+      }
+      const k = typeof e.key === "string" ? e.key : "";
+      if (k === "ArrowUp") return isGd ? null : "UP";
+      if (k === "ArrowDown") return isGd ? null : "DOWN";
+      if (k === "ArrowLeft") return isGd ? null : "LEFT";
+      if (k === "ArrowRight") return isGd ? null : "RIGHT";
+      if (k.length === 1 && /^[a-zA-Z]$/.test(k)) {
+        return getMoveDirForCode(`Key${k.toUpperCase()}`, isGd);
+      }
+      return null;
+    }
+
     function isBoundActionCode(code, action) {
       const kb = userSettings.keybinds || defaultUserSettings().keybinds;
       const bound = kb[action];
       if (code === bound) return true;
       if (action === "medkit" && bound === "Digit1" && code === "Numpad1") return true;
       if (action === "reinforcement" && bound === "Digit2" && code === "Numpad2") return true;
+      return false;
+    }
+
+    function isCodeBoundToGameAction(code) {
+      if (!code) return false;
+      const isGd = state.gamemode === MODE_GROUND;
+      if (getMoveDirForCode(code, isGd)) return true;
+      if (isBoundActionCode(code, "camera_mode")) return true;
+      if (isGd) {
+        if (
+          isBoundActionCode(code, "shoot") ||
+          isBoundActionCode(code, "medkit") ||
+          isBoundActionCode(code, "reinforcement")
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function hasBlockingModifier(e) {
+      if (e.ctrlKey && !isCodeBoundToGameAction("ControlLeft") && !isCodeBoundToGameAction("ControlRight")) return true;
+      if (e.altKey && !isCodeBoundToGameAction("AltLeft") && !isCodeBoundToGameAction("AltRight")) return true;
+      if (e.metaKey && !isCodeBoundToGameAction("MetaLeft") && !isCodeBoundToGameAction("MetaRight")) return true;
       return false;
     }
 
@@ -8459,6 +9032,19 @@
       }
 
       if (state.screen === "GAME") {
+        if (inInput) return;
+
+        // Modifier keys (Alt+Tab, Ctrl+W, Win/Cmd shortcuts) can steal focus without delivering keyup
+        // Skip clearing/blocking if the modifier key is explicitly bound to an active game action.
+        const isBareModifierKey = e.key === "Alt" || e.key === "Meta" || e.key === "Control";
+        if (isBareModifierKey && !isCodeBoundToGameAction(e.code)) {
+          clearHeldInputs();
+          return;
+        }
+        if (hasBlockingModifier(e)) {
+          return;
+        }
+
         // Ground Defense guided tutorial hotkeys (Esc skips temporarily without leaving match; Space/Enter/ArrowRight advances; ArrowLeft goes back)
         if (state.gdTutorialActive) {
           if (e.key === "Escape") {
@@ -8518,11 +9104,17 @@
           if (moveDir) {
             e.preventDefault();
             if (e.repeat) return;
+            const me = localGamePlayer();
+            if (me && (me.escaped || me.knocked_out)) return;
             const nowSec = performance.now() / 1000;
             state.heldMoveKeys = state.heldMoveKeys.filter((k) => k.code !== e.code);
             state.heldMoveKeys.push({ code: e.code, dir: moveDir });
-            state.moveRepeatNextAt = nowSec + HOLD_MOVE_DELAY_SEC;
-            sendMove(moveDir, nowSec);
+            if (state.serverCountdown > 0) {
+              state.moveRepeatNextAt = 0;
+            } else {
+              state.moveRepeatNextAt = nowSec + HOLD_MOVE_DELAY_SEC;
+              sendMove(moveDir, nowSec);
+            }
             return;
           }
           const aimDir = ARROW_TO_DIR[e.code];
@@ -8535,10 +9127,17 @@
           if (isBoundActionCode(e.code, "shoot")) {
             e.preventDefault();
             if (e.repeat) return;
+            const me = localGamePlayer();
+            if (me && (me.escaped || me.knocked_out)) return;
             const nowSec = performance.now() / 1000;
             state.spaceHeld = true;
-            state.spaceRepeatNextAt = nowSec + HOLD_SHOOT_INTERVAL_SEC;
-            sendShoot(nowSec);
+            state.shootHeldCode = e.code || null;
+            if (state.serverCountdown > 0) {
+              state.spaceRepeatNextAt = 0;
+            } else {
+              state.spaceRepeatNextAt = nowSec + HOLD_SHOOT_INTERVAL_SEC;
+              sendShoot(nowSec);
+            }
             return;
           }
           if (isBoundActionCode(e.code, "medkit")) {
@@ -8565,11 +9164,17 @@
           if (dir) {
             e.preventDefault();
             if (e.repeat) return;
+            const me = localGamePlayer();
+            if (me && (me.escaped || me.knocked_out)) return;
             const nowSec = performance.now() / 1000;
             state.heldMoveKeys = state.heldMoveKeys.filter((k) => k.code !== e.code);
             state.heldMoveKeys.push({ code: e.code, dir });
-            state.moveRepeatNextAt = nowSec + HOLD_MOVE_DELAY_SEC;
-            sendMove(dir, nowSec);
+            if (state.serverCountdown > 0) {
+              state.moveRepeatNextAt = 0;
+            } else {
+              state.moveRepeatNextAt = nowSec + HOLD_MOVE_DELAY_SEC;
+              sendMove(dir, nowSec);
+            }
             return;
           }
         }
@@ -8589,16 +9194,28 @@
     });
 
     window.addEventListener("keyup", (e) => {
-      if (isBoundActionCode(e.code, "shoot")) {
+      if (
+        isBoundActionCode(e.code, "shoot") ||
+        (state.shootHeldCode && e.code === state.shootHeldCode) ||
+        (state.spaceHeld && (e.code === "Space" || e.key === " "))
+      ) {
         state.spaceHeld = false;
+        state.shootHeldCode = null;
+        if (!state.lmbHeld) {
+          state.spaceRepeatNextAt = 0;
+        }
       }
       if (state.heldMoveKeys.length > 0) {
-        const idx = state.heldMoveKeys.findIndex((k) => k.code === e.code);
-        if (idx >= 0) {
-          state.heldMoveKeys.splice(idx, 1);
-          if (state.heldMoveKeys.length === 0) {
-            state.moveRepeatNextAt = 0;
+        const beforeLen = state.heldMoveKeys.length;
+        state.heldMoveKeys = state.heldMoveKeys.filter((k) => k.code !== e.code);
+        if (state.heldMoveKeys.length === beforeLen) {
+          const fallbackDir = getFallbackMoveDirForKeyEvent(e);
+          if (fallbackDir) {
+            state.heldMoveKeys = state.heldMoveKeys.filter((k) => k.dir !== fallbackDir);
           }
+        }
+        if (state.heldMoveKeys.length === 0) {
+          state.moveRepeatNextAt = 0;
         }
       }
     });
@@ -8615,6 +9232,13 @@
     }, { passive: false });
 
     window.addEventListener("mousemove", (e) => {
+      if (state.lmbHeld && typeof e.buttons === "number" && (e.buttons & 1) === 0) {
+        state.lmbHeld = false;
+        state.lmbRepeatNextAt = 0;
+        if (!state.spaceHeld) {
+          state.spaceRepeatNextAt = 0;
+        }
+      }
       if (state.settingsModalOpen) return;
       if (userSettings.aim_mode === "arrows_only") return;
       if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
@@ -8666,10 +9290,22 @@
       if (e.button === 0 || e.button === undefined) {
         state.lmbHeld = false;
         state.lmbRepeatNextAt = 0;
+        if (!state.spaceHeld) {
+          state.spaceRepeatNextAt = 0;
+        }
       }
     });
 
     window.addEventListener("blur", clearHeldInputs);
+    window.addEventListener("pagehide", clearHeldInputs);
+    window.addEventListener("contextmenu", clearHeldInputs);
+    window.addEventListener("pointercancel", clearHeldInputs);
+    window.addEventListener("dragstart", clearHeldInputs);
+    if (typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) clearHeldInputs();
+      });
+    }
     window.addEventListener("pointerdown", () => sfx.unlock(), { passive: true });
     window.addEventListener("beforeunload", () => cleanupConnection());
   </script>

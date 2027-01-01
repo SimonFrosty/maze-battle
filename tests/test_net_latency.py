@@ -651,6 +651,399 @@ class NetLatencyAndConstraintBudgetTests(unittest.TestCase):
         ):
             asyncio.run(run_scenario())
 
+    def test_move_pos_and_extended_shoot_protocol_validation(self) -> None:
+        # Valid MOVE_POS with steps
+        raw_ok = protocol.encode_packet(
+            {"type": protocol.MOVE_POS, "x": 4, "y": 5, "seq": 10, "steps": [[3, 5], [4, 5]]}
+        )
+        pkt = protocol.parse_packet(raw_ok, protocol.ALLOWED_CLIENT_TYPES)
+        self.assertEqual(pkt["type"], protocol.MOVE_POS)
+        self.assertEqual(pkt["seq"], 10)
+
+        # Invalid MOVE_POS cases (seq=0, out-of-range x, >16 steps)
+        for bad in (
+            {"type": protocol.MOVE_POS, "x": 4, "y": 5, "seq": 0},
+            {"type": protocol.MOVE_POS, "x": 300, "y": 5, "seq": 1},
+            {"type": protocol.MOVE_POS, "x": 4, "y": 5, "seq": 1, "steps": [[0, 0]] * 17},
+            {"type": protocol.MOVE_POS, "x": True, "y": 5, "seq": 1},
+        ):
+            with self.assertRaises(protocol.ProtocolError):
+                protocol.parse_packet(protocol.encode_packet(bad), protocol.ALLOWED_CLIENT_TYPES)
+
+        # Valid extended SHOOT with x, y, target_unit_id
+        shoot_ok = protocol.encode_packet(
+            {"type": "SHOOT", "direction": "RIGHT", "x": 10, "y": 12, "target_unit_id": 42}
+        )
+        parsed_shoot = protocol.parse_packet(shoot_ok, protocol.ALLOWED_CLIENT_TYPES)
+        self.assertEqual(parsed_shoot["target_unit_id"], 42)
+
+        # Invalid extended SHOOT cases
+        for bad_s in (
+            {"type": "SHOOT", "direction": "RIGHT", "x": -1, "y": 5},
+            {"type": "SHOOT", "direction": "RIGHT", "target_unit_id": -3},
+            {"type": "SHOOT", "direction": "RIGHT", "target_unit_id": True},
+        ):
+            with self.assertRaises(protocol.ProtocolError):
+                protocol.parse_packet(protocol.encode_packet(bad_s), protocol.ALLOWED_CLIENT_TYPES)
+
+    def test_move_pos_bfs_bridging_stale_drop_and_anti_wallhack_both_engines(self) -> None:
+        # 1. MazeMatch (Tiles Coloring)
+        m_settings = protocol.validate_lobby_settings(
+            {"gamemode": protocol.MODE_TILES, "grid_size": 20, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120}
+        )
+        m_players = [
+            {"player_id": "p1", "username": "Alice", "slot": 0},
+            {"player_id": "p2", "username": "Bob", "slot": 1},
+        ]
+        m = maze_engine.MazeMatch(m_settings, m_players, seed=55, countdown_sec=0.0)
+        p1 = m._players_by_id["p1"]
+        # Carve an open 4-tile horizontal corridor from (2, 2) -> (6, 2) and place p1 at (2, 2)
+        p1.x, p1.y = 2, 2
+        for x in range(2, 6):
+            m.walls[2][x] &= ~protocol.WALL_RIGHT
+            m.walls[2][x + 1] &= ~protocol.WALL_LEFT
+        m.painted.clear()
+        m.painted[(2, 2)] = p1.slot
+        # Place a fruit at intermediate tile (4, 2) to verify dropped-packet BFS collects it
+        m.fruits[(4, 2)] = 999
+
+        t0 = m.play_start_time + 0.1
+        # Simulate dropped UDP packets: client jumps straight to (6, 2) without intermediate steps!
+        evs = m.apply_move_pos("p1", 6, 2, seq=10, steps=None, now=t0)
+        self.assertEqual((p1.x, p1.y), (6, 2))
+        self.assertEqual(p1.last_move_seq, 10)
+        # All 4 intermediate tiles (3,2), (4,2), (5,2), (6,2) painted with zero gaps, and fruit at (4,2) collected!
+        for x in (3, 4, 5, 6):
+            self.assertEqual(m.painted.get((x, 2)), p1.slot, f"Tile ({x}, 2) left unpainted during BFS bridge")
+        self.assertNotIn((4, 2), m.fruits)
+        self.assertTrue(any(e.get("kind") == "FRUIT_COLLECTED" for e in evs))
+
+        # Stale seq <= 10 is dropped immediately
+        self.assertEqual(m.apply_move_pos("p1", 5, 2, seq=9, now=t0 + 0.05), [])
+        self.assertEqual((p1.x, p1.y), (6, 2))
+
+        # Anti-wallhack: set WALL_DOWN on (6, 2) and attempt 1-tile step to (6, 3) -> rejected!
+        m.walls[2][6] |= protocol.WALL_DOWN
+        m.walls[3][6] |= protocol.WALL_UP
+        self.assertEqual(m.apply_move_pos("p1", 6, 3, seq=11, steps=[[6, 3]], now=t0 + 0.1), [])
+        self.assertEqual((p1.x, p1.y), (6, 2))
+        self.assertEqual(p1.last_move_seq, 11)
+
+        # Anti-teleport: jump > 12 tiles away -> rejected!
+        self.assertEqual(m.apply_move_pos("p1", 19, 19, seq=12, now=t0 + 0.15), [])
+        self.assertEqual((p1.x, p1.y), (6, 2))
+
+        # 2. GroundDefenseMatch: dropped packet bridges ally blue tiles and collects red coin with zero gaps
+        gd_settings = protocol.validate_lobby_settings(
+            {
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 35,
+                "density_mode": protocol.DENSITY_SPARSE,
+                "gd_difficulty": protocol.GD_DIFF_EASY,
+                "gd_neutral_pois": 4,
+            }
+        )
+        gd = ground_defense_engine.GroundDefenseMatch(gd_settings, [m_players[0]], seed=55, countdown_sec=0.0)
+        gp1 = gd._players_by_id["p1"]
+        # Ensure clean 4-tile horizontal corridor right of gp1
+        bx, by = 10, 10
+        gp1.x, gp1.y = bx, by
+        gd.ally_tiles.add((bx, by))
+        for x in range(bx, bx + 4):
+            gd.walls[by][x] &= ~protocol.WALL_RIGHT
+            gd.walls[by][x + 1] &= ~protocol.WALL_LEFT
+            gd.enemy_tiles.discard((x + 1, by))
+            gd._poi_by_tile.pop((x + 1, by), None)
+        gd._rebuild_neighbors()
+        gd.red_coins[(bx + 2, by)] = 777
+        before_red = gp1.red_coins
+
+        gt0 = gd.play_start_time + 0.1
+        gd_evs = gd.apply_move_pos("p1", bx + 4, by, seq=5, steps=None, now=gt0)
+        self.assertEqual((gp1.x, gp1.y), (bx + 4, by))
+        for x in range(bx + 1, bx + 5):
+            self.assertIn((x, by), gd.ally_tiles, f"GD ally supply line gap at ({x}, {by})")
+        self.assertEqual(gp1.red_coins, before_red + 1)
+        self.assertTrue(any(e.get("kind") == "RED_COIN_COLLECTED" for e in gd_evs))
+
+    def test_favor_the_shooter_hit_assist_and_wall_rejection(self) -> None:
+        gd_settings = protocol.validate_lobby_settings(
+            {
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 35,
+                "density_mode": protocol.DENSITY_SPARSE,
+                "gd_difficulty": protocol.GD_DIFF_EASY,
+                "gd_neutral_pois": 4,
+            }
+        )
+        players = [{"player_id": "p1", "username": "Alice", "slot": 0}]
+        gd = ground_defense_engine.GroundDefenseMatch(gd_settings, players, seed=12, countdown_sec=0.0)
+        p1 = gd._players_by_id["p1"]
+        gd.units.clear()
+
+        # Clear an open 12x6 arena around (10, 10)
+        for y in range(8, 14):
+            for x in range(10, 22):
+                gd.walls[y][x] = 0
+                gd.enemy_tiles.discard((x, y))
+        p1.x, p1.y = 10, 10
+
+        # Case 1a: Straight-line lag-compensated hit (perp == 0, valid open-wall shooter origin shift <= 2 steps) works!
+        u_straight = gd._spawn_unit(team="ENEMY", x=15, y=10, level=1, role="ATTACKER", source="poi")
+        t0 = gd.play_start_time + 0.2
+        evs_hit = gd.apply_shoot(
+            "p1", direction="RIGHT", now=t0, shooter_x=11, shooter_y=10, target_unit_id=u_straight.uid
+        )
+        self.assertEqual(len(evs_hit), 1)
+        self.assertEqual(evs_hit[0]["hit"], "enemy_unit")
+        self.assertEqual((evs_hit[0]["x0"], evs_hit[0]["y0"]), (11, 10))
+        self.assertEqual((evs_hit[0]["x1"], evs_hit[0]["y1"]), (15, 10))
+        self.assertNotIn(u_straight, gd.units)
+        self.assertEqual(p1.kills, 1)
+
+        # Case 1b: Straight-line Favor-the-Shooter along exact cardinal ray (along == 0, perp == 0) still works!
+        p1.reload_cd = 0.0
+        u_origin = gd._spawn_unit(team="ENEMY", x=10, y=10, level=1, role="ATTACKER", source="poi")
+        evs_origin = gd.apply_shoot(
+            "p1", direction="RIGHT", now=t0 + 0.15, shooter_x=10, shooter_y=10, target_unit_id=u_origin.uid
+        )
+        self.assertEqual(len(evs_origin), 1)
+        self.assertEqual(evs_origin[0]["hit"], "enemy_unit")
+        self.assertEqual((evs_origin[0]["x1"], evs_origin[0]["y1"]), (10, 10))
+        self.assertNotIn(u_origin, gd.units)
+        self.assertEqual(p1.kills, 2)
+
+        # Case 2: Any diagonal / off-axis target (perp >= 1, even with open tiles next to the ray) MUST be rejected!
+        for idx, (ux, uy) in enumerate(((14, 11), (11, 11), (12, 12))):
+            p1.reload_cd = 0.0
+            u_off = gd._spawn_unit(team="ENEMY", x=ux, y=uy, level=1, role="ATTACKER", source="poi")
+            evs_off = gd.apply_shoot(
+                "p1",
+                direction="RIGHT",
+                now=t0 + 0.30 + idx * 0.15,
+                shooter_x=10,
+                shooter_y=10,
+                target_unit_id=u_off.uid,
+            )
+            self.assertIsNone(evs_off[0]["hit"], f"Off-axis target at ({ux}, {uy}) must NOT be hit")
+            self.assertIn(u_off, gd.units)
+            self.assertEqual(u_off.level, 1)
+        self.assertEqual(p1.kills, 2)
+        gd.units.clear()
+
+        # Case 3: Wall-blocked straight target (perp == 0 behind solid wall at x=11|12) MUST be rejected,
+        # even if client attempts to override shooter_x across the wall!
+        for y in range(8, 14):
+            gd.walls[y][11] |= protocol.WALL_RIGHT
+            gd.walls[y][12] |= protocol.WALL_LEFT
+        u_wall = gd._spawn_unit(team="ENEMY", x=13, y=10, level=1, role="ATTACKER", source="poi")
+
+        p1.reload_cd = 0.0
+        evs_wall = gd.apply_shoot(
+            "p1", direction="RIGHT", now=t0 + 0.80, shooter_x=10, shooter_y=10, target_unit_id=u_wall.uid
+        )
+        self.assertIsNone(evs_wall[0]["hit"])
+        self.assertIn(u_wall, gd.units)
+        self.assertEqual(u_wall.level, 1)
+
+        p1.reload_cd = 0.0
+        evs_wall_spoof = gd.apply_shoot(
+            "p1", direction="RIGHT", now=t0 + 0.95, shooter_x=12, shooter_y=10, target_unit_id=u_wall.uid
+        )
+        self.assertIsNone(evs_wall_spoof[0]["hit"])
+        self.assertEqual((evs_wall_spoof[0]["x0"], evs_wall_spoof[0]["y0"]), (10, 10))
+        self.assertIn(u_wall, gd.units)
+        self.assertEqual(u_wall.level, 1)
+        gd.units.clear()
+
+        # Case 4: Straight target out of max range (along == 9 > 8) MUST be rejected!
+        p1.reload_cd = 0.0
+        for y in range(8, 14):
+            gd.walls[y][11] &= ~protocol.WALL_RIGHT
+            gd.walls[y][12] &= ~protocol.WALL_LEFT
+        u_far = gd._spawn_unit(team="ENEMY", x=19, y=10, level=1, role="ATTACKER", source="poi")
+        evs_far = gd.apply_shoot(
+            "p1", direction="RIGHT", now=t0 + 1.10, shooter_x=10, shooter_y=10, target_unit_id=u_far.uid
+        )
+        self.assertIsNone(evs_far[0]["hit"])
+        self.assertIn(u_far, gd.units)
+        self.assertEqual(u_far.level, 1)
+
+        # Case 5: Anti-wall-bending — player aims RIGHT directly into a solid wall at distance 0;
+        # enemy tucked diagonally around the open corner at (11, 11) MUST NOT be hit!
+        p1.reload_cd = 0.0
+        gd.walls[10][10] |= protocol.WALL_RIGHT
+        gd.walls[10][11] |= protocol.WALL_LEFT
+        u_corner = gd._spawn_unit(team="ENEMY", x=11, y=11, level=1, role="ATTACKER", source="poi")
+        evs_corner = gd.apply_shoot(
+            "p1", direction="RIGHT", now=t0 + 1.25, shooter_x=10, shooter_y=10, target_unit_id=u_corner.uid
+        )
+        self.assertIsNone(evs_corner[0]["hit"])
+        self.assertIn(u_corner, gd.units)
+        self.assertEqual(u_corner.level, 1)
+
+    def test_move_pos_streaming_overlapping_unacked_steps_zero_backtrack(self) -> None:
+        """Regression test: overlapping unacked_steps under >150ms RTT must slice past current pos with zero backtrack."""
+        m_settings = protocol.validate_lobby_settings(
+            {"gamemode": protocol.MODE_TILES, "grid_size": 25, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120}
+        )
+        m_players = [
+            {"player_id": "p1", "username": "Alice", "slot": 0},
+            {"player_id": "p2", "username": "Bob", "slot": 1},
+        ]
+        m = maze_engine.MazeMatch(m_settings, m_players, seed=77, countdown_sec=0.0)
+        p1 = m._players_by_id["p1"]
+        p1.x, p1.y = 2, 5
+        for x in range(2, 13):
+            m.walls[5][x] &= ~protocol.WALL_RIGHT
+            m.walls[5][x + 1] &= ~protocol.WALL_LEFT
+
+        # Simulate 9 consecutive moves spaced 143ms apart where each MOVE_POS includes the full unacked trail
+        # (because RTT > 150ms hasn't acked earlier steps yet!).
+        trail: list[list[int]] = []
+        t = m.play_start_time + 0.1
+        prev_x = p1.x
+        for seq in range(1, 10):
+            target_x = 2 + seq
+            trail.append([target_x, 5])
+            m.apply_move_pos("p1", target_x, 5, seq=seq, steps=list(trail), now=t)
+            self.assertEqual((p1.x, p1.y), (target_x, 5), f"Step {seq} backtracked or stalled at ({p1.x}, {p1.y})")
+            self.assertGreater(p1.x, prev_x)
+            prev_x = p1.x
+            t += 0.143
+        self.assertGreater(p1.move_tokens, 5.0, "Token bucket should not drain from replaying already-walked steps")
+
+    def test_dual_datachannel_routing_and_ice_gathering_before_answer(self) -> None:
+        # 1. Host & Client dual DataChannel routing: FAST_CHANNEL_TYPES -> rtc_fast_dc, reliable cmds -> rtc_dc
+        class _DummyDC:
+            def __init__(self, label: str) -> None:
+                self.label = label
+                self.readyState = "open"
+                self.sent: list[str] = []
+
+            def send(self, raw: str) -> None:
+                self.sent.append(raw)
+
+            def close(self) -> None:
+                self.readyState = "closed"
+
+        class _DummyWS:
+            def __init__(self) -> None:
+                self.sent: list[str] = []
+
+            async def send(self, raw: str) -> None:
+                self.sent.append(raw)
+
+            async def close(self) -> None:
+                pass
+
+        # Client routing test
+        cli = net_client.GameClient()
+        fast_dc = _DummyDC("maze-fast")
+        rel_dc = _DummyDC("maze-battle")
+        cli._rtc_dc = rel_dc
+        cli._rtc_fast_dc = fast_dc
+        cli._update_transport_mode()
+        self.assertEqual(cli.transport_mode, "P2P-UDP")
+
+        self.assertEqual(cli._route_outgoing_msg(protocol.encode_packet({"type": protocol.MOVE_POS, "x": 1, "y": 2, "seq": 1})), "fast")
+        self.assertEqual(cli._route_outgoing_msg(protocol.encode_packet({"type": protocol.PING, "t": 1.0})), "fast")
+        self.assertEqual(cli._route_outgoing_msg(protocol.encode_packet({"type": "SHOOT", "direction": "RIGHT"})), "reliable")
+        self.assertEqual(cli._route_outgoing_msg(protocol.encode_packet({"type": "BUY_ALLY_UNIT"})), "reliable")
+        self.assertEqual(cli._route_outgoing_msg(protocol.encode_packet({"type": protocol.RTC_ICE, "candidate": "c"})), "ws")
+        self.assertEqual(len(fast_dc.sent), 2)
+        self.assertEqual(len(rel_dc.sent), 2)
+
+        # Closing fast_dc downgrades to "P2P" and falls back cleanly to reliable dc
+        fast_dc.close()
+        cli._update_transport_mode()
+        self.assertEqual(cli.transport_mode, "P2P")
+        self.assertEqual(cli._route_outgoing_msg(protocol.encode_packet({"type": protocol.MOVE_POS, "x": 2, "y": 2, "seq": 2})), "reliable")
+
+        # Host routing test
+        host = net_host.GameHostServer("Alice", use_tunnel=False, match_factory=None)
+        h_ws: Any = _DummyWS()
+        h_fast = _DummyDC("maze-fast")
+        h_rel = _DummyDC("maze-battle")
+        sess = net_host._ClientSession(
+            ws=h_ws, player_id="p2", username="Bob", slot=1, is_host=False, rtc_dc=h_rel, rtc_fast_dc=h_fast
+        )
+        host._clients[h_ws] = sess
+
+        host._broadcast_json({"type": "STATE_UPDATE", "players": []})
+        host._broadcast_json({"type": "GAME_OVER", "leaderboard": []})
+        asyncio.run(host._send_session_json(sess, {"type": protocol.PONG, "t": 1.0}))
+        asyncio.run(host._send_session_json(sess, protocol.make_error_packet("FORBIDDEN", "no")))
+
+        self.assertEqual([json.loads(s)["type"] for s in h_fast.sent], ["PONG"])
+        self.assertEqual([json.loads(s)["type"] for s in h_rel.sent], ["STATE_UPDATE", "GAME_OVER", "ERROR"])
+
+        # 2. Verify host ICE gathering waits for "complete" BEFORE emitting RTC_ANSWER and passes both STUN servers
+        seen_stun_urls: list[Any] = []
+        answer_sent_at_state: list[str] = []
+
+        class _AsyncGatherPC:
+            def __init__(self, configuration: Any = None) -> None:
+                self.iceGatheringState = "new"
+                self.localDescription: Any = None
+                self._handlers: dict[str, list[Any]] = {}
+
+            def on(self, event: str):
+                def _dec(fn):
+                    self._handlers.setdefault(event, []).append(fn)
+                    return fn
+                return _dec
+
+            async def setRemoteDescription(self, _desc: Any) -> None:
+                pass
+
+            async def createAnswer(self) -> Any:
+                return type("_Desc", (), {"sdp": "v=0\r\na=candidate:1 1 udp 1 1.2.3.4 5000 typ srflx\r\n", "type": "answer"})()
+
+            async def setLocalDescription(self, desc: Any) -> None:
+                self.localDescription = desc
+                self.iceGatheringState = "gathering"
+
+                async def _finish_gather() -> None:
+                    await asyncio.sleep(0.03)
+                    self.iceGatheringState = "complete"
+                    for fn in self._handlers.get("icegatheringstatechange", []):
+                        fn()
+
+                asyncio.create_task(_finish_gather())
+
+            async def close(self) -> None:
+                pass
+
+        class _RecordWS:
+            async def send(self, raw: str) -> None:
+                pkt = json.loads(raw)
+                if pkt.get("type") == protocol.RTC_ANSWER:
+                    answer_sent_at_state.append(sess2.rtc_pc.iceGatheringState)
+
+            async def close(self) -> None:
+                pass
+
+        r_ws: Any = _RecordWS()
+        sess2 = net_host._ClientSession(ws=r_ws, player_id="p3", username="Cara", slot=2, is_host=False)
+        host._clients[r_ws] = sess2
+
+        def _capture_ice_server(urls: Any) -> dict[str, Any]:
+            seen_stun_urls.append(urls)
+            return {"urls": urls}
+
+        with (
+            mock.patch.object(net_host, "HAS_WEBRTC", True),
+            mock.patch.object(net_host, "RTCPeerConnection", _AsyncGatherPC, create=True),
+            mock.patch.object(net_host, "RTCConfiguration", lambda **kw: kw, create=True),
+            mock.patch.object(net_host, "RTCIceServer", side_effect=_capture_ice_server, create=True),
+            mock.patch.object(net_host, "RTCSessionDescription", lambda **kw: kw, create=True),
+        ):
+            asyncio.run(host._handle_rtc_offer(sess2, "v=0\r\noffer", "offer"))
+
+        self.assertEqual(seen_stun_urls, list(net_host._WEBRTC_STUN_URLS))
+        self.assertEqual(answer_sent_at_state, ["complete"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -46,7 +46,7 @@ _WEBRTC_STUN_URLS = (
     "stun:stun.cloudflare.com:3478",
     "stun:stun.l.google.com:19302",
 )
-_WEBRTC_GATHER_TIMEOUT_SEC = 3.0
+_WEBRTC_GATHER_TIMEOUT_SEC = 2.5
 _MAX_PENDING_RTC_ICE = 64
 
 _ALLOWED_ORIGIN_RE = re.compile(
@@ -106,6 +106,7 @@ class _ClientSession:
     frame_count: int = 0
     rtc_pc: Any = None
     rtc_dc: Any = None
+    rtc_fast_dc: Any = None
     rtc_remote_desc_set: bool = False
     rtc_pending_ice: list[dict[str, Any]] = field(default_factory=list)
 
@@ -657,18 +658,25 @@ class GameHostServer:
         dc = session.rtc_dc
         return dc is not None and getattr(dc, "readyState", None) == "open"
 
+    def _session_fast_dc_open(self, session: _ClientSession) -> bool:
+        dc = session.rtc_fast_dc
+        return dc is not None and getattr(dc, "readyState", None) == "open"
+
     async def _close_session_rtc(self, session: _ClientSession) -> None:
         dc = session.rtc_dc
+        fast_dc = session.rtc_fast_dc
         pc = session.rtc_pc
         session.rtc_dc = None
+        session.rtc_fast_dc = None
         session.rtc_pc = None
         session.rtc_remote_desc_set = False
         session.rtc_pending_ice.clear()
-        if dc is not None:
-            try:
-                dc.close()
-            except Exception:
-                pass
+        for ch in (fast_dc, dc):
+            if ch is not None:
+                try:
+                    ch.close()
+                except Exception:
+                    pass
         if pc is not None:
             try:
                 await pc.close()
@@ -679,9 +687,16 @@ class GameHostServer:
         if not self._clients:
             return
         raw = protocol.encode_packet(payload)
+        is_fast = payload.get("type") in protocol.FAST_CHANNEL_TYPES
         local_sockets: list[ServerConnection] = []
         relay_cids: list[str] = []
         for ws, session in list(self._clients.items()):
+            if is_fast and self._session_fast_dc_open(session):
+                try:
+                    session.rtc_fast_dc.send(raw)
+                    continue
+                except Exception:
+                    session.rtc_fast_dc = None
             if self._session_dc_open(session):
                 try:
                     session.rtc_dc.send(raw)
@@ -709,6 +724,13 @@ class GameHostServer:
 
     async def _send_session_json(self, session: _ClientSession, payload: dict[str, Any]) -> None:
         raw = protocol.encode_packet(payload)
+        is_fast = payload.get("type") in protocol.FAST_CHANNEL_TYPES
+        if is_fast and self._session_fast_dc_open(session):
+            try:
+                session.rtc_fast_dc.send(raw)
+                return
+            except Exception:
+                session.rtc_fast_dc = None
         if self._session_dc_open(session):
             try:
                 session.rtc_dc.send(raw)
@@ -746,15 +768,18 @@ class GameHostServer:
             return
         # Close any prior peer connection while preserving any trickle ICE candidates that arrived early.
         prev_dc = session.rtc_dc
+        prev_fast_dc = session.rtc_fast_dc
         prev_pc = session.rtc_pc
         session.rtc_dc = None
+        session.rtc_fast_dc = None
         session.rtc_pc = None
         session.rtc_remote_desc_set = False
-        if prev_dc is not None:
-            try:
-                prev_dc.close()
-            except Exception:
-                pass
+        for ch in (prev_fast_dc, prev_dc):
+            if ch is not None:
+                try:
+                    ch.close()
+                except Exception:
+                    pass
         if prev_pc is not None:
             try:
                 await prev_pc.close()
@@ -763,26 +788,38 @@ class GameHostServer:
 
         pc: Any = None
         try:
-            config = RTCConfiguration(iceServers=[RTCIceServer(urls=list(_WEBRTC_STUN_URLS))])
+            config = RTCConfiguration(iceServers=[RTCIceServer(urls=u) for u in _WEBRTC_STUN_URLS])
             pc = RTCPeerConnection(configuration=config)
             session.rtc_pc = pc
 
             @pc.on("datachannel")
             def _on_datachannel(channel: Any) -> None:
-                if getattr(channel, "label", "") != "maze-battle":
+                label = getattr(channel, "label", "")
+                if label not in ("maze-battle", "maze-fast"):
                     return
+                is_fast_ch = label == "maze-fast"
                 if getattr(channel, "readyState", None) == "open":
-                    session.rtc_dc = channel
+                    if is_fast_ch:
+                        session.rtc_fast_dc = channel
+                    else:
+                        session.rtc_dc = channel
 
                 @channel.on("open")
                 def _on_open() -> None:
                     if self._clients.get(session.ws) is session and session.rtc_pc is pc:
-                        session.rtc_dc = channel
+                        if is_fast_ch:
+                            session.rtc_fast_dc = channel
+                        else:
+                            session.rtc_dc = channel
 
                 @channel.on("close")
                 def _on_close() -> None:
-                    if session.rtc_dc is channel:
-                        session.rtc_dc = None
+                    if is_fast_ch:
+                        if session.rtc_fast_dc is channel:
+                            session.rtc_fast_dc = None
+                    else:
+                        if session.rtc_dc is channel:
+                            session.rtc_dc = None
 
                 @channel.on("message")
                 def _on_message(message: str | bytes) -> None:
@@ -794,6 +831,7 @@ class GameHostServer:
                 if getattr(pc, "connectionState", "") in ("failed", "closed", "disconnected"):
                     if session.rtc_pc is pc:
                         session.rtc_dc = None
+                        session.rtc_fast_dc = None
 
             await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=sdp_type or "offer"))
             if self._stopping or self._clients.get(session.ws) is not session or session.rtc_pc is not pc:
@@ -806,17 +844,17 @@ class GameHostServer:
             for ice_pkt in pending_ice:
                 await self._handle_rtc_ice(session, ice_pkt)
 
+            gathered = asyncio.Event()
+
+            @pc.on("icegatheringstatechange")
+            def _on_gather() -> None:
+                if getattr(pc, "iceGatheringState", "") == "complete":
+                    gathered.set()
+
             answer = await pc.createAnswer()
             await pc.setLocalDescription(answer)
 
             if getattr(pc, "iceGatheringState", "complete") != "complete":
-                gathered = asyncio.Event()
-
-                @pc.on("icegatheringstatechange")
-                def _on_gather() -> None:
-                    if getattr(pc, "iceGatheringState", "") == "complete":
-                        gathered.set()
-
                 try:
                     await asyncio.wait_for(gathered.wait(), timeout=_WEBRTC_GATHER_TIMEOUT_SEC)
                 except asyncio.TimeoutError:
@@ -1124,6 +1162,31 @@ class GameHostServer:
                 self._finish_active_match(broadcast_game_over=True)
             return
 
+        if pkt_type == protocol.MOVE_POS:
+            if self.state != "IN_GAME" or self.match is None or self.match.finished:
+                return
+            if not hasattr(self.match, "apply_move_pos"):
+                return
+            p_map = getattr(self.match, "_players_by_id", None)
+            p_obj = p_map.get(session.player_id) if isinstance(p_map, dict) else None
+            before_xy = (p_obj.x, p_obj.y) if p_obj is not None else None
+            before_seq = getattr(p_obj, "last_move_seq", 0) if p_obj is not None else 0
+            events = self.match.apply_move_pos(
+                session.player_id,
+                pkt["x"],
+                pkt["y"],
+                pkt["seq"],
+                steps=pkt.get("steps"),
+            )
+            after_xy = (p_obj.x, p_obj.y) if p_obj is not None else object()
+            after_seq = getattr(p_obj, "last_move_seq", 0) if p_obj is not None else 0
+            finished = self.match is not None and self.match.finished
+            if events or before_xy != after_xy or before_seq != after_seq or finished:
+                self._mark_state_dirty(events, force=finished)
+            if finished:
+                self._finish_active_match(broadcast_game_over=True)
+            return
+
         if pkt_type == "AIM":
             if self.state != "IN_GAME" or self.match is None or self.match.finished:
                 return
@@ -1136,7 +1199,16 @@ class GameHostServer:
             if self.state != "IN_GAME" or self.match is None or self.match.finished:
                 return
             if hasattr(self.match, "apply_shoot"):
-                events = self.match.apply_shoot(session.player_id, pkt.get("direction"))
+                try:
+                    events = self.match.apply_shoot(
+                        session.player_id,
+                        pkt.get("direction"),
+                        shooter_x=pkt.get("x"),
+                        shooter_y=pkt.get("y"),
+                        target_unit_id=pkt.get("target_unit_id"),
+                    )
+                except TypeError:
+                    events = self.match.apply_shoot(session.player_id, pkt.get("direction"))
                 finished = self.match is not None and self.match.finished
                 if events or finished:
                     self._mark_state_dirty(events, force=finished)

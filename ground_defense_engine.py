@@ -1301,44 +1301,60 @@ class GroundDefenseMatch:
             self._check_end_conditions()
         return True
 
-    def apply_move(
+    def _can_step(self, x1: int, y1: int, x2: int, y2: int) -> bool:
+        if not (0 <= x2 < self.width and 0 <= y2 < self.height):
+            return False
+        dx = x2 - x1
+        dy = y2 - y1
+        if abs(dx) + abs(dy) != 1:
+            return False
+        mask = self.walls[y1][x1]
+        if dx == 1:
+            return (mask & protocol.WALL_RIGHT) == 0
+        if dx == -1:
+            return (mask & protocol.WALL_LEFT) == 0
+        if dy == 1:
+            return (mask & protocol.WALL_DOWN) == 0
+        return (mask & protocol.WALL_UP) == 0
+
+    def _bfs_bridge_path(
         self,
-        player_id: str,
-        direction: str,
-        now: float | None = None,
-        enforce_cooldown: bool = False,
-        seq: int | None = None,
-    ) -> list[dict[str, Any]]:
-        player = self._players_by_id.get(player_id)
-        if player is not None and isinstance(seq, int) and not isinstance(seq, bool) and seq > 0:
-            if seq <= player.last_move_seq:
-                return []
-            player.last_move_seq = seq
-        if self.finished:
+        start: tuple[int, int],
+        goal: tuple[int, int],
+        max_dist: int = 12,
+    ) -> list[tuple[int, int]] | None:
+        if start == goal:
             return []
-        self._sync_clock(now)
-        if self._countdown_remaining() > 0.0:
-            return []
+        parent: dict[tuple[int, int], tuple[int, int] | None] = {start: None}
+        q: deque[tuple[int, int, int]] = deque([(start[0], start[1], 0)])
+        while q:
+            cx, cy, d = q.popleft()
+            if d >= max_dist:
+                continue
+            mask = self.walls[cy][cx]
+            for dx, dy, bit, opp_bit in _STEP_BITS:
+                if mask & bit:
+                    continue
+                nx, ny = cx + dx, cy + dy
+                if (
+                    0 <= nx < self.width
+                    and 0 <= ny < self.height
+                    and not (self.walls[ny][nx] & opp_bit)
+                    and (nx, ny) not in parent
+                ):
+                    parent[(nx, ny)] = (cx, cy)
+                    if (nx, ny) == goal:
+                        path: list[tuple[int, int]] = []
+                        cur: tuple[int, int] | None = goal
+                        while cur is not None and cur != start:
+                            path.append(cur)
+                            cur = parent[cur]
+                        path.reverse()
+                        return path
+                    q.append((nx, ny, d + 1))
+        return None
 
-        delta = protocol.DIRECTIONS.get(direction)
-        if player is None or delta is None or player.knocked_out:
-            return []
-
-        nx = player.x + delta[0]
-        ny = player.y + delta[1]
-        wall_bit = protocol.DIR_WALL_BITS.get(direction, 0)
-        if not (0 <= nx < self.width and 0 <= ny < self.height) or (self.walls[player.y][player.x] & wall_bit) != 0:
-            return []
-
-        if enforce_cooldown:
-            if player.last_move_at is not None:
-                dt = max(0.0, self._last_now - player.last_move_at)
-                player.move_tokens = min(6.0, player.move_tokens + dt * 15.0)
-            player.last_move_at = self._last_now
-            if player.move_tokens < 1.0:
-                return []
-            player.move_tokens -= 1.0
-
+    def _apply_step_effects(self, player: GDPlayerState, nx: int, ny: int) -> list[dict[str, Any]]:
         player.x, player.y = nx, ny
         pos = (nx, ny)
         events: list[dict[str, Any]] = []
@@ -1388,6 +1404,119 @@ class GroundDefenseMatch:
 
         return events
 
+    def apply_move(
+        self,
+        player_id: str,
+        direction: str,
+        now: float | None = None,
+        enforce_cooldown: bool = False,
+        seq: int | None = None,
+    ) -> list[dict[str, Any]]:
+        player = self._players_by_id.get(player_id)
+        if player is not None and isinstance(seq, int) and not isinstance(seq, bool) and seq > 0:
+            if seq <= player.last_move_seq:
+                return []
+            player.last_move_seq = seq
+        if self.finished:
+            return []
+        self._sync_clock(now)
+        if self._countdown_remaining() > 0.0:
+            return []
+
+        delta = protocol.DIRECTIONS.get(direction)
+        if player is None or delta is None or player.knocked_out:
+            return []
+
+        nx = player.x + delta[0]
+        ny = player.y + delta[1]
+        if not self._can_step(player.x, player.y, nx, ny):
+            return []
+
+        if enforce_cooldown:
+            if player.last_move_at is not None:
+                dt = max(0.0, self._last_now - player.last_move_at)
+                player.move_tokens = min(6.0, player.move_tokens + dt * 15.0)
+            player.last_move_at = self._last_now
+            if player.move_tokens < 1.0:
+                return []
+            player.move_tokens -= 1.0
+
+        return self._apply_step_effects(player, nx, ny)
+
+    def apply_move_pos(
+        self,
+        player_id: str,
+        x: int,
+        y: int,
+        seq: int,
+        steps: list[list[int]] | None = None,
+        now: float | None = None,
+    ) -> list[dict[str, Any]]:
+        player = self._players_by_id.get(player_id)
+        if player is None or not isinstance(seq, int) or isinstance(seq, bool) or seq <= 0:
+            return []
+        if seq <= player.last_move_seq:
+            return []
+        player.last_move_seq = seq
+
+        if self.finished:
+            return []
+        self._sync_clock(now)
+        if self._countdown_remaining() > 0.0 or player.knocked_out:
+            return []
+        if not (0 <= x < self.width and 0 <= y < self.height):
+            return []
+
+        raw_steps: list[tuple[int, int]] = []
+        if steps:
+            for pair in steps[:16]:
+                if len(pair) == 2:
+                    sx, sy = int(pair[0]), int(pair[1])
+                    if 0 <= sx < self.width and 0 <= sy < self.height:
+                        if not raw_steps or raw_steps[-1] != (sx, sy):
+                            raw_steps.append((sx, sy))
+        if not raw_steps or raw_steps[-1] != (x, y):
+            raw_steps.append((x, y))
+
+        cur = (player.x, player.y)
+        for idx in range(len(raw_steps) - 1, -1, -1):
+            if raw_steps[idx] == cur:
+                raw_steps = raw_steps[idx + 1:]
+                break
+        if not raw_steps:
+            return []
+
+        fx, fy = raw_steps[0]
+        if not self._can_step(player.x, player.y, fx, fy):
+            manhattan = abs(fx - player.x) + abs(fy - player.y)
+            if manhattan <= 1:
+                return []
+            bridge = self._bfs_bridge_path((player.x, player.y), (fx, fy), max_dist=12)
+            if bridge is None:
+                return []
+            raw_steps = bridge + raw_steps[1:]
+
+        if player.last_move_at is None:
+            player.move_tokens = max(player.move_tokens, 16.0)
+        else:
+            dt = max(0.0, self._last_now - player.last_move_at)
+            player.move_tokens = min(16.0, player.move_tokens + dt * 20.0)
+        player.last_move_at = self._last_now
+
+        events: list[dict[str, Any]] = []
+        for tx, ty in raw_steps:
+            if (tx, ty) == (player.x, player.y):
+                continue
+            if not self._can_step(player.x, player.y, tx, ty):
+                break
+            if player.move_tokens < 1.0:
+                break
+            player.move_tokens -= 1.0
+            events.extend(self._apply_step_effects(player, tx, ty))
+            if self.finished or player.knocked_out:
+                break
+        return events
+
     def apply_aim(self, player_id: str, direction: str) -> bool:
         if self.finished or direction not in protocol.DIRECTIONS:
             return False
@@ -1402,6 +1531,9 @@ class GroundDefenseMatch:
         player_id: str,
         direction: str | None = None,
         now: float | None = None,
+        shooter_x: int | None = None,
+        shooter_y: int | None = None,
+        target_unit_id: int | None = None,
     ) -> list[dict[str, Any]]:
         if self.finished:
             return []
@@ -1411,7 +1543,21 @@ class GroundDefenseMatch:
         player = self._players_by_id.get(player_id)
         if player is None or player.knocked_out or player.reload_cd > 0.0:
             return []
-        if (player.x, player.y) in self.enemy_tiles:
+
+        origin_x, origin_y = player.x, player.y
+        if (
+            isinstance(shooter_x, int)
+            and not isinstance(shooter_x, bool)
+            and isinstance(shooter_y, int)
+            and not isinstance(shooter_y, bool)
+            and 0 <= shooter_x < self.width
+            and 0 <= shooter_y < self.height
+            and (shooter_x, shooter_y) != (player.x, player.y)
+        ):
+            if self._bfs_bridge_path((player.x, player.y), (shooter_x, shooter_y), max_dist=2) is not None:
+                origin_x, origin_y = shooter_x, shooter_y
+
+        if (origin_x, origin_y) in self.enemy_tiles:
             return []
 
         if direction is not None:
@@ -1422,8 +1568,15 @@ class GroundDefenseMatch:
         player.reload_cd = 0.10
         dx, dy = protocol.DIRECTIONS[player.aim_dir]
         wall_bit = protocol.DIR_WALL_BITS[player.aim_dir]
-        cx, cy = player.x, player.y
+        opp_wall_bit = {
+            protocol.WALL_UP: protocol.WALL_DOWN,
+            protocol.WALL_DOWN: protocol.WALL_UP,
+            protocol.WALL_LEFT: protocol.WALL_RIGHT,
+            protocol.WALL_RIGHT: protocol.WALL_LEFT,
+        }[wall_bit]
+        cx, cy = origin_x, origin_y
         hit_kind: str | None = None
+        ray_reached_steps = 0
 
         # Index enemy units by tile for fast lookup
         enemy_by_pos: dict[tuple[int, int], list[AIUnit]] = {}
@@ -1437,7 +1590,10 @@ class GroundDefenseMatch:
             nx, ny = cx + dx, cy + dy
             if not (0 <= nx < self.width and 0 <= ny < self.height):
                 break
+            if self.walls[ny][nx] & opp_wall_bit:
+                break
             cx, cy = nx, ny
+            ray_reached_steps += 1
             pos = (cx, cy)
 
             # Priority 1: Enemy AI unit
@@ -1468,12 +1624,34 @@ class GroundDefenseMatch:
                 hit_kind = "enemy_tile"
                 break
 
+        # Favor-the-Shooter assist: strictly straight-line along the exact cardinal laser ray (perp == 0, no diagonal/off-axis hits).
+        if (
+            hit_kind is None
+            and isinstance(target_unit_id, int)
+            and not isinstance(target_unit_id, bool)
+            and target_unit_id >= 0
+        ):
+            target = next((u for u in self.units if u.team == "ENEMY" and u.uid == target_unit_id), None)
+            if target is not None:
+                rx = target.x - origin_x
+                ry = target.y - origin_y
+                along = rx * dx + ry * dy
+                perp = abs(rx * dy - ry * dx)
+                if perp == 0 and 0 <= along <= ray_reached_steps:
+                    target.level -= 1
+                    if target.level <= 0 and target in self.units:
+                        self.units.remove(target)
+                        player.kills += 1
+                        player.yellow_coins += 5.0
+                    hit_kind = "enemy_unit"
+                    cx, cy = target.x, target.y
+
         return [
             {
                 "kind": "LASER_FIRED",
                 "player_id": player.player_id,
-                "x0": player.x,
-                "y0": player.y,
+                "x0": origin_x,
+                "y0": origin_y,
                 "x1": cx,
                 "y1": cy,
                 "hit": hit_kind,

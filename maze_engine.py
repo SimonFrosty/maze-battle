@@ -716,48 +716,55 @@ class MazeMatch:
         self.waves_spawned += 1
         return events
 
-    def apply_move(
+    def _can_step(self, x1: int, y1: int, x2: int, y2: int) -> bool:
+        if not (0 <= x2 < self.width and 0 <= y2 < self.height):
+            return False
+        dx = x2 - x1
+        dy = y2 - y1
+        if abs(dx) + abs(dy) != 1:
+            return False
+        mask = self.walls[y1][x1]
+        if dx == 1:
+            return (mask & protocol.WALL_RIGHT) == 0
+        if dx == -1:
+            return (mask & protocol.WALL_LEFT) == 0
+        if dy == 1:
+            return (mask & protocol.WALL_DOWN) == 0
+        return (mask & protocol.WALL_UP) == 0
+
+    def _bfs_bridge_path(
         self,
-        player_id: str,
-        direction: str,
-        now: float | None = None,
-        enforce_cooldown: bool = False,
-        seq: int | None = None,
-    ) -> list[dict[str, Any]]:
-        player = self._players_by_id.get(player_id)
-        if player is not None and isinstance(seq, int) and not isinstance(seq, bool) and seq > 0:
-            if seq <= player.last_move_seq:
-                return []
-            player.last_move_seq = seq
-        if self.finished:
+        start: tuple[int, int],
+        goal: tuple[int, int],
+        max_dist: int = 12,
+    ) -> list[tuple[int, int]] | None:
+        if start == goal:
             return []
-        self._sync_clock(now)
-        if self._countdown_remaining() > 0.0:
-            return []
-        if self._remaining_sec() <= 0.0:
-            self.finished = True
-            self.finish_reason = "TIME_UP"
-            return []
+        parent: dict[tuple[int, int], tuple[int, int] | None] = {start: None}
+        q: deque[tuple[int, int, int]] = deque([(start[0], start[1], 0)])
+        while q:
+            cx, cy, d = q.popleft()
+            if d >= max_dist:
+                continue
+            mask = self.walls[cy][cx]
+            for dx, dy, bit, _ in _STEP_BITS:
+                if mask & bit:
+                    continue
+                nx, ny = cx + dx, cy + dy
+                if 0 <= nx < self.width and 0 <= ny < self.height and (nx, ny) not in parent:
+                    parent[(nx, ny)] = (cx, cy)
+                    if (nx, ny) == goal:
+                        path: list[tuple[int, int]] = []
+                        cur: tuple[int, int] | None = goal
+                        while cur is not None and cur != start:
+                            path.append(cur)
+                            cur = parent[cur]
+                        path.reverse()
+                        return path
+                    q.append((nx, ny, d + 1))
+        return None
 
-        delta = protocol.DIRECTIONS.get(direction)
-        if player is None or delta is None or player.escaped:
-            return []
-
-        nx = player.x + delta[0]
-        ny = player.y + delta[1]
-        wall_bit = protocol.DIR_WALL_BITS.get(direction, 0)
-        if not (0 <= nx < self.width and 0 <= ny < self.height) or (self.walls[player.y][player.x] & wall_bit) != 0:
-            return []
-
-        if enforce_cooldown:
-            if player.last_move_at is not None:
-                dt = max(0.0, self._last_now - player.last_move_at)
-                player.move_tokens = min(6.0, player.move_tokens + dt * 15.0)
-            player.last_move_at = self._last_now
-            if player.move_tokens < 1.0:
-                return []
-            player.move_tokens -= 1.0
-
+    def _apply_step_effects(self, player: PlayerState, nx: int, ny: int) -> list[dict[str, Any]]:
         player.x = nx
         player.y = ny
         events: list[dict[str, Any]] = []
@@ -813,6 +820,129 @@ class MazeMatch:
                 )
 
         self._check_end_conditions()
+        return events
+
+    def apply_move(
+        self,
+        player_id: str,
+        direction: str,
+        now: float | None = None,
+        enforce_cooldown: bool = False,
+        seq: int | None = None,
+    ) -> list[dict[str, Any]]:
+        player = self._players_by_id.get(player_id)
+        if player is not None and isinstance(seq, int) and not isinstance(seq, bool) and seq > 0:
+            if seq <= player.last_move_seq:
+                return []
+            player.last_move_seq = seq
+        if self.finished:
+            return []
+        self._sync_clock(now)
+        if self._countdown_remaining() > 0.0:
+            return []
+        if self._remaining_sec() <= 0.0:
+            self.finished = True
+            self.finish_reason = "TIME_UP"
+            return []
+
+        delta = protocol.DIRECTIONS.get(direction)
+        if player is None or delta is None or player.escaped:
+            return []
+
+        nx = player.x + delta[0]
+        ny = player.y + delta[1]
+        if not self._can_step(player.x, player.y, nx, ny):
+            return []
+
+        if enforce_cooldown:
+            if player.last_move_at is not None:
+                dt = max(0.0, self._last_now - player.last_move_at)
+                player.move_tokens = min(6.0, player.move_tokens + dt * 15.0)
+            player.last_move_at = self._last_now
+            if player.move_tokens < 1.0:
+                return []
+            player.move_tokens -= 1.0
+
+        return self._apply_step_effects(player, nx, ny)
+
+    def apply_move_pos(
+        self,
+        player_id: str,
+        x: int,
+        y: int,
+        seq: int,
+        steps: list[list[int]] | None = None,
+        now: float | None = None,
+    ) -> list[dict[str, Any]]:
+        player = self._players_by_id.get(player_id)
+        if player is None or not isinstance(seq, int) or isinstance(seq, bool) or seq <= 0:
+            return []
+        if seq <= player.last_move_seq:
+            return []
+        player.last_move_seq = seq
+
+        if self.finished:
+            return []
+        self._sync_clock(now)
+        if self._countdown_remaining() > 0.0:
+            return []
+        if self._remaining_sec() <= 0.0:
+            self.finished = True
+            self.finish_reason = "TIME_UP"
+            return []
+        if player.escaped:
+            return []
+        if not (0 <= x < self.width and 0 <= y < self.height):
+            return []
+
+        raw_steps: list[tuple[int, int]] = []
+        if steps:
+            for pair in steps[:16]:
+                if len(pair) == 2:
+                    sx, sy = int(pair[0]), int(pair[1])
+                    if 0 <= sx < self.width and 0 <= sy < self.height:
+                        if not raw_steps or raw_steps[-1] != (sx, sy):
+                            raw_steps.append((sx, sy))
+        if not raw_steps or raw_steps[-1] != (x, y):
+            raw_steps.append((x, y))
+
+        cur = (player.x, player.y)
+        for idx in range(len(raw_steps) - 1, -1, -1):
+            if raw_steps[idx] == cur:
+                raw_steps = raw_steps[idx + 1:]
+                break
+        if not raw_steps:
+            return []
+
+        fx, fy = raw_steps[0]
+        if not self._can_step(player.x, player.y, fx, fy):
+            manhattan = abs(fx - player.x) + abs(fy - player.y)
+            if manhattan <= 1:
+                return []
+            bridge = self._bfs_bridge_path((player.x, player.y), (fx, fy), max_dist=12)
+            if bridge is None:
+                return []
+            raw_steps = bridge + raw_steps[1:]
+
+        if player.last_move_at is None:
+            player.move_tokens = max(player.move_tokens, 16.0)
+        else:
+            dt = max(0.0, self._last_now - player.last_move_at)
+            player.move_tokens = min(16.0, player.move_tokens + dt * 20.0)
+        player.last_move_at = self._last_now
+
+        events: list[dict[str, Any]] = []
+        for tx, ty in raw_steps:
+            if (tx, ty) == (player.x, player.y):
+                continue
+            if not self._can_step(player.x, player.y, tx, ty):
+                break
+            if player.move_tokens < 1.0:
+                break
+            player.move_tokens -= 1.0
+            events.extend(self._apply_step_effects(player, tx, ty))
+            if self.finished or player.escaped:
+                break
         return events
 
     def tick(self, now: float | None = None) -> list[dict[str, Any]]:

@@ -115,6 +115,7 @@ function makeEl(tag, id = "") {{
         arc() {{}}, fill() {{}}, stroke() {{}}, drawImage() {{}}, translate() {{}}, rotate() {{}},
         rect() {{}}, clip() {{}},
         createLinearGradient() {{ return {{ addColorStop() {{}} }}; }},
+        createRadialGradient() {{ return {{ addColorStop() {{}} }}; }},
         strokeText() {{}}, fillText() {{}}, measureText: (t) => ({{ width: String(t).length * 8 }}),
       }};
     }},
@@ -132,8 +133,16 @@ const localStorage = {{
 }};
 
 const _rootStyleProps = {{}};
+const documentListeners = {{}};
+let fakeHasFocus = true;
 const document = {{
   activeElement: null,
+  hidden: false,
+  hasFocus() {{ return fakeHasFocus; }},
+  addEventListener(evt, fn) {{
+    if (!documentListeners[evt]) documentListeners[evt] = [];
+    documentListeners[evt].push(fn);
+  }},
   documentElement: {{
     style: {{
       setProperty(k, v) {{ _rootStyleProps[String(k)] = String(v); }},
@@ -154,25 +163,54 @@ const windowListeners = {{}};
 const window = {{
   location: {{ protocol: "http:" }},
   devicePixelRatio: 1,
+  innerWidth: 1280,
+  innerHeight: 720,
   addEventListener(evt, fn) {{
     if (!windowListeners[evt]) windowListeners[evt] = [];
     windowListeners[evt].push(fn);
   }},
   getSelection: () => ({{ toString: () => "" }}),
 }};
-function dispatchWindowKey(code, key = "", repeat = false) {{
-  const evt = {{ code, key, repeat, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {{}} }};
+function dispatchWindowKey(code, key = "", repeat = false, mods = {{}}) {{
+  const evt = {{
+    code,
+    key,
+    repeat,
+    ctrlKey: Boolean(mods.ctrlKey),
+    metaKey: Boolean(mods.metaKey),
+    altKey: Boolean(mods.altKey),
+    shiftKey: Boolean(mods.shiftKey),
+    preventDefault() {{}},
+  }};
   for (const fn of (windowListeners.keydown || [])) fn(evt);
 }}
-function dispatchWindowKeyUp(code, key = "") {{
-  const evt = {{ code, key, preventDefault() {{}} }};
+function dispatchWindowKeyUp(code, key = "", mods = {{}}) {{
+  const evt = {{
+    code,
+    key,
+    ctrlKey: Boolean(mods.ctrlKey),
+    metaKey: Boolean(mods.metaKey),
+    altKey: Boolean(mods.altKey),
+    shiftKey: Boolean(mods.shiftKey),
+    preventDefault() {{}},
+  }};
   for (const fn of (windowListeners.keyup || [])) fn(evt);
 }}
 function dispatchWindowBlur() {{
   for (const fn of (windowListeners.blur || [])) fn({{}});
 }}
-function dispatchWindowMouseMove(clientX, clientY) {{
-  const evt = {{ clientX, clientY, preventDefault() {{}} }};
+function dispatchWindowEvent(evt, payload = {{}}) {{
+  for (const fn of (windowListeners[evt] || [])) fn(payload);
+}}
+function dispatchVisibilityChange(hidden) {{
+  document.hidden = Boolean(hidden);
+  for (const fn of (documentListeners.visibilitychange || [])) fn({{}});
+}}
+function setDocumentFocus(focused) {{
+  fakeHasFocus = Boolean(focused);
+}}
+function dispatchWindowMouseMove(clientX, clientY, extra = {{}}) {{
+  const evt = {{ clientX, clientY, ...extra, preventDefault() {{}} }};
   for (const fn of (windowListeners.mousemove || [])) fn(evt);
 }}
 function dispatchWindowMouseDown(button = 0, target = null) {{
@@ -660,6 +698,7 @@ class WebClientTests(unittest.TestCase):
             state.gdEnemyTiles.add("6,6");
             state.gamePlayers[0].x = 6;
             state.gamePlayers[0].y = 6;
+            state.localOwnedPos = [6, 6];
             playedCues.length = 0;
             const pktsBeforeJammed = sentPackets.length;
             dispatchWindowKey("Space", " ");
@@ -784,8 +823,12 @@ class WebClientTests(unittest.TestCase):
         self.assertNotIn("FRUIT WAVES:", res["gdLobbyTexts"])
 
         self.assertIn({"type": "AIM", "direction": "UP"}, res["sentPackets"])
-        self.assertIn({"type": "SHOOT", "direction": "UP"}, res["sentPackets"])
-        self.assertIn({"type": "MOVE", "direction": "RIGHT", "seq": 1}, res["sentPackets"])
+        self.assertTrue(
+            any(p.get("type") == "SHOOT" and p.get("direction") == "UP" and "x" in p and "y" in p for p in res["sentPackets"])
+        )
+        self.assertTrue(
+            any(p.get("type") == "MOVE_POS" and p.get("seq") == 1 and isinstance(p.get("steps"), list) for p in res["sentPackets"])
+        )
         self.assertIn({"type": "BUY_ALLY_UNIT"}, res["sentPackets"])
         self.assertIn({"type": "USE_MEDKIT"}, res["sentPackets"])
         self.assertIn({"type": "REVIVE"}, res["sentPackets"])
@@ -806,7 +849,7 @@ class WebClientTests(unittest.TestCase):
         self.assertTrue(res["hasSpawn505"])
         self.assertTrue(res["prunedSpawn505"])
         self.assertTrue(res["allyBoughtPlayedCoin"])
-        self.assertIn({"type": "MOVE", "direction": "RIGHT", "seq": 1}, res["tilesArrowPkts"])
+        self.assertIn({"type": "MOVE_POS", "x": 3, "y": 2, "seq": 1, "steps": [[3, 2]]}, res["tilesArrowPkts"])
 
         self.assertIn("VICTORY — ALL BASES CAPTURED!", res["winHeader"])
         self.assertIn("KILLS", res["winTableTexts"])
@@ -932,6 +975,7 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["downAimCount"], 1)
 
     def test_v1_4_6_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.4.7", self.html, "Premature v1.4.7 string still present in docs/index.html")
         self.assertNotIn("v1.4.5", self.html, "Stale v1.4.5 string still present in docs/index.html")
         self.assertNotIn("v1.4.4", self.html, "Stale v1.4.4 string still present in docs/index.html")
         self.assertNotIn("v1.4.3", self.html, "Stale v1.4.3 string still present in docs/index.html")
@@ -1796,7 +1840,7 @@ class WebClientTests(unittest.TestCase):
             const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
             handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB1-gd-ABCDEF123456" });
 
-            // 1. Ground Defense: WASD hold-to-move (0.18s delay -> 1/7s = 7 tiles/s interval)
+            // 1. Ground Defense: WASD hold-to-move (0.12s delay -> 1/8.4s = 8.4 tiles/s interval)
             setNowSec(10.0);
             handleGameStart({
               type: "GAME_START",
@@ -1824,40 +1868,40 @@ class WebClientTests(unittest.TestCase):
 
             dispatchWindowKey("KeyD", "d", false);
             dispatchWindowKey("KeyD", "d", true); // OS repeat ignored
-            const gdAfterInitial = sentPackets.filter((p) => p.type === "MOVE").map((p) => p.direction);
+            const gdAfterInitial = sentPackets.filter((p) => p.type === "MOVE_POS").map((p) => [p.x, p.y]);
 
-            setNowSec(10.17);
-            processHeldInputs(10.17);
-            const gdBeforeDelay = sentPackets.filter((p) => p.type === "MOVE").length;
+            setNowSec(10.11);
+            processHeldInputs(10.11);
+            const gdBeforeDelay = sentPackets.filter((p) => p.type === "MOVE_POS").length;
 
-            setNowSec(10.18);
-            processHeldInputs(10.18);
-            const gdAtDelay = sentPackets.filter((p) => p.type === "MOVE").length;
+            setNowSec(10.12);
+            processHeldInputs(10.12);
+            const gdAtDelay = sentPackets.filter((p) => p.type === "MOVE_POS").length;
 
-            setNowSec(10.18 + 1 / 7 - 0.01);
-            processHeldInputs(10.18 + 1 / 7 - 0.01);
-            const gdBeforeInterval = sentPackets.filter((p) => p.type === "MOVE").length;
+            setNowSec(10.12 + 1 / 8.4 - 0.01);
+            processHeldInputs(10.12 + 1 / 8.4 - 0.01);
+            const gdBeforeInterval = sentPackets.filter((p) => p.type === "MOVE_POS").length;
 
-            setNowSec(10.18 + 1 / 7);
-            processHeldInputs(10.18 + 1 / 7);
-            const gdAtInterval = sentPackets.filter((p) => p.type === "MOVE").length;
+            setNowSec(10.12 + 1 / 8.4);
+            processHeldInputs(10.12 + 1 / 8.4);
+            const gdAtInterval = sentPackets.filter((p) => p.type === "MOVE_POS").length;
 
             // Latest held key wins (KeyS over KeyD), releasing KeyS falls back to KeyD
             setNowSec(10.60);
             dispatchWindowKey("KeyS", "s", false);
             dispatchWindowKeyUp("KeyS", "s");
-            setNowSec(10.78);
-            processHeldInputs(10.78);
-            const gdStackDirs = sentPackets.filter((p) => p.type === "MOVE").slice(-2).map((p) => p.direction);
+            setNowSec(10.72);
+            processHeldInputs(10.72);
+            const gdStackCoords = sentPackets.filter((p) => p.type === "MOVE_POS").slice(-2).map((p) => [p.x, p.y]);
 
             // Releasing KeyD stops all movement
             dispatchWindowKeyUp("KeyD", "d");
-            const gdBeforeStop = sentPackets.filter((p) => p.type === "MOVE").length;
+            const gdBeforeStop = sentPackets.filter((p) => p.type === "MOVE_POS").length;
             setNowSec(12.0);
             processHeldInputs(12.0);
-            const gdAfterStop = sentPackets.filter((p) => p.type === "MOVE").length;
+            const gdAfterStop = sentPackets.filter((p) => p.type === "MOVE_POS").length;
 
-            // 2. Tiles Coloring: Arrows hold-to-move (0.18s delay -> 7 tiles/s) + blur clears held keys
+            // 2. Tiles Coloring: Arrows hold-to-move (0.12s delay -> 8.4 tiles/s) + blur clears held keys
             setNowSec(20.0);
             handleGameStart({
               type: "GAME_START",
@@ -1882,16 +1926,16 @@ class WebClientTests(unittest.TestCase):
             sentPackets.length = 0;
 
             dispatchWindowKey("ArrowRight", "ArrowRight", false);
-            setNowSec(20.18);
-            processHeldInputs(20.18);
-            setNowSec(20.18 + 1 / 7);
-            processHeldInputs(20.18 + 1 / 7);
-            const tilesCountBeforeBlur = sentPackets.filter((p) => p.type === "MOVE" && p.direction === "RIGHT").length;
+            setNowSec(20.12);
+            processHeldInputs(20.12);
+            setNowSec(20.12 + 1 / 8.4);
+            processHeldInputs(20.12 + 1 / 8.4);
+            const tilesCountBeforeBlur = sentPackets.filter((p) => p.type === "MOVE_POS" && p.y === 2).length;
 
             dispatchWindowBlur();
             setNowSec(21.50);
             processHeldInputs(21.50);
-            const tilesCountAfterBlur = sentPackets.filter((p) => p.type === "MOVE" && p.direction === "RIGHT").length;
+            const tilesCountAfterBlur = sentPackets.filter((p) => p.type === "MOVE_POS" && p.y === 2).length;
 
             return {
               gdAfterInitial,
@@ -1899,19 +1943,19 @@ class WebClientTests(unittest.TestCase):
               gdAtDelay,
               gdBeforeInterval,
               gdAtInterval,
-              gdStackDirs,
+              gdStackCoords,
               gdStopped: gdAfterStop === gdBeforeStop,
               tilesCountBeforeBlur,
               tilesStoppedOnBlur: tilesCountAfterBlur === tilesCountBeforeBlur,
             };
             """,
         )
-        self.assertEqual(res["gdAfterInitial"], ["RIGHT"])
+        self.assertEqual(res["gdAfterInitial"], [[3, 2]])
         self.assertEqual(res["gdBeforeDelay"], 1)
         self.assertEqual(res["gdAtDelay"], 2)
         self.assertEqual(res["gdBeforeInterval"], 2)
         self.assertEqual(res["gdAtInterval"], 3)
-        self.assertEqual(res["gdStackDirs"], ["DOWN", "RIGHT"])
+        self.assertEqual(res["gdStackCoords"], [[5, 3], [6, 3]])
         self.assertTrue(res["gdStopped"])
         self.assertEqual(res["tilesCountBeforeBlur"], 3)
         self.assertTrue(res["tilesStoppedOnBlur"])
@@ -1959,39 +2003,39 @@ class WebClientTests(unittest.TestCase):
             dispatchWindowKeyUp("Space", " ");
             const rapidTapBlockedSub100ms = sentPackets.filter((p) => p.type === "SHOOT").length;
 
-            // 2. Held Space fires at 3 shots/sec (1/3s interval), ignoring OS key repeat
+            // 2. Held Space fires at 6 shots/sec (1/6s interval), ignoring OS key repeat
             sentPackets.length = 0;
             setNowSec(20.0);
             dispatchWindowKey("Space", " ", false);
             dispatchWindowKey("Space", " ", true);
             const heldAfterInitial = sentPackets.filter((p) => p.type === "SHOOT").length;
 
-            setNowSec(20.0 + 1 / 3 - 0.02);
-            processHeldInputs(20.0 + 1 / 3 - 0.02);
-            const heldBeforeThird = sentPackets.filter((p) => p.type === "SHOOT").length;
+            setNowSec(20.0 + 1 / 6 - 0.02);
+            processHeldInputs(20.0 + 1 / 6 - 0.02);
+            const heldBeforeSixth = sentPackets.filter((p) => p.type === "SHOOT").length;
 
-            setNowSec(20.0 + 1 / 3);
-            processHeldInputs(20.0 + 1 / 3);
-            const heldAtThird = sentPackets.filter((p) => p.type === "SHOOT").length;
+            setNowSec(20.0 + 1 / 6);
+            processHeldInputs(20.0 + 1 / 6);
+            const heldAtSixth = sentPackets.filter((p) => p.type === "SHOOT").length;
 
-            setNowSec(20.0 + 2 / 3);
-            processHeldInputs(20.0 + 2 / 3);
-            const heldAtTwoThirds = sentPackets.filter((p) => p.type === "SHOOT").length;
+            setNowSec(20.0 + 2 / 6);
+            processHeldInputs(20.0 + 2 / 6);
+            const heldAtTwoSixths = sentPackets.filter((p) => p.type === "SHOOT").length;
 
             dispatchWindowKeyUp("Space", " ");
             setNowSec(22.00);
             processHeldInputs(22.00);
             const heldAfterRelease = sentPackets.filter((p) => p.type === "SHOOT").length;
 
-            return { rapidTapShots, rapidTapBlockedSub100ms, heldAfterInitial, heldBeforeThird, heldAtThird, heldAtTwoThirds, heldAfterRelease };
+            return { rapidTapShots, rapidTapBlockedSub100ms, heldAfterInitial, heldBeforeSixth, heldAtSixth, heldAtTwoSixths, heldAfterRelease };
             """,
         )
         self.assertEqual(res["rapidTapShots"], 10)
         self.assertEqual(res["rapidTapBlockedSub100ms"], 10)
         self.assertEqual(res["heldAfterInitial"], 1)
-        self.assertEqual(res["heldBeforeThird"], 1)
-        self.assertEqual(res["heldAtThird"], 2)
-        self.assertEqual(res["heldAtTwoThirds"], 3)
+        self.assertEqual(res["heldBeforeSixth"], 1)
+        self.assertEqual(res["heldAtSixth"], 2)
+        self.assertEqual(res["heldAtTwoSixths"], 3)
         self.assertEqual(res["heldAfterRelease"], 3)
 
     def test_gd_mouse_aim_and_lmb_shoot_controls(self) -> None:
@@ -2071,17 +2115,17 @@ class WebClientTests(unittest.TestCase):
             }
             const rapidLmbShots = sentPackets.filter((p) => p.type === "SHOOT").length;
 
-            // 5. Holding LMB on board auto-fires at 3 shots/s (1/3s) and stops on mouseup
+            // 5. Holding LMB on board auto-fires at 6 shots/s (1/6s) and stops on mouseup
             sentPackets.length = 0;
             setNowSec(30.0);
             dispatchWindowMouseDown(0, el.canvas);
             const lmbInitial = sentPackets.filter((p) => p.type === "SHOOT").length;
-            setNowSec(30.0 + 1 / 3 - 0.02);
-            processHeldInputs(30.0 + 1 / 3 - 0.02);
-            const lmbBeforeThird = sentPackets.filter((p) => p.type === "SHOOT").length;
-            setNowSec(30.0 + 1 / 3);
-            processHeldInputs(30.0 + 1 / 3);
-            const lmbAtThird = sentPackets.filter((p) => p.type === "SHOOT").length;
+            setNowSec(30.0 + 1 / 6 - 0.02);
+            processHeldInputs(30.0 + 1 / 6 - 0.02);
+            const lmbBeforeSixth = sentPackets.filter((p) => p.type === "SHOOT").length;
+            setNowSec(30.0 + 1 / 6);
+            processHeldInputs(30.0 + 1 / 6);
+            const lmbAtSixth = sentPackets.filter((p) => p.type === "SHOOT").length;
             dispatchWindowMouseUp(0);
             setNowSec(32.0);
             processHeldInputs(32.0);
@@ -2095,8 +2139,8 @@ class WebClientTests(unittest.TestCase):
               lmbHeldOnShopBtn,
               rapidLmbShots,
               lmbInitial,
-              lmbBeforeThird,
-              lmbAtThird,
+              lmbBeforeSixth,
+              lmbAtSixth,
               lmbAfterUp,
             };
             """,
@@ -2108,8 +2152,8 @@ class WebClientTests(unittest.TestCase):
         self.assertFalse(res["lmbHeldOnShopBtn"])
         self.assertEqual(res["rapidLmbShots"], 10)
         self.assertEqual(res["lmbInitial"], 1)
-        self.assertEqual(res["lmbBeforeThird"], 1)
-        self.assertEqual(res["lmbAtThird"], 2)
+        self.assertEqual(res["lmbBeforeSixth"], 1)
+        self.assertEqual(res["lmbAtSixth"], 2)
         self.assertEqual(res["lmbAfterUp"], 2)
 
     def test_gd_shop_hotkeys_digit_and_numpad(self) -> None:
@@ -2961,9 +3005,10 @@ class WebClientTests(unittest.TestCase):
             const cornerWorldY = br.by + 0.5 * cell;
             const camTrueCenterCornerErr = Math.hypot(state.cameraX - cornerWorldX, state.cameraY - cornerWorldY);
 
-            // 2. Smooth follow lerp (4.0) vs instant snap
+            // 2. Smooth follow lerp (12.0) vs instant snap
             state.gamePlayers[0].x = 8;
             state.gamePlayers[0].y = 8;
+            state.localOwnedPos = [8, 8];
             setNowSec(10.08);
             drawMazeFrame();
             const midCamX = state.cameraX;
@@ -2974,6 +3019,7 @@ class WebClientTests(unittest.TestCase):
             applyUserSettings({ ...defaultUserSettings(), smooth_follow: false, default_zoom: 2.5, max_zoom: 4.0 }, true);
             state.gamePlayers[0].x = 1;
             state.gamePlayers[0].y = 1;
+            state.localOwnedPos = [1, 1];
             setNowSec(11.0);
             drawMazeFrame();
             const cam = state.lastCameraTransform;
@@ -3398,15 +3444,15 @@ class WebClientTests(unittest.TestCase):
               },
             });
 
-            // Fill pendingMoves to 3 entries under lag, then press DOWN at the corner AND another RIGHT
+            // Fill unackedSteps to 3 entries under lag, then press DOWN at the corner AND another RIGHT
             sentPackets.length = 0;
             sendMove("RIGHT", 10.01);
             sendMove("RIGHT", 10.02);
             sendMove("RIGHT", 10.03);
-            const predLenFull = state.pendingMoves.length;
-            sendMove("DOWN", 10.04);  // Corner turn while pendingMoves has 3 entries AND server tile (2,2) has WALL_DOWN
-            sendMove("RIGHT", 10.05); // Another step while pendingMoves is populated
-            const sentMoves = sentPackets.filter((p) => p.type === "MOVE").map((p) => p.direction);
+            const predLenFull = state.unackedSteps.length;
+            sendMove("DOWN", 10.04);  // Corner turn while unackedSteps has 3 entries AND server tile (2,2) has WALL_DOWN
+            sendMove("RIGHT", 10.05); // Another step while unackedSteps is populated
+            const sentMoves = sentPackets.filter((p) => p.type === "MOVE_POS").map((p) => [p.x, p.y]);
 
             // 2. Pulse flatPath cache: full 3-element pulse caches path; compact 2-element pulse resolves cached path & renders!
             const flatPath = [2, 5, 3, 5, 4, 5, 5, 5, 6, 5];
@@ -3464,7 +3510,7 @@ class WebClientTests(unittest.TestCase):
             """,
         )
         self.assertEqual(res["predLenFull"], 3)
-        self.assertEqual(res["sentMoves"], ["RIGHT", "RIGHT", "RIGHT", "DOWN", "RIGHT"])
+        self.assertEqual(res["sentMoves"], [[3, 2], [4, 2], [5, 2], [5, 3], [6, 3]])
         self.assertTrue(res["cachedAfterFull"])
         self.assertEqual(res["resolvedCount"], 1)
         self.assertEqual(res["resolvedPid"], 42)
@@ -3746,14 +3792,14 @@ class WebClientTests(unittest.TestCase):
             drawMazeFrame();
             const visInit = { ...state.visPlayerPos.get("p1") };
 
-            // Queue 3 RIGHT moves: (2,2)->(3,2)->(4,2) and 3rd hits WALL_RIGHT at (4,2), then DOWN -> (4,3)
+            // Queue 3 RIGHT moves: (2,2)->(3,2)->(4,2) and 3rd hits WALL_RIGHT at (4,2) (wall-blocked locally, no packet), then DOWN -> (4,3)
             sentPackets.length = 0;
             setNowSec(10.05);
-            sendMove("RIGHT", 10.05); // seq 1
-            sendMove("RIGHT", 10.05); // seq 2
-            sendMove("RIGHT", 10.05); // seq 3 (blocked by wall at 4,2, still sent!)
-            sendMove("DOWN", 10.05);  // seq 4 -> (4,3)
-            const sentMovePkts = sentPackets.filter((p) => p.type === "MOVE");
+            sendMove("RIGHT", 10.05); // seq 1 -> (3,2)
+            sendMove("RIGHT", 10.05); // seq 2 -> (4,2)
+            sendMove("RIGHT", 10.05); // blocked by WALL_RIGHT at (4,2)
+            sendMove("DOWN", 10.05);  // seq 3 -> (4,3)
+            const sentMovePkts = sentPackets.filter((p) => p.type === "MOVE_POS");
             const predBeforeAck = computePredictedLocalPos(localGamePlayer());
 
             // Step 1 frame (dt=0.05s) -> visPlayerPos glides smoothly toward (4,3)
@@ -3762,7 +3808,7 @@ class WebClientTests(unittest.TestCase):
             drawMazeFrame();
             const visMid = { ...state.visPlayerPos.get("p1") };
 
-            // Server acknowledges seq 2 at authoritative (4,2); seq 3 & 4 remain pending -> predicted still (4,3)!
+            // Server acknowledges seq 2 at authoritative (4,2); seq 3 remains unacked -> localOwnedPos stays (4,3) with ZERO snap-back!
             setNowSec(10.15);
             applyStateUpdate({
               players: [
@@ -3771,19 +3817,19 @@ class WebClientTests(unittest.TestCase):
               ],
               events: [],
             }, false);
-            const pendingAfterAck2 = state.pendingMoves.map((m) => m.seq);
+            const pendingAfterAck2 = state.unackedSteps.map((m) => m.seq);
             const predAfterAck2 = computePredictedLocalPos(localGamePlayer());
 
-            // Server acknowledges all (seq 4) at (4,3) -> pendingMoves becomes empty
+            // Server acknowledges all (seq 3) at (4,3) -> unackedSteps becomes empty
             setNowSec(10.20);
             applyStateUpdate({
               players: [
-                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: 4, score: 4 },
+                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: 3, score: 4 },
                 { player_id: "p2", username: "Remote", slot: 1, x: 8, y: 8, last_move_seq: 0, score: 1 },
               ],
               events: [],
             }, false);
-            const pendingAfterAck4 = state.pendingMoves.length;
+            const pendingAfterAck3 = state.unackedSteps.length;
 
             // Remote teleport > 2.5 tiles snaps immediately
             state.gamePlayers[1].x = 1;
@@ -3792,27 +3838,27 @@ class WebClientTests(unittest.TestCase):
             drawMazeFrame();
             const remoteAfterSnap = { ...state.visPlayerPos.get("p2") };
 
-            // Pending queue caps at 16 without splicing oldest, and clears ALL when oldest exceeds 1500ms
+            // Unacked steps queue caps at newest 16 without blocking sends, and NEVER snaps back under normal lag
             sentPackets.length = 0;
-            const firstCapSeq = state.moveSeq + 1;
-            for (let i = 0; i < 20; i++) sendMove("LEFT", 10.25);
-            const cappedLen = state.pendingMoves.length;
-            const cappedFirstSeq = state.pendingMoves[0].seq;
-            const sentWhileCapped = sentPackets.filter((p) => p.type === "MOVE").length;
-            // Add a fresh move at 11.9s (would not expire on its own), but oldest at 10.25s is >1500ms old at 12.0s -> clears ALL
-            state.pendingMoves[state.pendingMoves.length - 1].sentAt = 11900;
+            const dirsZigZag = ["LEFT", "RIGHT"];
+            for (let i = 0; i < 20; i++) sendMove(dirsZigZag[i % 2], 10.25);
+            const cappedLen = state.unackedSteps.length;
+            const sentWhileCapped = sentPackets.filter((p) => p.type === "MOVE_POS").length;
+            const lastSeqSent = state.moveSeq;
+            const cappedLastSeq = state.unackedSteps[state.unackedSteps.length - 1].seq;
+
+            // Out-of-order state_seq (9 <= 10) must be dropped cleanly
             setNowSec(12.0);
             applyStateUpdate({
               state_seq: 10,
               players: [
-                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: 4, score: 4 },
+                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: lastSeqSent, score: 4 },
                 { player_id: "p2", username: "Remote", slot: 1, x: 1, y: 1, last_move_seq: 0, score: 1 },
               ],
               events: [],
             }, false);
-            const lenAfterStalePrune = state.pendingMoves.length;
+            const lenAfterFullAck = state.unackedSteps.length;
 
-            // Out-of-order state_seq (9 <= 10) must be dropped cleanly
             applyStateUpdate({
               state_seq: 9,
               players: [
@@ -3822,45 +3868,46 @@ class WebClientTests(unittest.TestCase):
             }, false);
             const xAfterStaleStateSeq = localGamePlayer().x;
 
-            // Escaped / knocked_out immediately clears pendingMoves
+            // Escaped / knocked_out immediately clears unackedSteps and resyncs localOwnedPos
             setNowSec(12.02);
             sendMove("DOWN", 12.02);
             applyStateUpdate({
               state_seq: 11,
               players: [
-                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: 4, escaped: true, score: 4 },
+                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: lastSeqSent, escaped: true, score: 4 },
               ],
               events: [],
             }, false);
-            const lenAfterEscaped = state.pendingMoves.length;
+            const lenAfterEscaped = state.unackedSteps.length;
             // Restore alive for camera follow check
             applyStateUpdate({
               state_seq: 12,
               players: [
-                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: 4, escaped: false, score: 4 },
+                { player_id: "p1", username: "Local", slot: 0, x: 4, y: 3, last_move_seq: lastSeqSent, escaped: false, score: 4 },
               ],
               events: [],
             }, false);
 
-            // Camera follows predicted tile when zoomed & lock_player
+            // Camera follows client-owned tile when zoomed & lock_player
             state.cameraZoom = 2.0;
             userSettings.smooth_follow = false;
             state.cameraMode = "lock_player";
             setNowSec(12.05);
-            sendMove("DOWN", 12.05); // predicted (4,4) while server still at (4,3)
+            sendMove("DOWN", 12.05); // client-owned (4,4) while server still at (4,3)
             drawMazeFrame();
             const cam = state.lastCameraTransform;
             const cellPx = cam.boardPx / cam.n;
             const expectedCamY = cam.by + (4 + 0.5) * cellPx;
 
-            // GD mouse-aim uses predicted local (px, py) instead of raw server (x, y)
+            // GD mouse-aim uses client-owned (lx, ly) instead of raw server (x, y)
             state.gamemode = MODE_GROUND;
             state.cameraZoom = 1.0;
             state.cameraMode = "full_maze";
             state.gdLocalAimDir = "UP";
             state.gdLastMouseClient = null;
-            // Server at (2, 5), predict 4 tiles RIGHT -> (6, 5)
-            state.pendingMoves = [];
+            // Server at (2, 5), move 4 tiles RIGHT -> (6, 5)
+            state.unackedSteps = [];
+            state.localOwnedPos = [2, 5];
             state.gamePlayers = [{ player_id: "p1", username: "Local", slot: 0, x: 2, y: 5, last_move_seq: 0, hp: 100, knocked_out: false }];
             drawMazeFrame();
             const brGd = state.lastBoardRect;
@@ -3868,8 +3915,8 @@ class WebClientTests(unittest.TestCase):
             sendMove("RIGHT", 12.10);
             sendMove("RIGHT", 12.10);
             sendMove("RIGHT", 12.10);
-            sendMove("RIGHT", 12.10); // predicted (6, 5)
-            // Place cursor at tile (4, 5): RIGHT of server (2,5), but LEFT of predicted (6,5)!
+            sendMove("RIGHT", 12.10); // client-owned (6, 5)
+            // Place cursor at tile (4, 5): RIGHT of server (2,5), but LEFT of client-owned (6,5)!
             const cursorX = brGd.bx + (4 + 0.5) * gdCell;
             const cursorY = brGd.by + (5 + 0.5) * gdCell;
             dispatchWindowMouseMove(cursorX, cursorY);
@@ -3882,13 +3929,13 @@ class WebClientTests(unittest.TestCase):
               visMid,
               pendingAfterAck2,
               predAfterAck2,
-              pendingAfterAck4,
+              pendingAfterAck3,
               remoteAfterSnap,
               cappedLen,
-              firstCapSeq,
-              cappedFirstSeq,
+              lastSeqSent,
+              cappedLastSeq,
               sentWhileCapped,
-              lenAfterStalePrune,
+              lenAfterFullAck,
               xAfterStaleStateSeq,
               lenAfterEscaped,
               camY: cam.camY,
@@ -3901,10 +3948,9 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(
             res["sentMovePkts"],
             [
-                {"type": "MOVE", "direction": "RIGHT", "seq": 1},
-                {"type": "MOVE", "direction": "RIGHT", "seq": 2},
-                {"type": "MOVE", "direction": "RIGHT", "seq": 3},
-                {"type": "MOVE", "direction": "DOWN", "seq": 4},
+                {"type": "MOVE_POS", "x": 3, "y": 2, "seq": 1, "steps": [[3, 2]]},
+                {"type": "MOVE_POS", "x": 4, "y": 2, "seq": 2, "steps": [[3, 2], [4, 2]]},
+                {"type": "MOVE_POS", "x": 4, "y": 3, "seq": 3, "steps": [[3, 2], [4, 2], [4, 3]]},
             ],
         )
         self.assertEqual(res["predBeforeAck"], [4, 3])
@@ -3912,14 +3958,14 @@ class WebClientTests(unittest.TestCase):
         self.assertLess(res["visMid"]["x"], 4.0)
         self.assertGreater(res["visMid"]["y"], 2.0)
         self.assertLess(res["visMid"]["y"], 3.0)
-        self.assertEqual(res["pendingAfterAck2"], [3, 4])
+        self.assertEqual(res["pendingAfterAck2"], [3])
         self.assertEqual(res["predAfterAck2"], [4, 3])
-        self.assertEqual(res["pendingAfterAck4"], 0)
+        self.assertEqual(res["pendingAfterAck3"], 0)
         self.assertEqual(res["remoteAfterSnap"], {"x": 1, "y": 1})
         self.assertEqual(res["cappedLen"], 16)
-        self.assertEqual(res["cappedFirstSeq"], res["firstCapSeq"])
+        self.assertEqual(res["cappedLastSeq"], res["lastSeqSent"])
         self.assertEqual(res["sentWhileCapped"], 20)
-        self.assertEqual(res["lenAfterStalePrune"], 0)
+        self.assertEqual(res["lenAfterFullAck"], 0)
         self.assertEqual(res["xAfterStaleStateSeq"], 4)
         self.assertEqual(res["lenAfterEscaped"], 0)
         self.assertAlmostEqual(res["camY"], res["expectedCamY"], places=2)
@@ -4316,6 +4362,964 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["replayedSlideIdx"], 0)
         self.assertFalse(res["activeAfterGameOver"])
         self.assertTrue(res["helpHiddenAfterGameOver"])
+
+    def test_v1_4_7_client_owned_move_pos_optimistic_tiles_instant_laser_and_udp_fast_dc(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const createdPcs = [];
+            const reliableSent = [];
+            const fastSent = [];
+
+            class FakeDualRTCPeerConnection {
+              constructor(cfg) {
+                this.cfg = cfg;
+                this.channels = {};
+                this.closed = false;
+                this.connectionState = "new";
+                createdPcs.push(this);
+              }
+              createDataChannel(label, opts) {
+                const bucket = label === "maze-fast" ? fastSent : reliableSent;
+                const dc = {
+                  label,
+                  opts,
+                  readyState: "connecting",
+                  closed: false,
+                  send(raw) { bucket.push(JSON.parse(raw)); },
+                  close() { this.closed = true; this.readyState = "closed"; },
+                };
+                this.channels[label] = dc;
+                return dc;
+              }
+              async createOffer() { return { type: "offer", sdp: "v=0\\r\\no=dual" }; }
+              async setLocalDescription() {}
+              async setRemoteDescription() {}
+              async addIceCandidate() {}
+              close() { this.closed = true; this.connectionState = "closed"; }
+            }
+
+            globalThis.RTCPeerConnection = FakeDualRTCPeerConnection;
+
+            // 1. Dual WebRTC DataChannels: maze-battle (ordered:true) + maze-fast (ordered:false, maxRetransmits:0)
+            state.isLoopbackConn = false;
+            state.transportMode = "RELAY";
+            state.devMode = true;
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB2-UDP999", webrtc: true });
+            await new Promise((r) => setTimeout(r, 0));
+
+            const pc = createdPcs[0];
+            const dcRel = pc.channels["maze-battle"];
+            const dcFast = pc.channels["maze-fast"];
+            const relOpts = dcRel ? dcRel.opts : null;
+            const fastOpts = dcFast ? dcFast.opts : null;
+
+            // Only reliable DC open -> transportMode = "P2P"
+            dcRel.readyState = "open";
+            dcRel.onopen();
+            const modeRelOnly = state.transportMode;
+
+            // Fast UDP DC also open -> transportMode = "P2P-UDP"
+            dcFast.readyState = "open";
+            dcFast.onopen();
+            const modeDualUdp = state.transportMode;
+
+            // Start Ground Defense match to test DEV HUD [P2P-UDP], client-owned MOVE_POS, optimistic blue tiles, & instant laser!
+            const walls = Array.from({ length: 16 }, () => Array(16).fill(0));
+            // Wall between (3,5) and (3,4) to verify optimistic ally paint respects walls
+            walls[5][3] = WALL_UP;
+            walls[4][3] = WALL_DOWN;
+
+            const collectTexts = (node) => {
+              const out = [];
+              if (node.textContent) out.push(node.textContent);
+              for (const c of (node.children || [])) out.push(...collectTexts(c));
+              return out;
+            };
+
+            const playedCues = [];
+            sfx.play = (cue) => playedCues.push(cue);
+
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 16,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: {
+                difficulty: "MEDIUM",
+                pois: [
+                  { id: 0, x: 2, y: 5, radius: 1, span: 3, owner: "ALLY", hp: 100 },
+                  { id: 1, x: 13, y: 5, radius: 1, span: 3, owner: "ENEMY", hp: 100 },
+                ],
+                ally_tiles: [[3, 5]],
+                enemy_tiles: [],
+              },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 3, y: 5, hp: 100, lives: 2, knocked_out: false, aim_dir: "RIGHT" }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: {
+                  pois: [
+                    { id: 0, x: 2, y: 5, radius: 1, span: 3, owner: "ALLY", hp: 100 },
+                    { id: 1, x: 13, y: 5, radius: 1, span: 3, owner: "ENEMY", hp: 100 },
+                  ],
+                  units: [
+                    [77, 1, 2, 7, 5, 7, 5, 2.0, 0], // exact ray enemy at (7,5)
+                    [88, 1, 2, 9, 6, 9, 6, 2.0, 0], // +1 perp enemy at (9,6)
+                  ],
+                  pulses: [],
+                  red_coins: [],
+                  heal_bubbles: [],
+                },
+              },
+            });
+
+            const netHudUdp = collectTexts(el.gdDevPinned).find((t) => t.startsWith("NET:"));
+
+            // 2. Client-owned MOVE_POS routed over maze-fast UDP + 0ms optimistic Ally blue tile!
+            fastSent.length = 0;
+            reliableSent.length = 0;
+            setNowSec(10.05);
+            sendMove("RIGHT", 10.05); // (3,5) -> (4,5), adjacent to ally tile (3,5) -> optimistic blue!
+            sendMove("RIGHT", 10.05); // (4,5) -> (5,5), adjacent to optimistic (4,5) -> optimistic blue!
+            const ownedAfter2Moves = state.localOwnedPos.slice();
+            const fastMovePkts = fastSent.filter((p) => p.type === "MOVE_POS");
+            const relMovePkts = reliableSent.filter((p) => p.type === "MOVE_POS");
+            const optAlly45 = state.gdOptimisticAllyTiles.has("4,5");
+            const optAlly55 = state.gdOptimisticAllyTiles.has("5,5");
+
+            // Host sends lagging state still at (3,5) -> ZERO snap-back!
+            setNowSec(10.12);
+            applyStateUpdate({
+              players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 3, y: 5, last_move_seq: 0, hp: 100, lives: 2, knocked_out: false }],
+              events: [],
+              gd: { ally_added: [[4, 5]] },
+            }, false);
+            const ownedAfterLagUpdate = state.localOwnedPos.slice();
+            const opt45ClearedOnConfirm = !state.gdOptimisticAllyTiles.has("4,5");
+            const opt55StillPresent = state.gdOptimisticAllyTiles.has("5,5");
+
+            // 3. Instant local laser (0ms beam + SFX) + favor-the-shooter target_unit_id routed over RELIABLE maze-battle DC!
+            fastSent.length = 0;
+            reliableSent.length = 0;
+            playedCues.length = 0;
+            state.gdLasers = [];
+            state.gdLocalAimDir = "RIGHT";
+            setNowSec(10.20);
+            sendShoot(10.20); // at (5,5) aiming RIGHT -> hits enemy 77 at (7,5)
+            const fastShootCount = fastSent.filter((p) => p.type === "SHOOT").length;
+            const relShootPkts = reliableSent.filter((p) => p.type === "SHOOT");
+            const optLaserCountBeforeHost = state.gdLasers.length;
+            const optLaserCuesBeforeHost = playedCues.slice();
+
+            // Host echoes LASER_FIRED within 0.30s -> deduplicated (no 2nd beam, no 2nd laser SFX)!
+            setNowSec(10.30);
+            applyStateUpdate({
+              events: [{ kind: "LASER_FIRED", player_id: "p1", x0: 5, y0: 5, x1: 7, y1: 5, hit: true }],
+            }, false);
+            const laserCountAfterHostEcho = state.gdLasers.length;
+            const laserCuesAfterHostEcho = playedCues.slice();
+
+            // Remote player's LASER_FIRED is NOT deduplicated
+            applyStateUpdate({
+              events: [{ kind: "LASER_FIRED", player_id: "p2", x0: 1, y0: 1, x1: 4, y1: 1, hit: false }],
+            }, false);
+            const laserCountAfterRemote = state.gdLasers.length;
+
+            // Off-axis / diagonal enemy (perp === 1, unit 88 at (9,6)) MUST NOT lock even with zero wall between ray and enemy!
+            state.gdUnits = [[88, 1, 2, 9, 6, 9, 6, 2.0, 0]];
+            reliableSent.length = 0;
+            setNowSec(10.50);
+            sendShoot(10.50);
+            const perpShootPkt = reliableSent.find((p) => p.type === "SHOOT");
+
+            // Exact-ray enemy (unit 77 at (7,5)) blocked by a straight wall between (6,5) and (7,5) MUST NOT lock!
+            state.gdUnits = [[77, 1, 2, 7, 5, 7, 5, 2.0, 0]];
+            walls[5][6] = WALL_RIGHT;
+            walls[5][7] = WALL_LEFT;
+            reliableSent.length = 0;
+            setNowSec(10.70);
+            sendShoot(10.70);
+            const wallBlockedExactShootPkt = reliableSent.find((p) => p.type === "SHOOT");
+            walls[5][6] = 0;
+            walls[5][7] = 0;
+
+            // Full 8-tile optimistic laser beam visual range (5,5 -> 13,5), while assist target_unit_id stays <= 6 tiles (unit at 12,5 = 7 tiles away -> visual hit at 12,5, NO target_unit_id)
+            state.gdUnits = [[99, 1, 2, 12, 5, 12, 5, 2.0, 0]];
+            state.gdLasers = [];
+            reliableSent.length = 0;
+            setNowSec(10.90);
+            sendShoot(10.90);
+            const farRayLaser = state.gdLasers[state.gdLasers.length - 1];
+            const farRayShootPkt = reliableSent.find((p) => p.type === "SHOOT");
+
+            // Clear enemy units -> empty 8-tile beam reaches (13,5) (or stops at enemy POI (12,5))
+            state.gdUnits = [];
+            state.gdPois = [{ id: 0, x: 2, y: 5, radius: 1, span: 3, owner: "ALLY", hp: 100 }];
+            state.gdLasers = [];
+            setNowSec(11.10);
+            sendShoot(11.10);
+            const emptyBeam8End = [state.gdLasers[0].x1, state.gdLasers[0].y1];
+
+            // Verify STATE_UPDATE is NOT in FAST_CHANNEL_TYPES (routes reliably over maze-battle DC, never maze-fast)
+            const fastHasStateUpdate = FAST_CHANNEL_TYPES.has("STATE_UPDATE");
+
+            // Verify idle drift resync (>2s idle + no unacked steps resyncs even 1-tile drift!)
+            state.unackedSteps = [];
+            state.localOwnedPos = [5, 5];
+            state.lastLocalMoveAt = 10050;
+            setNowSec(12.50); // 12500 - 10050 = 2450ms > 2000ms
+            applyStateUpdate({
+              players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 6, y: 5, last_move_seq: state.moveSeq, hp: 100, lives: 2, knocked_out: false }],
+              events: [],
+            }, false);
+            const ownedAfterIdle1TileResync = state.localOwnedPos.slice();
+
+            // 4. KO -> resyncs to server pos and clears optimistic ally tiles; Revive -> resyncs to server pos
+            setNowSec(13.0);
+            applyStateUpdate({
+              players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 2, y: 5, hp: 0, lives: 1, knocked_out: true }],
+              events: [],
+            }, false);
+            const ownedOnKo = state.localOwnedPos.slice();
+            const optSizeOnKo = state.gdOptimisticAllyTiles.size;
+            applyStateUpdate({
+              players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 2, y: 6, hp: 100, lives: 1, knocked_out: false }],
+              events: [],
+            }, false);
+            const ownedOnRevive = state.localOwnedPos.slice();
+
+            // 5. Fast DC closes -> falls back cleanly to "P2P" (reliable DC stays alive!)
+            dcFast.readyState = "closed";
+            dcFast.onclose();
+            const modeAfterFastClose = state.transportMode;
+
+            // 6. Optimistic Tiles Coloring painting (unpainted + takeoverTiles)
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_TILES,
+              grid_size: 12,
+              walls: Array.from({ length: 12 }, () => Array(12).fill(0)),
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 120,
+              countdown_sec: 0,
+              settings: { takeover_tiles: true },
+              initial_painted: [[3, 2, 1]], // owned by slot 1
+              state: {
+                remaining_sec: 120,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 2, y: 2, score: 1, escaped: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 140,
+                events: [],
+              },
+            });
+            setNowSec(12.0);
+            sendMove("RIGHT", 12.0); // steps onto slot 1's tile (3,2) with takeover_tiles: true -> optimistically becomes slot 0!
+            sendMove("RIGHT", 12.0); // steps onto unpainted (4,2) -> optimistically becomes slot 0!
+            const optTiles32 = state.painted.get("3,2");
+            const optTiles42 = state.painted.get("4,2");
+
+            // Confirm untouched animation/timing constants
+            return {
+              relOpts,
+              fastOpts,
+              modeRelOnly,
+              modeDualUdp,
+              netHudUdp,
+              ownedAfter2Moves,
+              fastMoveCount: fastMovePkts.length,
+              relMoveCount: relMovePkts.length,
+              lastMovePkt: fastMovePkts[fastMovePkts.length - 1],
+              optAlly45,
+              optAlly55,
+              ownedAfterLagUpdate,
+              opt45ClearedOnConfirm,
+              opt55StillPresent,
+              fastShootCount,
+              relShootPkt: relShootPkts[0],
+              optLaserCountBeforeHost,
+              optLaserCuesBeforeHost,
+              laserCountAfterHostEcho,
+              laserCuesAfterHostEcho,
+              laserCountAfterRemote,
+              perpShootPkt,
+              wallBlockedExactShootPkt,
+              farRayLaser,
+              farRayShootPkt,
+              emptyBeam8End,
+              fastHasStateUpdate,
+              ownedAfterIdle1TileResync,
+              ownedOnKo,
+              optSizeOnKo,
+              ownedOnRevive,
+              modeAfterFastClose,
+              optTiles32,
+              optTiles42,
+              visGlideRate: VIS_GLIDE_RATE,
+              camFollowLerp: CAMERA_FOLLOW_LERP,
+              holdDelay: HOLD_MOVE_DELAY_SEC,
+              holdInterval: HOLD_MOVE_INTERVAL_SEC,
+              holdShootInterval: HOLD_SHOOT_INTERVAL_SEC,
+            };
+            """,
+        )
+        self.assertEqual(res["relOpts"], {"ordered": True})
+        self.assertEqual(res["fastOpts"], {"ordered": False, "maxRetransmits": 0})
+        self.assertEqual(res["modeRelOnly"], "P2P")
+        self.assertEqual(res["modeDualUdp"], "P2P-UDP")
+        self.assertEqual(res["netHudUdp"], "NET: --MS [P2P-UDP]")
+        self.assertEqual(res["ownedAfter2Moves"], [5, 5])
+        self.assertEqual(res["fastMoveCount"], 2)
+        self.assertEqual(res["relMoveCount"], 0)
+        self.assertEqual(res["lastMovePkt"], {"type": "MOVE_POS", "x": 5, "y": 5, "seq": 2, "steps": [[4, 5], [5, 5]]})
+        self.assertTrue(res["optAlly45"])
+        self.assertTrue(res["optAlly55"])
+        self.assertEqual(res["ownedAfterLagUpdate"], [5, 5])
+        self.assertTrue(res["opt45ClearedOnConfirm"])
+        self.assertTrue(res["opt55StillPresent"])
+        self.assertEqual(res["fastShootCount"], 0)
+        self.assertEqual(res["relShootPkt"], {"type": "SHOOT", "direction": "RIGHT", "x": 5, "y": 5, "target_unit_id": 77})
+        self.assertEqual(res["optLaserCountBeforeHost"], 1)
+        self.assertEqual(res["optLaserCuesBeforeHost"], ["laser"])
+        self.assertEqual(res["laserCountAfterHostEcho"], 1)
+        self.assertEqual(res["laserCuesAfterHostEcho"], ["laser"])
+        self.assertEqual(res["laserCountAfterRemote"], 2)
+        self.assertEqual(res["perpShootPkt"], {"type": "SHOOT", "direction": "RIGHT", "x": 5, "y": 5})
+        self.assertEqual(res["wallBlockedExactShootPkt"], {"type": "SHOOT", "direction": "RIGHT", "x": 5, "y": 5})
+        self.assertEqual([res["farRayLaser"]["x1"], res["farRayLaser"]["y1"]], [12, 5])
+        self.assertTrue(res["farRayLaser"]["hit"])
+        self.assertEqual(res["farRayShootPkt"], {"type": "SHOOT", "direction": "RIGHT", "x": 5, "y": 5})
+        self.assertEqual(res["emptyBeam8End"], [13, 5])
+        self.assertFalse(res["fastHasStateUpdate"])
+        self.assertEqual(res["ownedAfterIdle1TileResync"], [6, 5])
+        self.assertEqual(res["ownedOnKo"], [2, 5])
+        self.assertEqual(res["optSizeOnKo"], 0)
+        self.assertEqual(res["ownedOnRevive"], [2, 6])
+        self.assertEqual(res["modeAfterFastClose"], "P2P")
+        self.assertEqual(res["optTiles32"], 0)
+        self.assertEqual(res["optTiles42"], 0)
+        self.assertEqual(res["visGlideRate"], 24)
+        self.assertAlmostEqual(res["camFollowLerp"], 12.0, places=2)
+        self.assertAlmostEqual(res["holdDelay"], 0.12, places=3)
+        self.assertAlmostEqual(res["holdInterval"], 1.0 / 8.4, places=4)
+        self.assertAlmostEqual(res["holdShootInterval"], 1.0 / 6.0, places=4)
+
+    def test_stuck_direction_guards_focus_watchdog_modifiers_countdown_and_rapid_switching(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 30 }, () => Array(30).fill(0));
+            applyUserSettings({ ...defaultUserSettings(), showGdTutorial: false }, true);
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB2-STK123" });
+
+            const startGd = (cdSec = 0) => {
+              handleGameStart({
+                type: "GAME_START",
+                gamemode: MODE_GROUND,
+                grid_size: 30,
+                walls,
+                start_tile: null,
+                exit_tile: null,
+                duration_sec: 0,
+                countdown_sec: cdSec,
+                initial_painted: [],
+                gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+                state: {
+                  remaining_sec: 0,
+                  elapsed_ms: 0,
+                  countdown_sec: cdSec,
+                  players: [{
+                    player_id: "p1", username: "Tester", slot: 0, x: 15, y: 15,
+                    hp: 100, lives: 2, knocked_out: false, reload_cd: 0, aim_dir: "RIGHT",
+                  }],
+                  fruits: [],
+                  waves_left: 0,
+                  unpainted_left: 0,
+                  events: [],
+                  gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+                },
+              });
+            };
+
+            const holdBoth = (t) => {
+              setNowSec(t);
+              dispatchWindowKey("KeyW", "w", false);
+              dispatchWindowKey("Space", " ", false);
+              dispatchWindowMouseDown(0, el.canvas);
+            };
+
+            // 1. visibilitychange (document.hidden = true) clears held move, space, and LMB
+            setNowSec(10.0);
+            startGd(0);
+            holdBoth(10.0);
+            dispatchVisibilityChange(true);
+            const afterHidden = {
+              moves: state.heldMoveKeys.length,
+              space: state.spaceHeld,
+              lmb: state.lmbHeld,
+            };
+            dispatchVisibilityChange(false);
+
+            // 2. contextmenu clears held inputs
+            holdBoth(11.0);
+            dispatchWindowEvent("contextmenu");
+            const afterContextMenu = {
+              moves: state.heldMoveKeys.length,
+              space: state.spaceHeld,
+              lmb: state.lmbHeld,
+            };
+
+            // 3. pagehide & pointercancel clear held inputs
+            holdBoth(12.0);
+            dispatchWindowEvent("pagehide");
+            const afterPageHide = {
+              moves: state.heldMoveKeys.length,
+              space: state.spaceHeld,
+              lmb: state.lmbHeld,
+            };
+
+            holdBoth(13.0);
+            dispatchWindowEvent("pointercancel");
+            const afterPointerCancel = {
+              moves: state.heldMoveKeys.length,
+              space: state.spaceHeld,
+              lmb: state.lmbHeld,
+            };
+
+            // 4. Live focus watchdog: document.hasFocus() === false inside processHeldInputs clears immediately
+            holdBoth(14.0);
+            sentPackets.length = 0;
+            setDocumentFocus(false);
+            setNowSec(14.5);
+            processHeldInputs(14.5);
+            const afterFocusLost = {
+              moves: state.heldMoveKeys.length,
+              space: state.spaceHeld,
+              lmb: state.lmbHeld,
+              pktsSent: sentPackets.length,
+            };
+            setDocumentFocus(true);
+
+            // 5. Opening Settings modal clears held inputs, AND releasing KeyW while Settings is open ALWAYS removes it
+            holdBoth(15.0);
+            openSettingsModal("controls");
+            const afterOpenSettings = {
+              moves: state.heldMoveKeys.length,
+              space: state.spaceHeld,
+              lmb: state.lmbHeld,
+            };
+            // Simulate a residual held entry while Settings is open -> keyup must NOT be swallowed!
+            state.heldMoveKeys.push({ code: "KeyW", dir: "UP" });
+            state.spaceHeld = true;
+            dispatchWindowKeyUp("KeyW", "w");
+            dispatchWindowKeyUp("Space", " ");
+            const afterKeyUpInSettings = {
+              moves: state.heldMoveKeys.length,
+              space: state.spaceHeld,
+            };
+            closeSettingsModal(false);
+
+            // 6. Fallback keyup matching by mapped dir / e.key (Shift/layout mismatch) & shootHeldCode after rebind
+            setNowSec(16.0);
+            dispatchWindowKey("KeyW", "w", false);
+            dispatchWindowKeyUp("", "W", { shiftKey: true }); // code empty, uppercase key W -> removes UP!
+            const afterShiftLayoutKeyUp = state.heldMoveKeys.length;
+
+            // Shoot keybind rebind fallback via shootHeldCode
+            setNowSec(16.5);
+            dispatchWindowKey("Space", " ", false);
+            userSettings.keybinds.shoot = "KeyE";
+            dispatchWindowKeyUp("Space", " ");
+            const spaceClearedAfterRebind = !state.spaceHeld;
+            userSettings.keybinds.shoot = "Space";
+
+            // 7. Player KO clears held inputs AND pressing W/Space while KO'd never pollutes held state
+            holdBoth(17.0);
+            applyStateUpdate({
+              players: [{
+                player_id: "p1", username: "Tester", slot: 0, x: 15, y: 15,
+                hp: 0, lives: 1, knocked_out: true, reload_cd: 0, aim_dir: "RIGHT",
+              }],
+              events: [],
+            }, false);
+            const afterKoUpdate = {
+              moves: state.heldMoveKeys.length,
+              space: state.spaceHeld,
+              lmb: state.lmbHeld,
+            };
+            setNowSec(17.2);
+            dispatchWindowKey("KeyW", "w", false);
+            dispatchWindowKey("Space", " ", false);
+            const afterKeysWhileKo = {
+              moves: state.heldMoveKeys.length,
+              space: state.spaceHeld,
+            };
+            // Revive player
+            applyStateUpdate({
+              players: [{
+                player_id: "p1", username: "Tester", slot: 0, x: 15, y: 15,
+                hp: 100, lives: 1, knocked_out: false, reload_cd: 0, aim_dir: "RIGHT",
+              }],
+              events: [],
+            }, false);
+
+            // 8. Modifier combos (Alt+KeyW, Ctrl+KeyD, Meta+KeyA, Ctrl+Space) NEVER enter held state,
+            //    and pressing Alt while holding W clears held inputs
+            setNowSec(18.0);
+            dispatchWindowKey("KeyW", "w", false, { altKey: true });
+            dispatchWindowKey("KeyD", "d", false, { ctrlKey: true });
+            dispatchWindowKey("KeyA", "a", false, { metaKey: true });
+            dispatchWindowKey("Space", " ", false, { ctrlKey: true });
+            const afterModCombos = {
+              moves: state.heldMoveKeys.length,
+              space: state.spaceHeld,
+            };
+            dispatchWindowKey("KeyW", "w", false);
+            const heldBeforeAlt = state.heldMoveKeys.length;
+            dispatchWindowKey("AltLeft", "Alt", false, { altKey: true });
+            const heldAfterAlt = state.heldMoveKeys.length;
+
+            // 9. mousemove with buttons === 0 self-heals stuck lmbHeld (released outside window)
+            setNowSec(19.0);
+            dispatchWindowMouseDown(0, el.canvas);
+            const lmbBeforeSelfHeal = state.lmbHeld;
+            dispatchWindowMouseMove(100, 100, { buttons: 0 });
+            const lmbAfterSelfHeal = state.lmbHeld;
+
+            // 10. Holding W across 3-2-1 countdown end moves immediately on GO! (and releasing before GO sends 0)
+            setNowSec(20.0);
+            startGd(3);
+            sentPackets.length = 0;
+            setNowSec(22.5);
+            dispatchWindowKey("KeyD", "d", false);
+            dispatchWindowKeyUp("KeyD", "d"); // released during countdown -> must NOT stick
+            setNowSec(22.95);
+            dispatchWindowKey("KeyW", "w", false); // held across countdown end
+            const movesDuringCd = sentPackets.filter((p) => p.type === "MOVE_POS").length;
+            setNowSec(23.0);
+            applyStateUpdate({ countdown_sec: 0, events: [] }, false);
+            processHeldInputs(23.0);
+            const posOnGo = state.localOwnedPos.slice();
+            const movesOnGo = sentPackets.filter((p) => p.type === "MOVE_POS").length;
+            dispatchWindowKeyUp("KeyW", "w");
+
+            // 11. Rapid direction switch: W held -> D down -> D up -> W resumes cleanly at 0.12s / 1/8.4s
+            setNowSec(30.0);
+            startGd(0);
+            sentPackets.length = 0;
+            dispatchWindowKey("KeyW", "w", false); // (15, 14)
+            setNowSec(30.05);
+            dispatchWindowKey("KeyD", "d", false); // (16, 14), moveRepeatNextAt = 30.17
+            setNowSec(30.08);
+            dispatchWindowKeyUp("KeyD", "d");      // back to W!
+            setNowSec(30.16);
+            processHeldInputs(30.16);              // < 30.17 -> no step yet
+            const switchBeforeDelay = sentPackets.filter((p) => p.type === "MOVE_POS").length;
+            setNowSec(30.17);
+            processHeldInputs(30.17);              // (16, 13) W resumes!
+            setNowSec(30.17 + 1 / 8.4);
+            processHeldInputs(30.17 + 1 / 8.4);    // (16, 12) W continues at 8.4/s!
+            const switchTrail = sentPackets.filter((p) => p.type === "MOVE_POS").map((p) => [p.x, p.y]);
+            dispatchWindowKeyUp("KeyW", "w");
+
+            // 12. Rapid 8.4/s continuous holding keeps MOVE_POS steps <= 16 cap
+            let tHold = 32.0;
+            setNowSec(tHold);
+            dispatchWindowKey("KeyD", "d", false);
+            tHold += 0.12;
+            setNowSec(tHold);
+            processHeldInputs(tHold);
+            for (let i = 0; i < 10; i++) {
+              tHold += 1 / 8.4;
+              setNowSec(tHold);
+              processHeldInputs(tHold);
+            }
+            const lastRapidPkt = sentPackets.filter((p) => p.type === "MOVE_POS").slice(-1)[0];
+            dispatchWindowKeyUp("KeyD", "d");
+
+            // 13. Ground Defense: holding KeyD while tapping/releasing ArrowRight (aim) keeps KeyD held!
+            setNowSec(40.0);
+            startGd(0);
+            sentPackets.length = 0;
+            dispatchWindowKey("KeyD", "d", false);
+            dispatchWindowKey("ArrowRight", "ArrowRight", false);
+            dispatchWindowKeyUp("ArrowRight", "ArrowRight");
+            const heldAfterArrowAimUp = state.heldMoveKeys.map((k) => k.code);
+            dispatchWindowKeyUp("KeyD", "d");
+
+            // 14. 60 Hz drift-compensated hold-move averages ~8.3-8.4 tiles/s (not quantized down to 7.5/s!)
+            const wallsWide = Array.from({ length: 60 }, () => Array(60).fill(0));
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 60,
+              walls: wallsWide,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                countdown_sec: 0,
+                players: [{
+                  player_id: "p1", username: "Tester", slot: 0, x: 1, y: 1,
+                  hp: 100, lives: 2, knocked_out: false, reload_cd: 0, aim_dir: "RIGHT",
+                }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+            sentPackets.length = 0;
+            setNowSec(50.0);
+            dispatchWindowKey("KeyD", "d", false); // initial step at t=50.0
+            const holdStartSec = 50.12;
+            let t60 = 50.0;
+            const simDurationSec = 5.0; // measure steps during [50.12, 55.12]
+            const stepsBeforeWindow = sentPackets.filter((p) => p.type === "MOVE_POS").length;
+            while (t60 < holdStartSec + simDurationSec - 1e-9) {
+              t60 += 1 / 60;
+              setNowSec(t60);
+              processHeldInputs(t60);
+            }
+            const sustainedSteps60Hz = sentPackets.filter((p) => p.type === "MOVE_POS").length - stepsBeforeWindow;
+            const sustainedRate60Hz = sustainedSteps60Hz / simDurationSec;
+            dispatchWindowKeyUp("KeyD", "d");
+
+            // 15. Rebinding shoot to ControlLeft fires without canceling held movement!
+            userSettings.keybinds.shoot = "ControlLeft";
+            setNowSec(60.0);
+            sentPackets.length = 0;
+            dispatchWindowKey("KeyW", "w", false);
+            dispatchWindowKey("ControlLeft", "Control", false, { ctrlKey: true });
+            const ctrlShootFired = sentPackets.filter((p) => p.type === "SHOOT").length;
+            const heldAfterCtrlShoot = state.heldMoveKeys.map((k) => k.code);
+            dispatchWindowKeyUp("ControlLeft", "Control");
+            dispatchWindowKeyUp("KeyW", "w");
+            userSettings.keybinds.shoot = "Space";
+
+            // 16. Ctrl+C in LOBBY still triggers btnCopyCode click cleanly
+            let copyClicked = false;
+            el.btnCopyCode.addEventListener("click", () => { copyClicked = true; });
+            applyLobbyState({
+              type: "LOBBY_STATE",
+              room_code: "MB2-STK123",
+              players: [{ player_id: "p1", username: "Tester", slot: 0, is_host: true }],
+              settings: defaultSettings(),
+              dev_mode: false,
+            });
+            dispatchWindowKey("KeyC", "c", false, { ctrlKey: true });
+
+            return {
+              afterHidden,
+              afterContextMenu,
+              afterPageHide,
+              afterPointerCancel,
+              afterFocusLost,
+              afterOpenSettings,
+              afterKeyUpInSettings,
+              afterShiftLayoutKeyUp,
+              spaceClearedAfterRebind,
+              afterKoUpdate,
+              afterKeysWhileKo,
+              afterModCombos,
+              heldBeforeAlt,
+              heldAfterAlt,
+              lmbBeforeSelfHeal,
+              lmbAfterSelfHeal,
+              movesDuringCd,
+              posOnGo,
+              movesOnGo,
+              switchBeforeDelay,
+              switchTrail,
+              rapidStepsLen: lastRapidPkt.steps.length,
+              rapidPos: [lastRapidPkt.x, lastRapidPkt.y],
+              heldAfterArrowAimUp,
+              sustainedRate60Hz,
+              ctrlShootFired,
+              heldAfterCtrlShoot,
+              copyClicked,
+            };
+            """,
+        )
+        zero_state = {"moves": 0, "space": False, "lmb": False}
+        self.assertEqual(res["afterHidden"], zero_state)
+        self.assertEqual(res["afterContextMenu"], zero_state)
+        self.assertEqual(res["afterPageHide"], zero_state)
+        self.assertEqual(res["afterPointerCancel"], zero_state)
+        self.assertEqual(res["afterFocusLost"], {"moves": 0, "space": False, "lmb": False, "pktsSent": 0})
+        self.assertEqual(res["afterOpenSettings"], zero_state)
+        self.assertEqual(res["afterKeyUpInSettings"], {"moves": 0, "space": False})
+        self.assertEqual(res["afterShiftLayoutKeyUp"], 0)
+        self.assertTrue(res["spaceClearedAfterRebind"])
+        self.assertEqual(res["afterKoUpdate"], zero_state)
+        self.assertEqual(res["afterKeysWhileKo"], {"moves": 0, "space": False})
+        self.assertEqual(res["afterModCombos"], {"moves": 0, "space": False})
+        self.assertEqual(res["heldBeforeAlt"], 1)
+        self.assertEqual(res["heldAfterAlt"], 0)
+        self.assertTrue(res["lmbBeforeSelfHeal"])
+        self.assertFalse(res["lmbAfterSelfHeal"])
+        self.assertEqual(res["movesDuringCd"], 0)
+        self.assertEqual(res["movesOnGo"], 1)
+        self.assertEqual(res["posOnGo"], [15, 14])
+        self.assertEqual(res["switchBeforeDelay"], 2)
+        self.assertEqual(res["switchTrail"], [[15, 14], [16, 14], [16, 13], [16, 12]])
+        self.assertLessEqual(res["rapidStepsLen"], 16)
+        self.assertEqual(res["rapidPos"], [28, 12])
+        self.assertEqual(res["heldAfterArrowAimUp"], ["KeyD"])
+        self.assertGreaterEqual(res["sustainedRate60Hz"], 8.2)
+        self.assertLessEqual(res["sustainedRate60Hz"], 8.6)
+        self.assertEqual(res["ctrlShootFired"], 1)
+        self.assertEqual(res["heldAfterCtrlShoot"], ["KeyW"])
+        self.assertTrue(res["copyClicked"])
+
+    def test_gd_damage_hit_flash_and_low_hp_creeping_vignette(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
+            applyUserSettings({ ...defaultUserSettings(), showGdTutorial: false }, true);
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB2-HIT123" });
+
+            const startGd = (hp = 100) => {
+              handleGameStart({
+                type: "GAME_START",
+                gamemode: MODE_GROUND,
+                grid_size: 12,
+                walls,
+                start_tile: null,
+                exit_tile: null,
+                duration_sec: 0,
+                countdown_sec: 0,
+                initial_painted: [],
+                gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+                state: {
+                  remaining_sec: 0,
+                  elapsed_ms: 0,
+                  countdown_sec: 0,
+                  players: [{
+                    player_id: "p1", username: "Cmdr", slot: 0, x: 5, y: 5,
+                    hp, lives: 2, knocked_out: false, reload_cd: 0, aim_dir: "RIGHT",
+                  }],
+                  fruits: [],
+                  waves_left: 0,
+                  unpainted_left: 0,
+                  events: [],
+                  gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+                },
+              });
+            };
+
+            // 1. Healthy start (100% HP): zero flash, zero low-HP creep, overlay hidden
+            setNowSec(10.0);
+            startGd(100);
+            renderGdHitOverlay(10000);
+            const initOverlay = { ...state.gdLastOverlayState, hidden: el.gdHitOverlay.classList.contains("hidden") };
+
+            // 2. Light hit (-10 HP: 100 -> 90) triggers scaled hit flash with exact 50/25/590ms envelope
+            setNowSec(11.0);
+            applyStateUpdate({
+              players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 5, y: 5, hp: 90, lives: 2, knocked_out: false }],
+              events: [],
+            }, false);
+            const lightPeak = state.gdHitFlashAnim ? state.gdHitFlashAnim.peakAlpha : 0;
+            const lightAt25ms = sampleGdHitFlashAlpha(11025);  // mid fade-in
+            const lightAt50ms = sampleGdHitFlashAlpha(11050);  // start hold
+            const lightAt70ms = sampleGdHitFlashAlpha(11070);  // during hold (50+25=75ms)
+            const lightAt370ms = sampleGdHitFlashAlpha(11370); // mid fade-out
+            const lightAt665ms = sampleGdHitFlashAlpha(11665); // end of 50+25+590=665ms
+
+            // 3. Heavy hit (-30 HP: 90 -> 60) scales stronger than light hit
+            setNowSec(12.0);
+            applyStateUpdate({
+              players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 5, y: 5, hp: 60, lives: 2, knocked_out: false }],
+              events: [],
+            }, false);
+            const heavyPeak = state.gdHitFlashAnim ? state.gdHitFlashAnim.peakAlpha : 0;
+            renderGdHitOverlay(12060);
+            const heavyVisibleDuringHold = !el.gdHitOverlay.classList.contains("hidden");
+
+            // 4. Rapid hit mid-flash (t=12.10s, -10 HP: 60 -> 50) refreshes & boosts smoothly without dipping
+            const alphaBeforeRapid = sampleGdHitFlashAlpha(12100);
+            setNowSec(12.10);
+            applyStateUpdate({
+              players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 5, y: 5, hp: 50, lives: 2, knocked_out: false }],
+              events: [],
+            }, false);
+            const rapidStartAlpha = state.gdHitFlashAnim ? state.gdHitFlashAnim.startAlpha : 0;
+            const rapidPeakAlpha = state.gdHitFlashAnim ? state.gdHitFlashAnim.peakAlpha : 0;
+
+            // 5. Low-HP creep: 0 at 49%+, active below 49%, approaches 0.81 opacity & 52% spread near 0%, ZERO heartbeat pulse
+            const creepAt49 = sampleGdLowHpCreep(49, false);
+            const creepAt30 = sampleGdLowHpCreep(30, false);
+            const creepAt10 = sampleGdLowHpCreep(10, false);
+            const creepNearZero = sampleGdLowHpCreep(0.01, false);
+            const creepWhenKo = sampleGdLowHpCreep(10, true);
+
+            // Verify steady across time (zero pulse) & renders visibly onto #gd-hit-overlay
+            state.gdHitFlashAnim = null;
+            state.gdDisplayHp.set("p1", 15);
+            state.gamePlayers[0].hp = 15;
+            renderGdHitOverlay(20000);
+            const steadyT1 = { ...state.gdLastOverlayState, hidden: el.gdHitOverlay.classList.contains("hidden") };
+            renderGdHitOverlay(20500);
+            const steadyT2 = { ...state.gdLastOverlayState, hidden: el.gdHitOverlay.classList.contains("hidden") };
+
+            // Healing back above 49% eases/clears creep cleanly to 0 and hides overlay
+            state.gdDisplayHp.set("p1", 75);
+            state.gamePlayers[0].hp = 75;
+            renderGdHitOverlay(21000);
+            const afterHeal = { ...state.gdLastOverlayState, hidden: el.gdHitOverlay.classList.contains("hidden") };
+
+            // 6. Clears cleanly on KO, GAME_OVER, GAME_START, LOBBY_STATE, and cleanupConnection
+            state.gdDisplayHp.set("p1", 12);
+            state.gamePlayers[0].hp = 12;
+            triggerGdHitFlash(25, 22000);
+            renderGdHitOverlay(22050);
+            const visibleBeforeKo = !el.gdHitOverlay.classList.contains("hidden");
+            setNowSec(22.1);
+            applyStateUpdate({
+              players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 5, y: 5, hp: 0, lives: 1, knocked_out: true }],
+              events: [],
+            }, false);
+            const afterKoCleared = state.gdHitFlashAnim === null && el.gdHitOverlay.classList.contains("hidden");
+
+            // Revive & re-trigger before GAME_OVER
+            startGd(20);
+            triggerGdHitFlash(20, 23000);
+            renderGdHitOverlay(23050);
+            handleGameOver({
+              type: "GAME_OVER",
+              gamemode: MODE_GROUND,
+              reason: "ALLY_VICTORY",
+              winner: "ALLY",
+              duration_sec: 90,
+              leaderboard: [],
+            });
+            const afterGameOverCleared = state.gdHitFlashAnim === null && el.gdHitOverlay.classList.contains("hidden");
+
+            // Re-trigger before LOBBY_STATE
+            startGd(20);
+            triggerGdHitFlash(20, 24000);
+            renderGdHitOverlay(24050);
+            applyLobbyState({
+              type: "LOBBY_STATE",
+              room_code: "MB2-HIT123",
+              players: [{ player_id: "p1", username: "Cmdr", slot: 0, is_host: true }],
+              settings: defaultSettings(),
+              dev_mode: false,
+            });
+            const afterLobbyCleared = state.gdHitFlashAnim === null && el.gdHitOverlay.classList.contains("hidden");
+
+            return {
+              hitCfg: GD_HIT_FLASH_CONFIG,
+              creepCfg: GD_LOW_HP_CREEP_CONFIG,
+              initOverlay,
+              lightPeak,
+              lightAt25ms,
+              lightAt50ms,
+              lightAt70ms,
+              lightAt370ms,
+              lightAt665ms,
+              heavyPeak,
+              heavyVisibleDuringHold,
+              alphaBeforeRapid,
+              rapidStartAlpha,
+              rapidPeakAlpha,
+              creepAt49,
+              creepAt30,
+              creepAt10,
+              creepNearZero,
+              creepWhenKo,
+              steadyT1,
+              steadyT2,
+              afterHeal,
+              visibleBeforeKo,
+              afterKoCleared,
+              afterGameOverCleared,
+              afterLobbyCleared,
+            };
+            """,
+        )
+        # Exact user-approved preset constants
+        self.assertEqual(res["hitCfg"]["style"], "edge_vignette")
+        self.assertEqual(res["hitCfg"]["color"], "#ef4444")
+        self.assertAlmostEqual(res["hitCfg"]["peakOpacity"], 0.43, places=3)
+        self.assertEqual(res["hitCfg"]["fadeInMs"], 50)
+        self.assertEqual(res["hitCfg"]["holdMs"], 25)
+        self.assertEqual(res["hitCfg"]["fadeOutMs"], 590)
+        self.assertEqual(res["hitCfg"]["edgeSpreadPct"], 23)
+        self.assertTrue(res["hitCfg"]["scaleWithDamage"])
+
+        self.assertTrue(res["creepCfg"]["enabled"])
+        self.assertEqual(res["creepCfg"]["startThresholdPct"], 49)
+        self.assertAlmostEqual(res["creepCfg"]["maxOpacity"], 0.81, places=3)
+        self.assertEqual(res["creepCfg"]["creepSpreadPct"], 52)
+        self.assertFalse(res["creepCfg"]["heartbeatPulse"])
+        self.assertAlmostEqual(res["creepCfg"]["pulseSpeedHz"], 0.5, places=2)
+        self.assertEqual(res["creepCfg"]["pulseStrength"], 0)
+
+        # Healthy idle state
+        self.assertEqual(res["initOverlay"]["hitAlpha"], 0)
+        self.assertEqual(res["initOverlay"]["creepAlpha"], 0)
+        self.assertTrue(res["initOverlay"]["hidden"])
+
+        # Hit flash 50/25/590ms envelope & damage scaling
+        self.assertGreater(res["lightPeak"], 0.25)
+        self.assertGreater(res["lightAt25ms"], 0.0)
+        self.assertLess(res["lightAt25ms"], res["lightPeak"])
+        self.assertAlmostEqual(res["lightAt50ms"], res["lightPeak"], places=4)
+        self.assertAlmostEqual(res["lightAt70ms"], res["lightPeak"], places=4)
+        self.assertGreater(res["lightAt370ms"], 0.0)
+        self.assertLess(res["lightAt370ms"], res["lightPeak"])
+        self.assertEqual(res["lightAt665ms"], 0)
+        self.assertGreater(res["heavyPeak"], res["lightPeak"])
+        self.assertTrue(res["heavyVisibleDuringHold"])
+
+        # Rapid hit refreshes/boosts without dipping
+        self.assertAlmostEqual(res["rapidStartAlpha"], res["alphaBeforeRapid"], places=4)
+        self.assertGreater(res["rapidPeakAlpha"], res["alphaBeforeRapid"])
+
+        # Low-HP creep progression, exact bounds, zero heartbeat pulse, heal fade-out
+        self.assertEqual(res["creepAt49"]["alpha"], 0)
+        self.assertGreater(res["creepAt30"]["alpha"], 0)
+        self.assertGreater(res["creepAt10"]["alpha"], res["creepAt30"]["alpha"])
+        self.assertGreater(res["creepAt10"]["spreadFrac"], res["creepAt30"]["spreadFrac"])
+        self.assertAlmostEqual(res["creepNearZero"]["alpha"], 0.81, places=2)
+        self.assertAlmostEqual(res["creepNearZero"]["spreadFrac"], 0.52, places=2)
+        self.assertEqual(res["creepWhenKo"]["alpha"], 0)
+        self.assertFalse(res["steadyT1"]["hidden"])
+        self.assertAlmostEqual(res["steadyT1"]["creepAlpha"], res["steadyT2"]["creepAlpha"], places=6)
+        self.assertEqual(res["afterHeal"]["creepAlpha"], 0)
+        self.assertTrue(res["afterHeal"]["hidden"])
+
+        # Clean clears on KO / GAME_OVER / LOBBY_STATE
+        self.assertTrue(res["visibleBeforeKo"])
+        self.assertTrue(res["afterKoCleared"])
+        self.assertTrue(res["afterGameOverCleared"])
+        self.assertTrue(res["afterLobbyCleared"])
+
+        # CSS layering check: pointer-events: none and z-index: 30 (strictly below tutorial 48 & settings 70)
+        self.assertIn('id="gd-hit-overlay"', self.html)
+        self.assertRegex(self.html, r"\.gd-hit-overlay\s*\{[^}]*pointer-events:\s*none;[^}]*z-index:\s*30;")
 
 
 if __name__ == "__main__":

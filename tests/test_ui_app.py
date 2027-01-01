@@ -652,14 +652,20 @@ class HeadlessUIAppTests(unittest.TestCase):
         )
         self.assertNotIn("game_start", played)
 
-        # 3. Prediction expiry test (Audit #3): suppose continuous RIGHT taps at t=5.00, 5.15, 5.28, 5.40 are all dropped by server
-        # (server stays at (0,0) with last_move_seq=0). Once >1.5s passes after the last unconfirmed tap, STATE_UPDATE prunes _pending_moves back to (0, 0).
+        # 3. Client-owned movement stays rock-steady with ZERO snap-back under high-RTT / stale STATE_UPDATE
         self.app._countdown_end_at = 0.0
+        # Pressing DOWN at (0, 0) into WALL_DOWN plays "move_fail" without changing _local_owned_pos
+        played.clear()
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=4.95)
+        self.assertEqual(played, ["move_fail"])
+        self.assertEqual(self.app._local_owned_pos, (0, 0))
+
+        # Four RIGHT taps advance _local_owned_pos to (4, 0); stale server STATE_UPDATE at (0,0) does NOT snap back
         for tap_t in (5.00, 5.15, 5.28, 5.40):
             self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=tap_t)
-        self.assertEqual(len(self.app._pending_moves), 4)
+        self.assertEqual(len(self.app._unacked_steps), 4)
+        self.assertEqual(self.app._local_owned_pos, (4, 0))
         self.assertEqual(self.app._predicted_local_pos(self.app._local_game_player(), 5.41), (4, 0))
-        # Once 1.5s passes after the last unconfirmed tap, STATE_UPDATE clears _pending_moves back to (0, 0)
         self.app._apply_state_update(
             {
                 "type": "STATE_UPDATE",
@@ -676,11 +682,13 @@ class HeadlessUIAppTests(unittest.TestCase):
             },
             now=6.95,
         )
-        self.assertEqual(self.app._pending_moves, [])
+        self.assertEqual(self.app._local_owned_pos, (4, 0))
+        self.assertEqual(self.app._predicted_local_pos(self.app._local_game_player(), 6.96), (4, 0))
         played.clear()
-        # Pressing DOWN at (0, 0) where WALL_DOWN exists MUST play "move_fail" (not ghost-step from (1, 0)!)
-        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=6.96)
+        # Pressing RIGHT at x=4 outer boundary plays "move_fail" without changing _local_owned_pos
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=6.96)
         self.assertEqual(played, ["move_fail"])
+        self.assertEqual(self.app._local_owned_pos, (4, 0))
 
     def test_dim_tile_opacity_reduced_and_bright_standing_tile_pops(self) -> None:
         self.assertAlmostEqual(ui_app.DIM_TILE_WEIGHT, 0.42, places=3)
@@ -1558,7 +1566,9 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app.local_player_id = "p1"
         self.assertEqual(pygame.key.get_repeat(), (0, 0))
 
-        # 1. Tiles Coloring (Arrows + WASD both hold-move: immediate tap, 0.35s delay, then 1/6s = 6 tiles/s interval)
+        # 1. Tiles Coloring (Arrows + WASD both hold-move: immediate tap, 0.12s delay, then 1/8.4s = 8.4 tiles/s interval)
+        self.assertAlmostEqual(ui_app.HOLD_MOVE_INITIAL_DELAY_SEC, 0.12, places=6)
+        self.assertAlmostEqual(ui_app.HOLD_MOVE_INTERVAL_SEC, 1.0 / 8.4, places=6)
         self.app._handle_game_start(
             {
                 "type": "GAME_START",
@@ -1585,26 +1595,26 @@ class HeadlessUIAppTests(unittest.TestCase):
         )
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT, mod=0, unicode=""), now=2.0)
         self.assertEqual(moves, ["RIGHT"])
-        # Before 0.18s initial delay -> no repeat yet
-        self.app.render_frame(2.15)
+        # Before 0.12s initial delay -> no repeat yet
+        self.app.render_frame(2.10)
         self.assertEqual(moves, ["RIGHT"])
-        # At 0.18s -> 2nd move fires
+        # At 0.12s -> 2nd move fires
         self.app.game_players[0]["x"] = 2
-        self.app.render_frame(2.18)
+        self.app.render_frame(2.12)
         self.assertEqual(moves, ["RIGHT", "RIGHT"])
-        # Before next 1/7s (~0.1429s -> 2.30 < 2.3229) -> no move yet
-        self.app.render_frame(2.30)
+        # Before next 1/8.4s (~0.1190s -> 2.22 < 2.2390) -> no move yet
+        self.app.render_frame(2.22)
         self.assertEqual(moves, ["RIGHT", "RIGHT"])
-        # At 2.33 (>= 2.18 + 1/7) -> 3rd move fires (7 tiles/s)
+        # At 2.24 (>= 2.12 + 1/8.4) -> 3rd move fires (8.4 tiles/s)
         self.app.game_players[0]["x"] = 3
-        self.app.render_frame(2.33)
+        self.app.render_frame(2.24)
         self.assertEqual(moves, ["RIGHT", "RIGHT", "RIGHT"])
         # KEYUP stops hold-to-move cleanly
         self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_RIGHT, mod=0))
         self.app.render_frame(3.50)
         self.assertEqual(moves, ["RIGHT", "RIGHT", "RIGHT"])
 
-        # 2. Ground Defense: WASD hold-to-move works (latest held key wins, 7 tiles/s) and stops on KEYUP
+        # 2. Ground Defense: WASD hold-to-move works (latest held key wins, 8.4 tiles/s) and stops on KEYUP
         moves.clear()
         self.app._handle_game_start(
             {
@@ -1637,13 +1647,13 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(moves, ["RIGHT", "UP"])
         self.app.game_players[0]["x"] = 6
         self.app.game_players[0]["y"] = 4
-        # 0.18s after pressing W -> repeats UP
-        self.app.render_frame(6.28)
+        # 0.12s after pressing W -> repeats UP
+        self.app.render_frame(6.22)
         self.assertEqual(moves, ["RIGHT", "UP", "UP"])
-        # Release W while still holding D -> resumes RIGHT on next 1/7s beat (~6.43)
+        # Release W while still holding D -> resumes RIGHT on next 1/8.4s beat (~6.34)
         self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_w, mod=0))
         self.app.game_players[0]["y"] = 3
-        self.app.render_frame(6.43)
+        self.app.render_frame(6.34)
         self.assertEqual(moves, ["RIGHT", "UP", "UP", "RIGHT"])
         self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_d, mod=0))
         self.app.render_frame(7.50)
@@ -1697,17 +1707,18 @@ class HeadlessUIAppTests(unittest.TestCase):
             self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_SPACE, mod=0))
         self.assertEqual(len(shoots), 10)
 
-        # Holding Space fires immediately at 4.0, then every 1/3s (~4.34, ~4.68) = 3 shots/sec
+        # Holding Space fires immediately at 4.0, then every 1/6s (~4.17, ~4.34) = 6 shots/sec
+        self.assertAlmostEqual(ui_app.HOLD_SHOOT_INTERVAL_SEC, 1.0 / 6.0, places=6)
         shoots.clear()
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=4.0)
         self.assertEqual(len(shoots), 1)
-        self.app.render_frame(4.30)
+        self.app.render_frame(4.15)
         self.assertEqual(len(shoots), 1)
+        self.app.render_frame(4.17)
+        self.assertEqual(len(shoots), 2)
+        self.app.render_frame(4.32)
+        self.assertEqual(len(shoots), 2)
         self.app.render_frame(4.34)
-        self.assertEqual(len(shoots), 2)
-        self.app.render_frame(4.65)
-        self.assertEqual(len(shoots), 2)
-        self.app.render_frame(4.68)
         self.assertEqual(len(shoots), 3)
         self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_SPACE, mod=0))
         self.app.render_frame(6.00)
@@ -1795,7 +1806,7 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(shoots, [])
         self.assertFalse(self.app._lmb_shoot_held)
 
-        # 4. Clicking on the board shoots (10/s rapid clicks + 3/s held LMB, stops on MOUSEBUTTONUP)
+        # 4. Clicking on the board shoots (10/s rapid clicks + 6/s held LMB, stops on MOUSEBUTTONUP)
         board_pt = (p_cx + 40, p_cy)
         for i in range(5):
             t_click = 2.0 + i * 0.10
@@ -1806,11 +1817,11 @@ class HeadlessUIAppTests(unittest.TestCase):
         shoots.clear()
         self.app._handle_mouse_click(board_pt, now=3.0)
         self.assertEqual(len(shoots), 1)
-        self.app.render_frame(3.30)
+        self.app.render_frame(3.15)
         self.assertEqual(len(shoots), 1)
-        self.app.render_frame(3.34)
+        self.app.render_frame(3.17)
         self.assertEqual(len(shoots), 2)
-        self.app.render_frame(3.68)
+        self.app.render_frame(3.34)
         self.assertEqual(len(shoots), 3)
         self.app._handle_mouse_up(pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=board_pt))
         self.app.render_frame(5.0)
@@ -3962,15 +3973,17 @@ class HeadlessUIAppTests(unittest.TestCase):
         )
         played.clear()
         moves_sent.clear()
-        # Tap DOWN into WALL_DOWN at (0,0) -> plays move_fail yet still sends MOVE; then 3 RIGHT + DOWN + RIGHT all send!
+        # Tap DOWN into WALL_DOWN at (0,0) -> plays move_fail without mutating position; then 3 RIGHT + DOWN + RIGHT all send!
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=10.05)
         self.assertIn("move_fail", played)
+        self.assertEqual(self.app._local_owned_pos, (0, 0))
         for i in range(3):
             self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=10.1 + i * 0.03)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=10.20)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=10.23)
-        self.assertEqual(len(self.app._pending_moves), 6)
-        self.assertEqual(moves_sent, ["DOWN", "RIGHT", "RIGHT", "RIGHT", "DOWN", "RIGHT"])
+        self.assertEqual(len(self.app._unacked_steps), 5)
+        self.assertEqual(self.app._local_owned_pos, (4, 1))
+        self.assertEqual(moves_sent, ["RIGHT", "RIGHT", "RIGHT", "DOWN", "RIGHT"])
 
         # 2. Compact 2-element [pid, prog] Ground Defense pulse updates reuse cached flat_path and render properly
         path_flat = [2, 5, 3, 5, 4, 5, 5, 5, 6, 5]
@@ -4216,7 +4229,8 @@ class HeadlessUIAppTests(unittest.TestCase):
             now=20.0,
         )
         self.assertEqual(self.app._move_seq, 0)
-        self.assertEqual(self.app._pending_moves, [])
+        self.assertEqual(self.app._unacked_steps, [])
+        self.assertEqual(self.app._local_owned_pos, (0, 0))
         self.assertEqual(self.app._vis_player_pos, {})
 
         # First render seeds visual positions at (0.0, 0.0) and (5.0, 5.0)
@@ -4224,12 +4238,12 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertEqual(self.app._vis_player_pos["p1"], (0.0, 0.0))
         self.assertEqual(self.app._vis_player_pos["p2"], (5.0, 5.0))
 
-        # Send RIGHT (seq=1) then DOWN (seq=2) then RIGHT into wall at (1,1) (seq=3) before any server ack
+        # Send RIGHT (seq=1) then DOWN (seq=2) then RIGHT into wall at (1,1) (blocked locally, no invalid step sent)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=20.02)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0, unicode="s"), now=20.04)
         self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=20.06)
-        self.assertEqual(sent_moves, [("RIGHT", 1), ("DOWN", 2), ("RIGHT", 3)])
-        # Wall at (1,1) blocks seq=3, so predicted tile is (1, 1)
+        self.assertEqual(sent_moves, [("RIGHT", 1), ("DOWN", 2)])
+        # Wall at (1,1) blocks RIGHT, so client-owned tile stays (1, 1)
         self.assertEqual(self.app._predicted_local_pos(self.app._local_game_player(), 20.06), (1, 1))
 
         # Render 16ms later: sub-tile glide moves smoothly between (0,0) and (1,1), camera follows predicted (1.5, 1.5)
@@ -4242,7 +4256,7 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertAlmostEqual(self.app._cam_x, 1.5, places=3)
         self.assertAlmostEqual(self.app._cam_y, 1.5, places=3)
 
-        # Partial ack (last_move_seq=1, state_seq=5, authoritative=(1, 0)): seq=1 pruned, seq=2 replayed -> predicted still (1, 1) (zero rubberband!)
+        # Partial ack (last_move_seq=1, state_seq=5, authoritative=(1, 0)): seq=1 pruned, seq=2 kept -> _local_owned_pos stays (1, 1) (zero rubberband!)
         self.app._apply_state_update(
             {
                 "type": "STATE_UPDATE",
@@ -4261,7 +4275,7 @@ class HeadlessUIAppTests(unittest.TestCase):
             now=20.10,
         )
         self.assertEqual(self.app._last_state_seq, 5)
-        self.assertEqual([s for s, _, _ in self.app._pending_moves], [2, 3])
+        self.assertEqual([s for s, _, _, _ in self.app._unacked_steps], [2])
         self.assertEqual(self.app._predicted_local_pos(self.app._local_game_player(), 20.10), (1, 1))
 
         # Stale out-of-order STATE_UPDATE (state_seq=3 <= 5) must be dropped completely
@@ -4289,20 +4303,22 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app.render_frame(20.12)
         self.assertEqual(self.app._vis_player_pos["p2"], (9.0, 5.0))
 
-        # Pending moves cap at 16 WITHOUT evicting oldest pending move (seq=2 stays at head!), while all sends still fire
+        # Unacked steps window keeps the newest 16 open moves while every open step sends cleanly
         for i in range(20):
-            self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=20.2 + i * 0.01)
-        self.assertEqual(len(self.app._pending_moves), 16)
-        self.assertEqual(self.app._pending_moves[0][0], 2)
-        self.assertEqual(self.app._pending_moves[-1][0], 17)
-        self.assertEqual(len(sent_moves), 23)
-        self.assertEqual(sent_moves[-1][1], 23)
+            key = pygame.K_s if (i % 2 == 0) else pygame.K_w
+            self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=key, mod=0, unicode=""), now=20.2 + i * 0.01)
+        self.assertEqual(len(self.app._unacked_steps), 16)
+        self.assertEqual(self.app._unacked_steps[0][0], 7)
+        self.assertEqual(self.app._unacked_steps[-1][0], 22)
+        self.assertEqual(len(sent_moves), 22)
+        self.assertEqual(sent_moves[-1][1], 22)
 
-        # Returning to lobby resets prediction, state_seq & visual glide state
+        # Returning to lobby resets client-owned pos, unacked steps, state_seq & visual glide state
         self.app._handle_lobby_state({"type": "LOBBY_STATE", "room_code": "MB2-TEST01", "players": [], "settings": protocol.default_lobby_settings()})
         self.assertEqual(self.app._move_seq, 0)
         self.assertEqual(self.app._last_state_seq, 0)
-        self.assertEqual(self.app._pending_moves, [])
+        self.assertIsNone(self.app._local_owned_pos)
+        self.assertEqual(self.app._unacked_steps, [])
         self.assertEqual(self.app._vis_player_pos, {})
 
     def test_v144_dev_hud_live_ping_and_transport_telemetry(self) -> None:
@@ -4996,6 +5012,864 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertAlmostEqual(self.app._last_cam_transform[3], 1.0, places=2)
         self.assertGreater(self.app._last_gd_tutorial_card_rect.height, 0)
         self.assertGreater(self.app._last_gd_tutorial_card_rect.top, self.app.win_h // 2)
+
+    def test_v147_client_owned_move_pos_optimistic_tiles_instant_laser_and_p2p_udp_hud(self) -> None:
+        import pygame
+        import ui_gd_render as gd_gfx
+
+        move_pos_calls: list[tuple[int, int, int, list[list[int]]]] = []
+        shoot_calls: list[tuple[str | None, int | None, int | None, int | None]] = []
+        played: list[str] = []
+
+        class V147StubClient:
+            def __init__(self, rtt_ms: float | None = 1.8, transport_mode: str = "P2P-UDP") -> None:
+                self.rtt_ms = rtt_ms
+                self.transport_mode = transport_mode
+
+            def send_move_pos(self, x: int, y: int, seq: int, steps: list[list[int]] | None = None) -> None:
+                move_pos_calls.append((x, y, seq, list(steps or [])))
+
+            def send_shoot(
+                self,
+                direction: str | None = None,
+                x: int | None = None,
+                y: int | None = None,
+                target_unit_id: int | None = None,
+            ) -> None:
+                shoot_calls.append((direction, x, y, target_unit_id))
+
+            def close(self) -> None:
+                pass
+
+        # 1. [P2P-UDP] HUD telemetry formatting
+        self.assertEqual(ui_app._format_net_telemetry(V147StubClient(1.8, "P2P-UDP")), "2MS [P2P-UDP]")
+        self.assertEqual(ui_app._format_net_telemetry(V147StubClient(0.4, "P2P-UDP")), "<1MS [P2P-UDP]")
+        self.assertEqual(ui_app._format_net_telemetry(V147StubClient(None, "P2P-UDP")), "-- [P2P-UDP]")
+
+        # 2. Ground Defense: MOVE_POS + zero snap-back + optimistic Ally blue tiles + instant laser + Favor-the-Shooter + dedup
+        self.app.client = V147StubClient(2.0, "P2P-UDP")
+        setattr(self.app.sfx, "play", lambda name, volume_scale=1.0: played.append(name))
+        self.app.local_player_id = "p1"
+        n = 16
+        walls = [[0] * n for _ in range(n)]
+        # Put a vertical wall between (6, 5) and (7, 5) to verify wall-blocked optimistic paint & laser wall-stop
+        walls[5][6] |= protocol.WALL_RIGHT
+        walls[5][7] |= protocol.WALL_LEFT
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": n,
+                "walls": walls,
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [
+                        {"id": 0, "x": 2, "y": 5, "span": 3, "is_center": False, "owner": "ALLY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
+                        {"id": 1, "x": 13, "y": 5, "span": 3, "is_center": False, "owner": "ENEMY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
+                    ],
+                    "ally_tiles": [[4, 5]],
+                    "enemy_tiles": [[11, 5]],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [
+                        {
+                            "player_id": "p1",
+                            "username": "Ace",
+                            "slot": 0,
+                            "x": 4,
+                            "y": 5,
+                            "hp": 100.0,
+                            "lives": 2,
+                            "knocked_out": False,
+                            "aim_dir": "RIGHT",
+                            "reload_cd": 0.0,
+                            "yellow_coins": 0,
+                            "red_coins": 0,
+                            "medkit_cd": 0.0,
+                            "ally_buy_cd": 0.0,
+                            "last_move_seq": 0,
+                        },
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {
+                        "units": [
+                            [701, 1, 2, 5, 8, 5, 8, 0.0, protocol.GD_UNIT_KIND_NORMAL],  # exact DOWN ray from (5,5)
+                            [702, 1, 3, 6, 9, 6, 9, 0.0, protocol.GD_UNIT_KIND_NORMAL],  # 1-tile perp from DOWN ray
+                        ],
+                    },
+                },
+            },
+            now=10.0,
+        )
+        self.assertEqual(self.app._local_owned_pos, (4, 5))
+
+        # Step RIGHT to (5, 5): immediate _local_owned_pos=(5,5), sends MOVE_POS with steps, optimistically paints (5,5) blue!
+        played.clear()
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=10.1)
+        self.assertEqual(self.app._local_owned_pos, (5, 5))
+        self.assertIn((5, 5), self.app._optimistic_ally_tiles)
+        self.assertEqual(move_pos_calls[-1], (5, 5, 1, [[5, 5]]))
+        self.assertEqual(played, ["move"])
+
+        # Step RIGHT again to (6, 5): chains off optimistic (5,5) -> optimistically paints (6,5) blue too!
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=10.2)
+        self.assertEqual(self.app._local_owned_pos, (6, 5))
+        self.assertIn((6, 5), self.app._optimistic_ally_tiles)
+        self.assertEqual(move_pos_calls[-1], (6, 5, 2, [[5, 5], [6, 5]]))
+
+        # Step RIGHT into wall between (6,5)-(7,5): blocked -> move_fail, stays (6,5), no invalid MOVE_POS sent
+        played.clear()
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=10.25)
+        self.assertEqual(played, ["move_fail"])
+        self.assertEqual(self.app._local_owned_pos, (6, 5))
+        self.assertEqual(len(move_pos_calls), 2)
+
+        # Render frame -> optimistic tile (5, 5) visibly renders as GD_ALLY_TILE_RGB even before server ally_added!
+        self.app._cam_mode = "full_maze"
+        self.app._cam_zoom = 1.0
+        self.app.render_frame(10.3)
+        bx, by, board_px = self.app._last_board_rect
+        edges = [round(i * board_px / n) for i in range(n + 1)]
+        opt_px = self.app.surface.get_at((bx + edges[5] + 4, by + edges[5] + 4))[:3]
+        self.assertEqual(opt_px, gd_gfx.GD_ALLY_TILE_RGB)
+
+        # Server confirms ally_added (5,5) and acks seq=1 while player still at (6,5): no snap-back, (5,5) pruned from optimistic!
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 400,
+                "players": [
+                    {**self.app.game_players[0], "x": 5, "y": 5, "last_move_seq": 1},
+                ],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {"ally_added": [[5, 5]]},
+            },
+            now=10.4,
+        )
+        self.assertEqual(self.app._local_owned_pos, (6, 5))
+        self.assertNotIn((5, 5), self.app._optimistic_ally_tiles)
+        self.assertIn((6, 5), self.app._optimistic_ally_tiles)
+        self.assertEqual([s for s, _, _, _ in self.app._unacked_steps], [2])
+
+        # Optimistic tile (6, 5) expires cleanly after 1.5s TTL if unconfirmed
+        self.app._prune_optimistic_ally_tiles(11.8)
+        self.assertNotIn((6, 5), self.app._optimistic_ally_tiles)
+
+        # Step LEFT back to (5, 5) and aim DOWN -> exact ray hits unit 701 at (5, 8)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_a, mod=0, unicode="a"), now=12.0)
+        self.assertEqual(self.app._local_owned_pos, (5, 5))
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN, mod=0, unicode=""), now=12.05)
+        played.clear()
+        self.app.gd_lasers.clear()
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=12.1)
+        self.assertEqual(shoot_calls[-1], ("DOWN", 5, 5, 701))
+        self.assertEqual(len(self.app.gd_lasers), 1)
+        self.assertEqual(self.app.gd_lasers[0][:4], (5, 5, 5, 8))
+        self.assertTrue(self.app.gd_lasers[0][5])
+        self.assertEqual(played, ["laser"])
+
+        # Host echoes matching LASER_FIRED for p1 within 0.30s -> deduplicated (no double beam or double SFX!)
+        played.clear()
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 2200,
+                "players": [{**self.app.game_players[0], "x": 5, "y": 5, "aim_dir": "DOWN", "last_move_seq": 3}],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [
+                    {"kind": "LASER_FIRED", "player_id": "p1", "x0": 5, "y0": 5, "x1": 5, "y1": 8, "hit": "enemy_unit"},
+                    {"kind": "LASER_FIRED", "player_id": "p2", "x0": 2, "y0": 5, "x1": 2, "y1": 8, "hit": None},
+                ],
+                "gd": {"units": [[702, 1, 3, 6, 9, 6, 9, 0.0, protocol.GD_UNIT_KIND_NORMAL]]},
+            },
+            now=12.2,
+        )
+        # Only remote p2's beam was added (total 2 beams, not 3), and SFX played once (for p2)
+        self.assertEqual(len(self.app.gd_lasers), 2)
+        self.assertEqual(played, ["laser"])
+
+        # Shoot DOWN again when only off-axis unit 702 at (6, 9) (perp=1, along=4) remains -> straight ray ONLY (no diagonal lock!)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=12.35)
+        self.assertEqual(shoot_calls[-1], ("DOWN", 5, 5, None))
+        self.assertEqual(self.app.gd_lasers[-1][:4], (5, 5, 5, 13))
+        self.assertFalse(self.app.gd_lasers[-1][5])
+        self.assertEqual(self.app._gd_pending_local_shots, 1)
+
+        # High-RTT (>300 ms) host echo for p1's shot at now=12.80 (dt=0.45s > 0.30s) is STILL deduplicated via _gd_pending_local_shots > 0!
+        lasers_before = len(self.app.gd_lasers)
+        played.clear()
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 2800,
+                "players": [{**self.app.game_players[0], "x": 5, "y": 5, "aim_dir": "DOWN", "last_move_seq": 3}],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [
+                    {"kind": "LASER_FIRED", "player_id": "p1", "x0": 5, "y0": 5, "x1": 5, "y1": 13, "hit": None},
+                ],
+                "gd": {},
+            },
+            now=12.80,
+        )
+        self.assertEqual(len(self.app.gd_lasers), lasers_before)
+        self.assertEqual(played, [])
+        self.assertEqual(self.app._gd_pending_local_shots, 0)
+
+        # Idle drift healing: when not moving for >2.0s with empty _unacked_steps, even a 1-tile discrepancy heals cleanly
+        self.app._local_owned_pos = (6, 5)
+        self.app._unacked_steps.clear()
+        self.app._last_local_move_ts = 10.0
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 2900,
+                "players": [{**self.app.game_players[0], "x": 5, "y": 5, "last_move_seq": 3}],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+            },
+            now=12.85,
+        )
+        self.assertEqual(self.app._local_owned_pos, (5, 5))
+
+        # KO & Revive resync _local_owned_pos to server position cleanly
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 3000,
+                "players": [{**self.app.game_players[0], "x": 2, "y": 5, "knocked_out": True, "last_move_seq": 3}],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+            },
+            now=13.0,
+        )
+        self.assertEqual(self.app._local_owned_pos, (2, 5))
+        self.app._local_owned_pos = (9, 9)
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 3500,
+                "players": [{**self.app.game_players[0], "x": 2, "y": 5, "knocked_out": False, "last_move_seq": 3}],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+            },
+            now=13.5,
+        )
+        self.assertEqual(self.app._local_owned_pos, (2, 5))
+
+        # 3. Tiles Coloring optimistic painting (respects takeover_tiles=False vs True)
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": 8,
+                "walls": [[0] * 8 for _ in range(8)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 120,
+                "countdown_sec": 0.0,
+                "takeover_tiles": False,
+                "initial_painted": [[0, 0, 0], [2, 0, 1]],
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 120.0,
+                    "elapsed_ms": 0,
+                    "players": [{"player_id": "p1", "username": "Ace", "slot": 0, "x": 0, "y": 0, "score": 1, "escaped": False, "escape_ms": None}],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 62,
+                    "events": [],
+                },
+            },
+            now=20.0,
+        )
+        # Step onto unpainted (1, 0) -> painted slot 0 immediately; step onto opponent (2, 0) with takeover=False -> stays slot 1
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=20.1)
+        self.assertEqual(self.app.painted.get((1, 0)), 0)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=20.2)
+        self.assertEqual(self.app.painted.get((2, 0)), 1)
+
+        # With takeover_tiles=True: stepping onto opponent tile overwrites optimistically with slot 0!
+        self.app.takeover_tiles = True
+        self.app.painted[(3, 0)] = 2
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=20.3)
+        self.assertEqual(self.app.painted.get((3, 0)), 0)
+
+    def test_stuck_movement_cleared_on_settings_f11_focus_ko_rebind_keyup_and_os_watchdog(self) -> None:
+        from unittest import mock
+        import pygame
+
+        moves: list[tuple[int, int, int]] = []
+        shoots: list[str | None] = []
+
+        class StubClient:
+            def send_move_pos(self, x: int, y: int, seq: int, steps: list[list[int]] | None = None) -> None:
+                moves.append((x, y, seq))
+
+            def send_shoot(
+                self,
+                direction: str | None = None,
+                x: int | None = None,
+                y: int | None = None,
+                target_unit_id: int | None = None,
+            ) -> None:
+                shoots.append(direction)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubClient()
+        self.app.local_player_id = "p1"
+        n = 16
+        gd_start_pkt = {
+            "type": "GAME_START",
+            "gamemode": protocol.MODE_GROUND,
+            "grid_size": n,
+            "walls": [[0] * n for _ in range(n)],
+            "start_tile": None,
+            "exit_tile": None,
+            "duration_sec": 0,
+            "countdown_sec": 0.0,
+            "initial_painted": [],
+            "gd_init": {"difficulty": protocol.GD_DIFF_MEDIUM, "pois": [], "ally_tiles": [], "enemy_tiles": [], "max_enemy_level": 5},
+            "state": {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 0,
+                "players": [
+                    {
+                        "player_id": "p1",
+                        "username": "Alice",
+                        "slot": 0,
+                        "x": 8,
+                        "y": 8,
+                        "hp": 100.0,
+                        "lives": 2,
+                        "knocked_out": False,
+                        "aim_dir": "RIGHT",
+                        "reload_cd": 0.0,
+                        "yellow_coins": 0,
+                        "red_coins": 0,
+                        "medkit_cd": 0.0,
+                        "ally_buy_cd": 0.0,
+                        "last_move_seq": 0,
+                    },
+                ],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+            },
+        }
+        self.app._handle_game_start(gd_start_pkt, now=1.0)
+
+        def _hold_all(ts: float) -> None:
+            self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_w, mod=0, unicode="w"), now=ts)
+            self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=ts)
+            self.app._lmb_shoot_held = True
+            self.assertEqual(self.app._held_move_keys, [pygame.K_w])
+            self.assertTrue(self.app._space_held)
+            self.assertTrue(self.app._lmb_shoot_held)
+
+        def _assert_all_cleared() -> None:
+            self.assertEqual(self.app._held_move_keys, [])
+            self.assertFalse(self.app._space_held)
+            self.assertFalse(self.app._lmb_shoot_held)
+            self.assertEqual(self.app._next_move_repeat_at, 0.0)
+            self.assertEqual(self.app._next_shoot_repeat_at, 0.0)
+
+        # 1. Opening Settings clears held inputs; releasing W while Settings is open is NEVER swallowed
+        _hold_all(2.0)
+        self.app._open_settings()
+        _assert_all_cleared()
+        # Even if a held key existed while _settings_open is True, KEYUP via _process_pygame_events removes it
+        self.app._held_move_keys = [pygame.K_w]
+        self.app._space_held = True
+        with mock.patch("pygame.event.get", return_value=[
+            pygame.event.Event(pygame.KEYUP, key=pygame.K_w, mod=0),
+            pygame.event.Event(pygame.KEYUP, key=pygame.K_SPACE, mod=0),
+        ]):
+            self.app._process_pygame_events(2.1)
+        self.assertEqual(self.app._held_move_keys, [])
+        self.assertFalse(self.app._space_held)
+
+        # Entering keybind rebind & closing Settings clear held inputs
+        self.app._held_move_keys = [pygame.K_d]
+        self.app._begin_rebind("move_up")
+        self.assertEqual(self.app._held_move_keys, [])
+        self.assertEqual(self.app._settings_rebind_action, "move_up")
+        self.app._held_move_keys = [pygame.K_a]
+        self.app._close_settings(apply_changes=False)
+        _assert_all_cleared()
+
+        # 2. Toggling fullscreen (F11) clears held inputs so dropped Windows KEYUP never sticks
+        _hold_all(3.0)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11, mod=0, unicode=""), now=3.05)
+        _assert_all_cleared()
+        self.app._toggle_fullscreen()  # restore windowed
+
+        # 3. Mouse leaving window (APPMOUSEFOCUS) must NOT cancel held movement/shooting
+        _hold_all(3.5)
+        with mock.patch("pygame.event.get", return_value=[
+            pygame.event.Event(pygame.ACTIVEEVENT, gain=0, state=pygame.APPMOUSEFOCUS),
+        ]):
+            self.app._process_pygame_events(3.55)
+        self.assertEqual(self.app._held_move_keys, [pygame.K_w])
+        self.assertTrue(self.app._space_held)
+        self.assertTrue(self.app._lmb_shoot_held)
+
+        # Focus/window loss events (APPINPUTFOCUS, APPACTIVE, WINDOWFOCUSLOST, WINDOWMINIMIZED, WINDOWHIDDEN, KEYMAPCHANGED)
+        focus_events = [
+            pygame.event.Event(pygame.ACTIVEEVENT, gain=0, state=pygame.APPINPUTFOCUS),
+            pygame.event.Event(pygame.ACTIVEEVENT, gain=0, state=pygame.APPACTIVE),
+        ]
+        for ev_name in ("WINDOWFOCUSLOST", "WINDOWMINIMIZED", "WINDOWHIDDEN", "KEYMAPCHANGED"):
+            ev_type = getattr(pygame, ev_name, None)
+            if ev_type is not None:
+                focus_events.append(pygame.event.Event(ev_type))
+        for idx, ev in enumerate(focus_events):
+            _hold_all(4.0 + idx * 0.5)
+            with mock.patch("pygame.event.get", return_value=[ev]):
+                self.app._process_pygame_events(4.1 + idx * 0.5)
+            _assert_all_cleared()
+
+        # 4. Player KO clears held inputs and blocks latching new held keys while KO'd
+        _hold_all(8.0)
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 1000,
+                "players": [{**self.app.game_players[0], "knocked_out": True, "hp": 0.0}],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+            },
+            now=8.1,
+        )
+        _assert_all_cleared()
+        # Pressing W / Space while KO'd must NOT latch into _held_move_keys or _space_held
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_w, mod=0, unicode="w"), now=8.2)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=8.2)
+        self.assertEqual(self.app._held_move_keys, [])
+        self.assertFalse(self.app._space_held)
+        # Revive: no phantom auto-walk/auto-shoot
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 1500,
+                "players": [{**self.app.game_players[0], "knocked_out": False, "hp": 100.0}],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+            },
+            now=8.5,
+        )
+        moves_before = len(moves)
+        shoots_before = len(shoots)
+        self.app.render_frame(9.0)
+        self.assertEqual(len(moves), moves_before)
+        self.assertEqual(len(shoots), shoots_before)
+
+        # 5. Live OS key-state watchdog (non-dummy driver): prunes released keys/LMB and clears on unfocused
+        _hold_all(10.0)
+        self.app._held_move_keys = [pygame.K_w, pygame.K_d]
+        with mock.patch.dict(os.environ, {"SDL_VIDEODRIVER": "windows"}):
+            # 5a. Focused: K_w released in OS, K_d still held, Space released, LMB released outside window
+            fake_pressed = {pygame.K_w: False, pygame.K_d: True, pygame.K_SPACE: False}
+            with mock.patch("pygame.key.get_focused", return_value=True), \
+                 mock.patch("pygame.key.get_pressed", return_value=fake_pressed), \
+                 mock.patch("pygame.mouse.get_pressed", return_value=(False, False, False)):
+                self.app._sync_live_os_held_inputs()
+            self.assertEqual(self.app._held_move_keys, [pygame.K_d])
+            self.assertFalse(self.app._space_held)
+            self.assertFalse(self.app._lmb_shoot_held)
+
+            # 5b. Unfocused window clears all held inputs immediately
+            self.app._space_held = True
+            self.app._lmb_shoot_held = True
+            with mock.patch("pygame.key.get_focused", return_value=False):
+                self.app._sync_live_os_held_inputs()
+            _assert_all_cleared()
+
+        # 6. GD tutorial start, GAME_OVER, lobby return, and disconnect all clear held inputs
+        _hold_all(11.0)
+        self.app._start_gd_tutorial(now=11.05)
+        _assert_all_cleared()
+        self.app._close_gd_tutorial(restore_smooth=False)
+
+        _hold_all(12.0)
+        self.app._handle_lobby_state({"type": "LOBBY_STATE", "players": [], "settings": protocol.default_lobby_settings()})
+        _assert_all_cleared()
+
+        self.app._handle_game_start(gd_start_pkt, now=13.0)
+        _hold_all(13.1)
+        self.app._leave_room()
+        _assert_all_cleared()
+
+    def test_modifier_combos_countdown_hold_and_rapid_direction_switch_at_tuned_rates(self) -> None:
+        import pygame
+
+        move_pos_log: list[tuple[int, int, int]] = []
+        shoots: list[str | None] = []
+
+        class StubClient:
+            def send_move_pos(self, x: int, y: int, seq: int, steps: list[list[int]] | None = None) -> None:
+                move_pos_log.append((x, y, seq))
+
+            def send_shoot(
+                self,
+                direction: str | None = None,
+                x: int | None = None,
+                y: int | None = None,
+                target_unit_id: int | None = None,
+            ) -> None:
+                shoots.append(direction)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = StubClient()
+        self.app.local_player_id = "p1"
+        n = 20
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": n,
+                "walls": [[0] * n for _ in range(n)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 3.0,
+                "initial_painted": [],
+                "gd_init": {"difficulty": protocol.GD_DIFF_MEDIUM, "pois": [], "ally_tiles": [], "enemy_tiles": [], "max_enemy_level": 5},
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "countdown_sec": 3.0,
+                    "elapsed_ms": 0,
+                    "players": [
+                        {
+                            "player_id": "p1",
+                            "username": "Ace",
+                            "slot": 0,
+                            "x": 10,
+                            "y": 10,
+                            "hp": 100.0,
+                            "lives": 2,
+                            "knocked_out": False,
+                            "aim_dir": "RIGHT",
+                            "reload_cd": 0.0,
+                            "yellow_coins": 0,
+                            "red_coins": 0,
+                            "medkit_cd": 0.0,
+                            "ally_buy_cd": 0.0,
+                            "last_move_seq": 0,
+                        },
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                },
+            },
+            now=10.0,
+        )
+        # Disable auto-tutorial for this movement test
+        self.app.user_settings["display"]["show_gd_tutorial"] = False
+
+        # 1. Modifier combos (Alt+W, Ctrl+D, Win/Meta+D, Alt+Space) are NEVER added to held inputs
+        for key, mod in (
+            (pygame.K_w, pygame.KMOD_LALT),
+            (pygame.K_d, pygame.KMOD_LCTRL),
+            (pygame.K_d, pygame.KMOD_LMETA),
+            (pygame.K_SPACE, pygame.KMOD_LALT),
+            (pygame.K_w, pygame.KMOD_RCTRL),
+        ):
+            self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=key, mod=mod, unicode=""), now=10.5)
+        self.assertEqual(self.app._held_move_keys, [])
+        self.assertFalse(self.app._space_held)
+        self.assertEqual(move_pos_log, [])
+        self.assertEqual(shoots, [])
+
+        # 2. Holding D during countdown then server snapping countdown_sec=0.0 early starts moving immediately!
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=12.2)
+        self.assertEqual(self.app._held_move_keys, [pygame.K_d])
+        self.assertEqual(move_pos_log, [])
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "countdown_sec": 0.0,
+                "elapsed_ms": 0,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+            },
+            now=12.6,
+        )
+        self.app.render_frame(12.6)
+        self.assertEqual(move_pos_log, [(11, 10, 1)])
+        self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_d, mod=0))
+
+        # 3. Shift+W (non-blocking modifier) still moves normally; rapid W held -> D tap -> D up -> W resumes cleanly
+        move_pos_log.clear()
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_w, mod=pygame.KMOD_LSHIFT, unicode="W"), now=14.00)
+        self.assertEqual(self.app._local_owned_pos, (11, 9))
+        # Tap D while holding W
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, mod=0, unicode="d"), now=14.05)
+        self.assertEqual(self.app._local_owned_pos, (12, 9))
+        self.assertEqual(self.app._held_move_keys, [pygame.K_w, pygame.K_d])
+        # Release D -> W stays held and resumes UP after 0.12s (at 14.17), then repeats every 1/8.4s (~14.29)
+        self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_d, mod=0))
+        self.assertEqual(self.app._held_move_keys, [pygame.K_w])
+        self.app.render_frame(14.15)
+        self.assertEqual(self.app._local_owned_pos, (12, 9))
+        self.app.render_frame(14.17)
+        self.assertEqual(self.app._local_owned_pos, (12, 8))
+        self.app.render_frame(14.29)
+        self.assertEqual(self.app._local_owned_pos, (12, 7))
+        self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_w, mod=0))
+        self.app.render_frame(15.0)
+        self.assertEqual(self.app._local_owned_pos, (12, 7))
+
+        # 4. Sustained 1/6s hold shooting fires cleanly above LOCAL_SHOOT_COOLDOWN_SEC (0.10s)
+        shoots.clear()
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=16.00)
+        for step_i in range(1, 7):
+            self.app.render_frame(16.00 + step_i * (1.0 / 6.0) + 0.002)
+        self.assertEqual(len(shoots), 7)
+        self.app._handle_keyup(pygame.event.Event(pygame.KEYUP, key=pygame.K_SPACE, mod=0))
+
+    def test_gd_damage_hit_flash_and_low_hp_creeping_vignette(self) -> None:
+        # 1. Verify exact user-approved preset constants
+        self.assertEqual(ui_app.GD_HIT_FLASH_COLOR, (239, 68, 68))
+        self.assertAlmostEqual(ui_app.GD_HIT_FLASH_PEAK_OPACITY, 0.43, places=4)
+        self.assertAlmostEqual(ui_app.GD_HIT_FLASH_FADE_IN_SEC, 0.050, places=4)
+        self.assertAlmostEqual(ui_app.GD_HIT_FLASH_HOLD_SEC, 0.025, places=4)
+        self.assertAlmostEqual(ui_app.GD_HIT_FLASH_FADE_OUT_SEC, 0.590, places=4)
+        self.assertEqual(ui_app.GD_HIT_FLASH_SPREAD_PCT, 23)
+        self.assertAlmostEqual(ui_app.GD_LOW_HP_THRESHOLD_PCT, 49.0, places=4)
+        self.assertAlmostEqual(ui_app.GD_LOW_HP_MAX_OPACITY, 0.81, places=4)
+        self.assertEqual(ui_app.GD_LOW_HP_CREEP_SPREAD_PCT, 52)
+        self.assertFalse(ui_app.GD_LOW_HP_HEARTBEAT_PULSE)
+
+        # 2. Damage scaling (monotonic, clamped <= 0.85)
+        p10 = self.app._compute_gd_hit_peak_alpha(10.0)
+        p20 = self.app._compute_gd_hit_peak_alpha(20.0)
+        p30 = self.app._compute_gd_hit_peak_alpha(30.0)
+        p99 = self.app._compute_gd_hit_peak_alpha(99.0)
+        self.assertLess(p10, p20)
+        self.assertLess(p20, p30)
+        self.assertAlmostEqual(p20, 0.43, places=4)
+        self.assertLessEqual(p99, 0.85)
+
+        n = 16
+        self.app.local_player_id = "p1"
+        self.app.user_settings["display"]["show_gd_tutorial"] = False
+
+        def _make_state(hp: float, ko: bool = False) -> dict:
+            return {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 1000,
+                "players": [
+                    {
+                        "player_id": "p1",
+                        "username": "Alice",
+                        "slot": 0,
+                        "x": 8,
+                        "y": 8,
+                        "hp": hp,
+                        "lives": 2,
+                        "knocked_out": ko,
+                        "aim_dir": "RIGHT",
+                        "reload_cd": 0.0,
+                        "yellow_coins": 0,
+                        "red_coins": 0,
+                        "medkit_cd": 0.0,
+                        "ally_buy_cd": 0.0,
+                    },
+                ],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+            }
+
+        gd_start_pkt = {
+            "type": "GAME_START",
+            "gamemode": protocol.MODE_GROUND,
+            "grid_size": n,
+            "walls": [[0] * n for _ in range(n)],
+            "start_tile": None,
+            "exit_tile": None,
+            "duration_sec": 0,
+            "countdown_sec": 0.0,
+            "initial_painted": [],
+            "gd_init": {"difficulty": protocol.GD_DIFF_MEDIUM, "pois": [], "ally_tiles": [], "enemy_tiles": [], "max_enemy_level": 5},
+            "state": _make_state(100.0),
+        }
+        self.app._handle_game_start(gd_start_pkt, now=1.0)
+        self.assertFalse(self.app._gd_hit_flash_active)
+        self.assertEqual(self.app._sample_gd_hit_flash_alpha(1.0), 0.0)
+
+        # 3. Taking 20 dmg triggers hit flash and follows 0ms -> 50ms -> 75ms -> 665ms -> 0 envelope
+        self.app._apply_state_update(_make_state(80.0), now=2.000)
+        self.assertTrue(self.app._gd_hit_flash_active)
+        self.assertAlmostEqual(self.app._sample_gd_hit_flash_alpha(2.000), 0.0, places=4)
+        a_mid_in = self.app._sample_gd_hit_flash_alpha(2.025)
+        self.assertGreater(a_mid_in, 0.20)
+        self.assertLess(a_mid_in, p20)
+        self.assertAlmostEqual(self.app._sample_gd_hit_flash_alpha(2.050), p20, places=4)
+        self.assertAlmostEqual(self.app._sample_gd_hit_flash_alpha(2.075), p20, places=4)
+        a_mid_out = self.app._sample_gd_hit_flash_alpha(2.350)
+        self.assertGreater(a_mid_out, 0.05)
+        self.assertLess(a_mid_out, p20)
+        self.assertEqual(self.app._sample_gd_hit_flash_alpha(2.665), 0.0)
+        self.assertFalse(self.app._gd_hit_flash_active)
+
+        # 4. Rapid hit refresh (inside 0.18s hurt SFX cooldown) smoothly boosts flash without dropping
+        self.app._apply_state_update(_make_state(70.0), now=3.000)
+        a_before = self.app._sample_gd_hit_flash_alpha(3.060)
+        self.app._apply_state_update(_make_state(60.0), now=3.060)
+        self.assertTrue(self.app._gd_hit_flash_active)
+        self.assertGreaterEqual(self.app._gd_hit_flash_peak_alpha, a_before)
+        self.assertAlmostEqual(self.app._sample_gd_hit_flash_alpha(3.060), a_before, places=4)
+
+        # 5. Low-HP creeping vignette: off at >= 49%, active below 49%, monotonic up to 0.81 / 52%, zero heartbeat pulse
+        self.assertEqual(self.app._compute_gd_low_hp_target({"hp": 100.0, "knocked_out": False}), (0.0, 0.0, 0.0))
+        self.assertEqual(self.app._compute_gd_low_hp_target({"hp": 49.0, "knocked_out": False}), (0.0, 0.0, 0.0))
+        a40, sp40, _ = self.app._compute_gd_low_hp_target({"hp": 40.0, "knocked_out": False})
+        a20, sp20, _ = self.app._compute_gd_low_hp_target({"hp": 20.0, "knocked_out": False})
+        a01, sp01, _ = self.app._compute_gd_low_hp_target({"hp": 1.0, "knocked_out": False})
+        self.assertGreater(a40, 0.0)
+        self.assertLess(a40, a20)
+        self.assertLess(a20, a01)
+        self.assertLessEqual(a01, 0.81)
+        self.assertGreater(a01, 0.75)
+        self.assertGreaterEqual(sp40, 12.0)
+        self.assertLess(sp40, sp20)
+        self.assertLess(sp20, sp01)
+        self.assertLessEqual(sp01, 52.0)
+        self.assertGreater(sp01, 50.0)
+
+        # Steady over time (no heartbeat oscillation) & headless rendering with cached textures
+        self.app._apply_state_update(_make_state(15.0), now=5.0)
+        for step in range(40):
+            self.app.render_frame(5.0 + step * 0.05)
+        steady_a1 = self.app._gd_low_hp_disp_alpha
+        steady_sp1 = self.app._gd_low_hp_disp_spread
+        self.app.render_frame(7.5)
+        self.app.render_frame(7.8)
+        self.assertAlmostEqual(self.app._gd_low_hp_disp_alpha, steady_a1, places=3)
+        self.assertAlmostEqual(self.app._gd_low_hp_disp_spread, steady_sp1, places=3)
+        self.assertGreater(len(self.app._gd_vignette_cache), 0)
+        self.assertLessEqual(len(self.app._gd_vignette_cache), ui_app._GD_VIGNETTE_CACHE_MAX)
+
+        # Corner pixel visibly tinted red when low-HP creep is active
+        corner_r, corner_g, corner_b = self.app.surface.get_at((2, 2))[:3]
+        self.assertGreater(corner_r, corner_g + 40)
+        self.assertGreater(corner_r, corner_b + 40)
+
+        # Settings modal renders cleanly on top without errors
+        self.app._open_settings()
+        self.app.render_frame(8.0)
+        self.app._close_settings(apply_changes=False)
+
+        # Healing above 49% eases low-HP creep cleanly back to 0.0
+        self.app._apply_state_update(_make_state(85.0), now=9.0)
+        for step in range(40):
+            self.app.render_frame(9.0 + step * 0.05)
+        self.assertEqual(self.app._gd_low_hp_disp_alpha, 0.0)
+        self.assertEqual(self.app._gd_low_hp_disp_spread, 0.0)
+
+        # 6. Clears cleanly on KO, GAME_OVER, lobby return, GAME_START, and disconnect
+        self.app._apply_state_update(_make_state(20.0), now=12.0)
+        self.app.render_frame(12.05)
+        self.assertTrue(self.app._gd_hit_flash_active)
+        self.assertGreater(self.app._gd_low_hp_disp_alpha, 0.0)
+        self.app._apply_state_update(_make_state(0.0, ko=True), now=12.1)
+        self.assertFalse(self.app._gd_hit_flash_active)
+        self.assertEqual(self.app._gd_low_hp_disp_alpha, 0.0)
+
+        # GAME_OVER clears indicators
+        self.app._handle_game_start(gd_start_pkt, now=13.0)
+        self.app._apply_state_update(_make_state(20.0), now=13.1)
+        self.app.render_frame(13.15)
+        self.assertTrue(self.app._gd_hit_flash_active)
+
+        class _GameOverClient:
+            def poll_events(self) -> list[dict]:
+                return [{"type": "GAME_OVER", "gamemode": protocol.MODE_GROUND, "winner": "ALLY", "reason": "ALLY_VICTORY", "leaderboard": []}]
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = _GameOverClient()
+        self.app._poll_network_events(13.2)
+        self.assertFalse(self.app._gd_hit_flash_active)
+        self.assertEqual(self.app._gd_low_hp_disp_alpha, 0.0)
+
+        # Lobby return & disconnect clear indicators
+        self.app._handle_game_start(gd_start_pkt, now=14.0)
+        self.app._apply_state_update(_make_state(25.0), now=14.1)
+        self.app.render_frame(14.15)
+        self.app._handle_lobby_state({"type": "LOBBY_STATE", "players": [], "settings": protocol.default_lobby_settings()})
+        self.assertFalse(self.app._gd_hit_flash_active)
+        self.assertEqual(self.app._gd_low_hp_disp_alpha, 0.0)
+
+        self.app._handle_game_start(gd_start_pkt, now=15.0)
+        self.app._apply_state_update(_make_state(25.0), now=15.1)
+        self.app.render_frame(15.15)
+        self.app._leave_room()
+        self.assertFalse(self.app._gd_hit_flash_active)
+        self.assertEqual(self.app._gd_low_hp_disp_alpha, 0.0)
 
 
 if __name__ == "__main__":
