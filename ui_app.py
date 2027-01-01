@@ -188,7 +188,7 @@ GD_TUTORIAL_SLIDES: tuple[dict[str, Any], ...] = (
         "kind": "map",
         "accent": TEXT_ACCENT,
         "title": "TERRITORY & INFECTION",
-        "desc": "SPREAD BLUE TILES TO FIGHT AND DEFEND. GREEN TILES JAM YOUR LASER.",
+        "desc": "SPREAD BLUE TILES TO FIGHT AND DEFEND. STOP GREEN TILES FROM INVADING.",
     },
     {
         "id": "hud-status",
