@@ -147,6 +147,83 @@ def _format_gd_dev_stat(key: str, stats: dict[str, Any] | None, client: Any = No
         return f"{float(stats.get('tick_ms', 0.0)):.2f}ms | {str(stats.get('maze_kind', 'V2'))[:7]}"
     return "--"
 
+GD_TUTORIAL_CAMERA_PAN_SPEED = 7.0
+GD_TUTORIAL_TEXT_FADE_SEC = 0.68
+GD_TUTORIAL_BACKDROP_ALPHA = 153
+GD_TUTORIAL_SLIDE_DURATION_SEC = 5.0
+GD_TUTORIAL_SPOTLIGHT_GLOW_PX = 14
+
+GD_TUTORIAL_SLIDES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "your-base",
+        "zoom": 2.6,
+        "duration_sec": GD_TUTORIAL_SLIDE_DURATION_SEC,
+        "kind": "map",
+        "accent": TEXT_ACCENT,
+        "title": "YOUR BASE",
+        "desc": "THIS IS YOUR BASE \u2014 DEFEND IT AT ALL COST.",
+    },
+    {
+        "id": "enemy-bases",
+        "zoom": 2.6,
+        "duration_sec": GD_TUTORIAL_SLIDE_DURATION_SEC,
+        "kind": "map",
+        "accent": TEXT_ERROR,
+        "title": "ENEMY BASES",
+        "desc": "ELIMINATE ALL ENEMY BASES AND STOP THEIR INVASION.",
+    },
+    {
+        "id": "enemy-units",
+        "zoom": 3.0,
+        "duration_sec": GD_TUTORIAL_SLIDE_DURATION_SEC,
+        "kind": "map",
+        "accent": TEXT_ERROR,
+        "title": "ENEMY UNITS",
+        "desc": "MORE EDGES = MORE POWERFUL. BE WARY OF ASSASSIN.",
+    },
+    {
+        "id": "territory",
+        "zoom": 2.5,
+        "duration_sec": GD_TUTORIAL_SLIDE_DURATION_SEC,
+        "kind": "map",
+        "accent": TEXT_ACCENT,
+        "title": "TERRITORY & INFECTION",
+        "desc": "SPREAD BLUE TILES TO FIGHT AND DEFEND. GREEN TILES JAM YOUR LASER.",
+    },
+    {
+        "id": "hud-status",
+        "zoom": 1.1,
+        "duration_sec": GD_TUTORIAL_SLIDE_DURATION_SEC,
+        "kind": "hud_status",
+        "accent": TEXT_WARN,
+        "title": "HP, LIVES & COINS",
+        "desc": "THIS IS YOUR HP & LIVES. CAPTURED FLAGS PROVIDE YELLOW COINS, RED COINS CAN ONLY BE COLLECTED.",
+    },
+    {
+        "id": "hud-shop",
+        "zoom": 1.1,
+        "duration_sec": GD_TUTORIAL_SLIDE_DURATION_SEC,
+        "kind": "hud_shop",
+        "accent": TEXT_SUCCESS,
+        "title": "SUPPLY SHOP",
+        "desc": "[1] MEDKIT: PROVIDE HEALING AT THE NEAREST FLAG \u00b7 [2] REINFORCE: SPAWNS 6 ALLY UNITS.",
+    },
+    {
+        "id": "camera-good-luck",
+        "zoom": 1.0,
+        "duration_sec": GD_TUTORIAL_SLIDE_DURATION_SEC,
+        "kind": "outro",
+        "accent": TEXT_ACCENT,
+        "title": "GAMEPLAY",
+        "desc": "SCROLL TO ZOOM \u00b7 PRESS [F] FOR CAMERA MODE. GOOD LUCK, COMMANDER!",
+    },
+)
+
+
+def _clamp_u8(val: float | int) -> int:
+    return max(0, min(255, int(round(val))))
+
+
 SPAWN_ANIM_SEC = 0.28
 COLLECT_ANIM_SEC = 0.25
 ESC_CONFIRM_WINDOW_SEC = 1.5
@@ -736,7 +813,25 @@ class MazeBattleApp:
         self._last_gd_medkit_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
         self._last_gd_ally_btn_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
         self._last_gd_hp_bar_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_status_hud_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_shop_hud_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
         self._last_gd_hearts_top: int = 0
+        self._gd_tutorial_active: bool = False
+        self._gd_tutorial_slide_idx: int = 0
+        self._gd_tutorial_slide_started_at: float = 0.0
+        self._gd_tutorial_auto_ran_match: bool = False
+        self._gd_tutorial_cam_x: float = 0.0
+        self._gd_tutorial_cam_y: float = 0.0
+        self._gd_tutorial_cam_zoom: float = 1.0
+        self._gd_tutorial_cam_initialized: bool = False
+        self._gd_tutorial_restoring: bool = False
+        self._gd_tutorial_locked_slide_id: str | None = None
+        self._gd_tutorial_locked_target: tuple[float, float] | None = None
+        self._gd_tutorial_locked_unit_id: int | None = None
+        self._last_gd_tutorial_card_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_tutorial_spotlight_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_tutorial_backdrop_alpha: int = 0
+        self._last_frame_now: float = 0.0
         self._gd_display_hp: dict[str, float] = {}
         self._gd_hp_anim_last_ts: float | None = None
         self._gd_last_local_hp: float | None = None
@@ -1016,6 +1111,20 @@ class MazeBattleApp:
         self._gd_last_local_hp = None
         self._gd_last_hurt_sfx_at = -10.0
         self._gd_last_mouse_aim_pos = None
+        self._gd_tutorial_active = False
+        self._gd_tutorial_slide_idx = 0
+        self._gd_tutorial_slide_started_at = 0.0
+        self._gd_tutorial_auto_ran_match = False
+        self._gd_tutorial_cam_initialized = False
+        self._gd_tutorial_restoring = False
+        self._gd_tutorial_locked_slide_id = None
+        self._gd_tutorial_locked_target = None
+        self._gd_tutorial_locked_unit_id = None
+        self._last_gd_status_hud_rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_shop_hud_rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_tutorial_card_rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_tutorial_spotlight_rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_tutorial_backdrop_alpha = 0
 
     def shutdown(self) -> None:
         if self._shutting_down:
@@ -1326,6 +1435,8 @@ class MazeBattleApp:
                 self._reset_move_prediction()
                 self._gd_pulse_paths.clear()
                 self._clear_held_inputs()
+                self._close_gd_tutorial(restore_smooth=False)
+                self._gd_tutorial_auto_ran_match = False
                 gm = pkt.get("gamemode", self.gamemode)
                 board = pkt.get("leaderboard") or []
                 if gm == protocol.MODE_GROUND:
@@ -2012,6 +2123,7 @@ class MazeBattleApp:
         self._settings_rebind_action = None
 
     def _toggle_camera_mode(self) -> None:
+        self._gd_tutorial_restoring = False
         cam_cfg = self.user_settings["camera"]
         max_z = float(cam_cfg.get("max_zoom", 4.0))
         def_z = max(1.0, min(max_z, float(cam_cfg.get("default_zoom", 1.0))))
@@ -2029,6 +2141,7 @@ class MazeBattleApp:
     def _adjust_camera_zoom(self, delta_steps: float) -> None:
         if self.screen != "GAME" or self._settings_open:
             return
+        self._gd_tutorial_restoring = False
         if self._cam_mode != "lock_player":
             self._cam_zoom = 1.0
             return
@@ -2041,8 +2154,254 @@ class MazeBattleApp:
     def _reset_camera_zoom(self) -> None:
         if self.screen != "GAME" or self._settings_open:
             return
+        self._gd_tutorial_restoring = False
         self._cam_zoom = 1.0
         self._cam_saved_zoom = 1.0
+
+    # ------------------------------------------------------------------
+    # Ground Defense Guided Camera-Zoom Tutorial
+    # ------------------------------------------------------------------
+
+    def _clear_gd_tutorial_lock(self) -> None:
+        self._gd_tutorial_locked_slide_id = None
+        self._gd_tutorial_locked_target = None
+        self._gd_tutorial_locked_unit_id = None
+
+    def _start_gd_tutorial(self, now: float | None = None) -> None:
+        if self.screen != "GAME" or self.gamemode != protocol.MODE_GROUND:
+            return
+        ts = self._last_frame_now if (now is None and self._last_frame_now > 0.0) else (time.monotonic() if now is None else float(now))
+        self._gd_tutorial_active = True
+        self._gd_tutorial_restoring = False
+        self._gd_tutorial_slide_idx = 0
+        self._gd_tutorial_slide_started_at = ts
+        self._gd_tutorial_cam_initialized = False
+        self._clear_gd_tutorial_lock()
+
+    def _close_gd_tutorial(self, restore_smooth: bool = True) -> None:
+        was_active = self._gd_tutorial_active
+        self._gd_tutorial_active = False
+        self._clear_gd_tutorial_lock()
+        self._last_gd_tutorial_card_rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_tutorial_spotlight_rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_tutorial_backdrop_alpha = 0
+        if was_active and restore_smooth and self._gd_tutorial_cam_initialized:
+            self._gd_tutorial_restoring = True
+        else:
+            self._gd_tutorial_restoring = False
+            self._gd_tutorial_cam_initialized = False
+
+    def _skip_gd_tutorial(self) -> None:
+        """Temporary skip for this match only; preserves display.show_gd_tutorial in settings."""
+        self._close_gd_tutorial(restore_smooth=True)
+
+    def _complete_gd_tutorial(self) -> None:
+        """Mark tutorial completed and persist show_gd_tutorial=False so future matches skip auto-start."""
+        self._close_gd_tutorial(restore_smooth=True)
+        disp = self.user_settings.setdefault("display", {})
+        disp["show_gd_tutorial"] = False
+        self._settings_draft.setdefault("display", {})["show_gd_tutorial"] = False
+        settings_store.save_settings(self.user_settings, self._settings_path)
+
+    def _gd_tutorial_next(self, now: float | None = None) -> None:
+        if not self._gd_tutorial_active:
+            return
+        ts = self._last_frame_now if (now is None and self._last_frame_now > 0.0) else (time.monotonic() if now is None else float(now))
+        if self._gd_tutorial_slide_idx + 1 >= len(GD_TUTORIAL_SLIDES):
+            self._complete_gd_tutorial()
+        else:
+            self._gd_tutorial_slide_idx += 1
+            self._gd_tutorial_slide_started_at = ts
+            self._clear_gd_tutorial_lock()
+
+    def _gd_tutorial_prev(self, now: float | None = None) -> None:
+        if not self._gd_tutorial_active or self._gd_tutorial_slide_idx <= 0:
+            return
+        ts = self._last_frame_now if (now is None and self._last_frame_now > 0.0) else (time.monotonic() if now is None else float(now))
+        self._gd_tutorial_slide_idx -= 1
+        self._gd_tutorial_slide_started_at = ts
+        self._clear_gd_tutorial_lock()
+
+    def _tick_gd_tutorial(self, now: float) -> None:
+        if self.screen != "GAME" or self.gamemode != protocol.MODE_GROUND:
+            return
+        if (
+            self._countdown_end_at > 0.0
+            and now >= self._countdown_end_at
+            and not self._gd_tutorial_auto_ran_match
+        ):
+            self._gd_tutorial_auto_ran_match = True
+            if bool(self.user_settings.get("display", {}).get("show_gd_tutorial", True)):
+                self._start_gd_tutorial(now)
+        if self._gd_tutorial_active:
+            slide = GD_TUTORIAL_SLIDES[max(0, min(len(GD_TUTORIAL_SLIDES) - 1, self._gd_tutorial_slide_idx))]
+            dur = float(slide.get("duration_sec", GD_TUTORIAL_SLIDE_DURATION_SEC))
+            if (now - self._gd_tutorial_slide_started_at) >= dur:
+                self._gd_tutorial_next(now)
+
+    def _resolve_gd_tutorial_target(
+        self,
+        slide: dict[str, Any],
+        n: int,
+        me: dict[str, Any] | None,
+        now: float,
+    ) -> tuple[float, float, float]:
+        sid = str(slide.get("id", ""))
+        target_zoom = float(slide.get("zoom", 1.1))
+        if self._gd_tutorial_locked_slide_id != sid:
+            self._gd_tutorial_locked_slide_id = sid
+            self._gd_tutorial_locked_target = None
+            self._gd_tutorial_locked_unit_id = None
+
+        if sid in ("your-base", "enemy-bases", "territory") and self._gd_tutorial_locked_target is not None:
+            return (self._gd_tutorial_locked_target[0], self._gd_tutorial_locked_target[1], target_zoom)
+
+        if me is not None:
+            px, py = self._predicted_local_pos(me, now)
+            ref_x, ref_y = float(px) + 0.5, float(py) + 0.5
+        else:
+            ref_x, ref_y = n / 2.0, n / 2.0
+
+        def _nearest_poi(owner_name: str) -> tuple[float, float] | None:
+            best: tuple[float, float] | None = None
+            best_d2 = float("inf")
+            for p in self.gd_pois:
+                if not isinstance(p, dict):
+                    continue
+                if str(p.get("owner", "")).upper() != owner_name:
+                    continue
+                gx = float(p.get("x", 0)) + 0.5
+                gy = float(p.get("y", 0)) + 0.5
+                d2 = (gx - ref_x) ** 2 + (gy - ref_y) ** 2
+                if d2 < best_d2:
+                    best_d2 = d2
+                    best = (gx, gy)
+            return best
+
+        def _unit_pos(u: list[Any] | tuple[Any, ...]) -> tuple[float, float]:
+            uid = int(u[0])
+            motion = self._gd_unit_motion.get(uid)
+            if motion is not None:
+                rx, ry = self._gd_unit_render_pos(motion, now)
+            else:
+                rx, ry = float(u[3]), float(u[4])
+            return (rx + 0.5, ry + 0.5)
+
+        if sid == "your-base":
+            ally_p = _nearest_poi("ALLY")
+            tx, ty = ally_p if ally_p is not None else (ref_x, ref_y)
+            self._gd_tutorial_locked_target = (tx, ty)
+            return (tx, ty, target_zoom)
+
+        if sid == "enemy-bases":
+            enemy_p = _nearest_poi("ENEMY")
+            if enemy_p is None:
+                enemy_p = _nearest_poi("NEUTRAL")
+            tx, ty = enemy_p if enemy_p is not None else (n / 2.0, n / 2.0)
+            self._gd_tutorial_locked_target = (tx, ty)
+            return (tx, ty, target_zoom)
+
+        if sid == "enemy-units":
+            if self._gd_tutorial_locked_unit_id is not None:
+                for u in self.gd_units:
+                    if isinstance(u, (list, tuple)) and len(u) >= 5 and int(u[1]) != 0 and int(u[0]) == self._gd_tutorial_locked_unit_id:
+                        ux, uy = _unit_pos(u)
+                        self._gd_tutorial_locked_target = (ux, uy)
+                        return (ux, uy, target_zoom)
+                self._gd_tutorial_locked_unit_id = None
+
+            best_assassin: tuple[int, float, float] | None = None
+            best_assassin_d2 = float("inf")
+            best_enemy: tuple[int, float, float] | None = None
+            best_enemy_d2 = float("inf")
+            for u in self.gd_units:
+                if not isinstance(u, (list, tuple)) or len(u) < 5:
+                    continue
+                uid, team_int = int(u[0]), int(u[1])
+                if team_int == 0:
+                    continue
+                ux, uy = _unit_pos(u)
+                d2 = (ux - ref_x) ** 2 + (uy - ref_y) ** 2
+                ukind = int(u[8]) if len(u) >= 9 else protocol.GD_UNIT_KIND_NORMAL
+                if ukind == protocol.GD_UNIT_KIND_ASSASSIN and d2 < best_assassin_d2:
+                    best_assassin_d2 = d2
+                    best_assassin = (uid, ux, uy)
+                if d2 < best_enemy_d2:
+                    best_enemy_d2 = d2
+                    best_enemy = (uid, ux, uy)
+            chosen_u = best_assassin or best_enemy
+            if chosen_u is not None:
+                self._gd_tutorial_locked_unit_id = chosen_u[0]
+                self._gd_tutorial_locked_target = (chosen_u[1], chosen_u[2])
+                return (chosen_u[1], chosen_u[2], target_zoom)
+            if self._gd_tutorial_locked_target is not None:
+                return (self._gd_tutorial_locked_target[0], self._gd_tutorial_locked_target[1], target_zoom)
+            fallback = _nearest_poi("ENEMY")
+            tx, ty = fallback if fallback is not None else (n / 2.0, n / 2.0)
+            self._gd_tutorial_locked_target = (tx, ty)
+            return (tx, ty, target_zoom)
+
+        if sid == "territory":
+            # 1. Direct touching blue/green frontier tile if one exists
+            if self.gd_ally_tiles and self.gd_enemy_tiles:
+                best_f: tuple[float, float] | None = None
+                best_d2 = float("inf")
+                for ax, ay in self.gd_ally_tiles:
+                    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        if (ax + dx, ay + dy) in self.gd_enemy_tiles:
+                            fx = ax + 0.5 + dx * 0.5
+                            fy = ay + 0.5 + dy * 0.5
+                            d2 = (fx - ref_x) ** 2 + (fy - ref_y) ** 2
+                            if d2 < best_d2:
+                                best_d2 = d2
+                                best_f = (fx, fy)
+                if best_f is not None:
+                    self._gd_tutorial_locked_target = best_f
+                    return (best_f[0], best_f[1], target_zoom)
+
+            # 2. Ally blue tile on the ring right outside the player's nearest Ally POI (max(|dx|,|dy|) == 2)
+            enemy_anchor = _nearest_poi("ENEMY") or (n / 2.0, n / 2.0)
+            ally_p = _nearest_poi("ALLY")
+            if self.gd_ally_tiles and ally_p is not None:
+                apx, apy = int(ally_p[0]), int(ally_p[1])
+                ring_tiles = [
+                    (ax, ay)
+                    for ax, ay in self.gd_ally_tiles
+                    if max(abs(ax - apx), abs(ay - apy)) == 2
+                ]
+                if ring_tiles:
+                    chosen_t = min(
+                        ring_tiles,
+                        key=lambda t: (t[0] + 0.5 - enemy_anchor[0]) ** 2 + (t[1] + 0.5 - enemy_anchor[1]) ** 2,
+                    )
+                    tx, ty = chosen_t[0] + 0.5, chosen_t[1] + 0.5
+                    self._gd_tutorial_locked_target = (tx, ty)
+                    return (tx, ty, target_zoom)
+
+            # 3. Any real Ally blue tile (closest toward enemy), else any Enemy green tile — never empty black space
+            if self.gd_ally_tiles:
+                chosen_a = min(
+                    self.gd_ally_tiles,
+                    key=lambda t: (t[0] + 0.5 - enemy_anchor[0]) ** 2 + (t[1] + 0.5 - enemy_anchor[1]) ** 2,
+                )
+                tx, ty = chosen_a[0] + 0.5, chosen_a[1] + 0.5
+                self._gd_tutorial_locked_target = (tx, ty)
+                return (tx, ty, target_zoom)
+            if self.gd_enemy_tiles:
+                chosen_e = min(
+                    self.gd_enemy_tiles,
+                    key=lambda t: (t[0] + 0.5 - ref_x) ** 2 + (t[1] + 0.5 - ref_y) ** 2,
+                )
+                tx, ty = chosen_e[0] + 0.5, chosen_e[1] + 0.5
+                self._gd_tutorial_locked_target = (tx, ty)
+                return (tx, ty, target_zoom)
+
+            fallback_t = ally_p or _nearest_poi("ENEMY") or (n / 2.0, n / 2.0)
+            self._gd_tutorial_locked_target = fallback_t
+            return (fallback_t[0], fallback_t[1], target_zoom)
+
+        # hud-status / hud-shop / camera-good-luck: keep full arena centered cleanly
+        return (n / 2.0, n / 2.0, target_zoom)
 
     def _apply_settings_slider_at(self, slider_id: str, mouse_x: int) -> None:
         rect = self._settings_slider_rects.get(slider_id)
@@ -2249,7 +2608,19 @@ class MazeBattleApp:
                 self._update_lobby_scrollbar_drag(pos[1])
                 return
 
-        for ctrl in self.controls:
+        if self._gd_tutorial_active and self._last_gd_tutorial_card_rect.collidepoint(pos):
+            for ctrl in reversed(self.controls):
+                if ctrl.cid.startswith("btn_gd_tut_") and ctrl.rect.collidepoint(pos):
+                    if not ctrl.enabled:
+                        return
+                    self.focused_id = ctrl.cid
+                    if ctrl.kind == "button" and ctrl.on_activate is not None:
+                        self.sfx.play("button")
+                        ctrl.on_activate()
+                    return
+            return
+
+        for ctrl in reversed(self.controls):
             if ctrl.rect.collidepoint(pos):
                 if not ctrl.enabled:
                     return
@@ -2318,6 +2689,20 @@ class MazeBattleApp:
         ctrl_held = bool(mods & pygame.KMOD_CTRL)
 
         if self.screen == "GAME":
+            if self.gamemode == protocol.MODE_GROUND and self._gd_tutorial_active:
+                if event.key == pygame.K_ESCAPE:
+                    self._skip_gd_tutorial()
+                    return
+                if event.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_RIGHT):
+                    self.sfx.play("button")
+                    self._gd_tutorial_next(now)
+                    return
+                if event.key == pygame.K_LEFT:
+                    if self._gd_tutorial_slide_idx > 0:
+                        self.sfx.play("button")
+                        self._gd_tutorial_prev(now)
+                    return
+
             if event.key == pygame.K_ESCAPE:
                 if now <= self._esc_confirm_until:
                     self._esc_confirm_until = 0.0
@@ -2736,6 +3121,18 @@ class MazeBattleApp:
             pygame.draw.rect(self.surface, BG_MAIN, tag_rect)
             self._draw_text(label, rect.x + 16, rect.y - th // 2, size=hdr_base, color=TEXT_ACCENT, bold=True, max_width=max(32, rect.width - 32))
 
+    def _measure_btn_width(
+        self,
+        label: str,
+        font_size: int,
+        min_w: int = 0,
+        include_focus: bool = True,
+        pad: int = 20,
+    ) -> int:
+        font = self.fonts.get(self._scaled_font_size(font_size), bold=False)
+        sample = f"> {label} <" if include_focus else label
+        return max(min_w, font.size(sample)[0] + pad)
+
     def _add_button(
         self,
         cid: str,
@@ -2804,7 +3201,7 @@ class MazeBattleApp:
         right_edge = bar_rect.right - 8
 
         if show_settings:
-            set_w = 128
+            set_w = self._measure_btn_width("[ SETTINGS ]", 12, min_w=128)
             set_rect = pygame.Rect(right_edge - set_w, bar_rect.y + 6, set_w, 28)
             self._add_button(
                 "btn_settings",
@@ -2844,6 +3241,7 @@ class MazeBattleApp:
     def render_frame(self, now: float | None = None) -> None:
         if now is None:
             now = time.monotonic()
+        self._last_frame_now = now
         self.surface.fill(BG_MAIN)
         self.controls.clear()
         self._settings_slider_rects.clear()
@@ -3187,8 +3585,8 @@ class MazeBattleApp:
         lbl_w = 224 if not compact else 196
         ctrl_x = x0 + lbl_w
         ctrl_w = max(180, full_w - lbl_w)
-        step_y = 48 if compact else 54
-        y = y0 + 10
+        step_y = 44 if compact else 48
+        y = y0 + (4 if compact else 6)
 
         # 1. CAMERA MODE
         cam_mode = str(cam.get("mode", "lock_player"))
@@ -3280,6 +3678,27 @@ class MazeBattleApp:
                 selected=(fscale == pct),
                 font_size=12,
             )
+        y += step_y
+
+        # 7. SHOW GD TUTORIAL (ON / OFF)
+        show_tut = bool(disp.get("show_gd_tutorial", True))
+        self._draw_text("SHOW GD TUTORIAL", x0, y + 15, size=13, color=TEXT_PRIMARY, bold=False, align="midleft", max_width=lbl_w - 8)
+        self._add_button(
+            "btn_set_gd_tut_on",
+            pygame.Rect(ctrl_x, y, bw2, 30),
+            "[ ON ]",
+            lambda: disp.__setitem__("show_gd_tutorial", True),
+            selected=show_tut,
+            font_size=12,
+        )
+        self._add_button(
+            "btn_set_gd_tut_off",
+            pygame.Rect(ctrl_x + bw2 + 8, y, ctrl_w - bw2 - 8, 30),
+            "[ OFF ]",
+            lambda: disp.__setitem__("show_gd_tutorial", False),
+            selected=(not show_tut),
+            font_size=12,
+        )
 
     # ------------------------------------------------------------------
     # Screen 1: Title / Connect Screen
@@ -4123,7 +4542,72 @@ class MazeBattleApp:
 
         cam_cfg = self.user_settings["camera"]
         max_z = float(cam_cfg.get("max_zoom", 4.0))
-        eff_zoom = 1.0 if self._cam_mode == "full_maze" else max(1.0, min(max_z, float(self._cam_zoom)))
+        normal_zoom = 1.0 if self._cam_mode == "full_maze" else max(1.0, min(max_z, float(self._cam_zoom)))
+
+        # Ground Defense guided tutorial camera override + smooth restore
+        if self.gamemode == protocol.MODE_GROUND and (self._gd_tutorial_active or self._gd_tutorial_restoring):
+            if self._gd_tutorial_active:
+                slide = GD_TUTORIAL_SLIDES[max(0, min(len(GD_TUTORIAL_SLIDES) - 1, self._gd_tutorial_slide_idx))]
+                tx, ty, target_z = self._resolve_gd_tutorial_target(slide, n, me, now)
+                if not self._gd_tutorial_cam_initialized:
+                    self._gd_tutorial_cam_x = self._cam_x if self._cam_initialized else (n / 2.0)
+                    self._gd_tutorial_cam_y = self._cam_y if self._cam_initialized else (n / 2.0)
+                    self._gd_tutorial_cam_zoom = normal_zoom
+                    self._gd_tutorial_cam_initialized = True
+                alpha = 1.0 - math.exp(-dt * GD_TUTORIAL_CAMERA_PAN_SPEED) if dt > 0.0 else 0.0
+                if alpha > 0.0:
+                    self._gd_tutorial_cam_x += (tx - self._gd_tutorial_cam_x) * alpha
+                    self._gd_tutorial_cam_y += (ty - self._gd_tutorial_cam_y) * alpha
+                    self._gd_tutorial_cam_zoom += (target_z - self._gd_tutorial_cam_zoom) * alpha
+                eff_zoom = max(1.0, self._gd_tutorial_cam_zoom)
+                self._cam_x = self._gd_tutorial_cam_x
+                self._cam_y = self._gd_tutorial_cam_y
+                self._cam_initialized = True
+                if str(slide.get("kind", "")) == "outro" and eff_zoom <= 1.005:
+                    vp = pygame.Rect(bx, by, board_px, board_px)
+                    self._last_viewport_rect = vp
+                    self._last_cam_transform = (bx, by, board_px, 1.0)
+                    return (bx, by, board_px, 1.0, vp)
+                vp = pygame.Rect(0, hud_bottom, self.win_w, max(120, self.win_h - hud_bottom))
+                self._last_viewport_rect = vp
+                scaled_px = max(board_px, int(round(board_px * eff_zoom)))
+                draw_bx = int(round(vp.centerx - (self._gd_tutorial_cam_x / n) * scaled_px))
+                draw_by = int(round(vp.centery - (self._gd_tutorial_cam_y / n) * scaled_px))
+                self._last_cam_transform = (draw_bx, draw_by, scaled_px, eff_zoom)
+                return (draw_bx, draw_by, scaled_px, eff_zoom, vp)
+            else:
+                if me is not None and normal_zoom > 1.001:
+                    pred_x, pred_y = self._predicted_local_pos(me, now)
+                    tx, ty = float(pred_x) + 0.5, float(pred_y) + 0.5
+                else:
+                    tx, ty = n / 2.0, n / 2.0
+                alpha = 1.0 - math.exp(-dt * GD_TUTORIAL_CAMERA_PAN_SPEED) if dt > 0.0 else 0.0
+                if alpha > 0.0:
+                    self._gd_tutorial_cam_x += (tx - self._gd_tutorial_cam_x) * alpha
+                    self._gd_tutorial_cam_y += (ty - self._gd_tutorial_cam_y) * alpha
+                    self._gd_tutorial_cam_zoom += (normal_zoom - self._gd_tutorial_cam_zoom) * alpha
+                if (
+                    abs(self._gd_tutorial_cam_zoom - normal_zoom) < 0.015
+                    and math.hypot(self._gd_tutorial_cam_x - tx, self._gd_tutorial_cam_y - ty) < 0.05
+                ):
+                    self._gd_tutorial_restoring = False
+                    self._gd_tutorial_cam_initialized = False
+                    self._cam_x = tx
+                    self._cam_y = ty
+                else:
+                    eff_zoom = max(1.0, self._gd_tutorial_cam_zoom)
+                    self._cam_x = self._gd_tutorial_cam_x
+                    self._cam_y = self._gd_tutorial_cam_y
+                    self._cam_initialized = True
+                    vp = pygame.Rect(0, hud_bottom, self.win_w, max(120, self.win_h - hud_bottom))
+                    self._last_viewport_rect = vp
+                    scaled_px = max(board_px, int(round(board_px * eff_zoom)))
+                    draw_bx = int(round(vp.centerx - (self._gd_tutorial_cam_x / n) * scaled_px))
+                    draw_by = int(round(vp.centery - (self._gd_tutorial_cam_y / n) * scaled_px))
+                    self._last_cam_transform = (draw_bx, draw_by, scaled_px, eff_zoom)
+                    return (draw_bx, draw_by, scaled_px, eff_zoom, vp)
+
+        eff_zoom = normal_zoom
 
         if eff_zoom <= 1.001 or me is None:
             self._cam_x = n / 2.0
@@ -4321,7 +4805,7 @@ class MazeBattleApp:
 
         # Right-side compact [ SETTINGS ] button (+ optional [DEV] tag)
         hud_right = hud_rect.right - 10
-        set_btn_w = 112
+        set_btn_w = self._measure_btn_width("[ SETTINGS ]", 11, min_w=112)
         set_btn_rect = pygame.Rect(hud_right - set_btn_w, hud_rect.y + 11, set_btn_w, 32)
         self._add_button("btn_settings", set_btn_rect, "[ SETTINGS ]", self._open_settings, font_size=11)
         hud_right = set_btn_rect.left - 8
@@ -4701,16 +5185,29 @@ class MazeBattleApp:
             align="midcenter",
         )
 
-        # Top-right compact [ SETTINGS ] + optional [ REVIVE ] (ONLY when KO & lives > 0) + [DEV]
+        # Top-right compact [ SETTINGS ] + [ ? ] tutorial replay + optional [ REVIVE ] (ONLY when KO & lives > 0) + [DEV]
         gd_hud_right = hud_rect.right - 8
-        set_btn_w = 104
+        set_btn_w = self._measure_btn_width("[ SETTINGS ]", 11, min_w=124)
         set_btn_rect = pygame.Rect(gd_hud_right - set_btn_w, hud_rect.y + 8, set_btn_w, 30)
         self._add_button("btn_settings", set_btn_rect, "[ SETTINGS ]", self._open_settings, font_size=11)
-        gd_hud_right = set_btn_rect.left - 8
+        gd_hud_right = set_btn_rect.left - 6
+
+        tut_btn_w = self._measure_btn_width("[ HOW TO PLAY ]", 11, min_w=72)
+        tut_btn_rect = pygame.Rect(gd_hud_right - tut_btn_w, hud_rect.y + 8, tut_btn_w, 30)
+        self._add_button(
+            "btn_gd_tutorial",
+            tut_btn_rect,
+            "[ HOW TO PLAY ]",
+            lambda t=now: self._start_gd_tutorial(t),
+            selected=self._gd_tutorial_active,
+            accent=TEXT_ACCENT,
+            font_size=11,
+        )
+        gd_hud_right = tut_btn_rect.left - 6
 
         can_self_revive = bool(me and me.get("knocked_out") and int(me.get("lives", 0)) > 0)
         if can_self_revive:
-            rev_w = 120
+            rev_w = self._measure_btn_width("[ REVIVE ]", 12, min_w=108)
             self._add_button(
                 "btn_gd_revive",
                 pygame.Rect(gd_hud_right - rev_w, hud_rect.y + 8, rev_w, 30),
@@ -4724,6 +5221,9 @@ class MazeBattleApp:
             self._draw_text("[DEV]", gd_hud_right, hud_rect.centery, size=12, color=TEXT_WARN, bold=False, align="midright")
 
         hud_bottom = hud_rect.bottom
+
+        # 1b. Guided tutorial auto-start (once after 3-2-1 countdown) & 5s slide auto-advance
+        self._tick_gd_tutorial(now)
 
         # 2. Layout Geometry (Responsive Left HUD+Shop gutter + Center Maze Board + Right SQUAD & Bottom-Right Minimap)
         sb_w = 264 if self.win_w >= 1080 else (232 if self.win_w >= 960 else 204)
@@ -5167,6 +5667,194 @@ class MazeBattleApp:
         self._render_you_callout(me, draw_bx, draw_by, edges, n, cell_px, hud_bottom, sb_x - 8, now)
         self._render_countdown_overlay(viewport_rect.x if zoomed else bx, viewport_rect.y if zoomed else by, min(viewport_rect.width, viewport_rect.height) if zoomed else board_px, now)
 
+        # 15. Animated Guided Camera-Zoom Tutorial Overlay (purely local, non-blocking)
+        if self._gd_tutorial_active:
+            self._render_gd_tutorial_overlay(draw_bx, draw_by, scaled_px, viewport_rect, hud_bottom, n, me, now)
+
+    def _wrap_text_lines(self, text: str, font: pygame.font.Font, max_width: int) -> list[str]:
+        words = text.split(" ")
+        lines: list[str] = []
+        current = ""
+        for word in words:
+            candidate = word if not current else f"{current} {word}"
+            if font.size(candidate)[0] <= max_width or not current:
+                current = candidate
+            else:
+                lines.append(current)
+                current = word
+        if current:
+            lines.append(current)
+        return lines or [""]
+
+    def _render_gd_tutorial_overlay(
+        self,
+        draw_bx: int,
+        draw_by: int,
+        scaled_px: int,
+        viewport_rect: pygame.Rect,
+        hud_bottom: int,
+        n: int,
+        me: dict[str, Any] | None,
+        now: float,
+    ) -> None:
+        idx = max(0, min(len(GD_TUTORIAL_SLIDES) - 1, self._gd_tutorial_slide_idx))
+        slide = GD_TUTORIAL_SLIDES[idx]
+        sid = str(slide["id"])
+        kind = str(slide["kind"])
+        accent = tuple(_clamp_u8(c) for c in slide["accent"])
+        elapsed = max(0.0, now - self._gd_tutorial_slide_started_at)
+        dur = max(0.1, float(slide.get("duration_sec", GD_TUTORIAL_SLIDE_DURATION_SEC)))
+        fade_t = max(0.0, min(1.0, elapsed / GD_TUTORIAL_TEXT_FADE_SEC))
+        progress_frac = max(0.0, min(1.0, elapsed / dur))
+
+        # 1. Determine spotlight hole rect (map target on Slides 1-4, HUD rects on Slides 5-6, NONE on Slide 7 outro)
+        cell_px = scaled_px / max(1, n)
+        is_outro = kind == "outro"
+        if is_outro:
+            hole_rect = pygame.Rect(0, 0, 0, 0)
+            self._last_gd_tutorial_spotlight_rect = hole_rect
+            self._last_gd_tutorial_backdrop_alpha = 0
+        else:
+            if kind == "hud_status" and self._last_gd_status_hud_rect.width > 0:
+                hole_rect = self._last_gd_status_hud_rect.inflate(10, 10)
+            elif kind == "hud_shop" and self._last_gd_shop_hud_rect.width > 0:
+                hole_rect = self._last_gd_shop_hud_rect.inflate(10, 10)
+            else:
+                tx, ty, _ = self._resolve_gd_tutorial_target(slide, n, me, now)
+                sx = draw_bx + int(round((tx / max(1, n)) * scaled_px))
+                sy = draw_by + int(round((ty / max(1, n)) * scaled_px))
+                if sid == "enemy-units":
+                    spot_sz = max(76, min(180, int(round(cell_px * 2.6))))
+                elif sid == "territory":
+                    spot_sz = max(100, min(230, int(round(cell_px * 4.0))))
+                else:
+                    spot_sz = max(84, min(210, int(round(cell_px * 3.6))))
+                hole_rect = pygame.Rect(sx - spot_sz // 2, sy - spot_sz // 2, spot_sz, spot_sz)
+                hole_rect.clamp_ip(viewport_rect.inflate(-16, -16))
+            hole_rect = hole_rect.clip(pygame.Rect(4, 4, max(8, self.win_w - 8), max(8, self.win_h - 8)))
+            self._last_gd_tutorial_spotlight_rect = hole_rect
+
+            # 2. Dimmed backdrop (alpha=153) with crystal-clear spotlight cutout + glowing spotlight border
+            dim_alpha = _clamp_u8(GD_TUTORIAL_BACKDROP_ALPHA)
+            self._last_gd_tutorial_backdrop_alpha = dim_alpha
+            backdrop = pygame.Surface((self.win_w, self.win_h), pygame.SRCALPHA)
+            backdrop.fill((4, 6, 10, dim_alpha))
+            if hole_rect.width > 0 and hole_rect.height > 0:
+                backdrop.fill((0, 0, 0, 0), hole_rect)
+                glow_steps = 4
+                for step in range(glow_steps, 0, -1):
+                    inflate_px = int(round((GD_TUTORIAL_SPOTLIGHT_GLOW_PX * step) / glow_steps))
+                    glow_alpha = _clamp_u8(22 + (glow_steps - step) * 26)
+                    g_rect = hole_rect.inflate(inflate_px * 2, inflate_px * 2)
+                    pygame.draw.rect(backdrop, (accent[0], accent[1], accent[2], glow_alpha), g_rect, 2)
+                pygame.draw.rect(backdrop, (accent[0], accent[1], accent[2], _clamp_u8(245)), hole_rect, 2)
+            self.surface.blit(backdrop, (0, 0))
+
+        # 3. Measure button widths dynamically (safe for focused `> ... <` at 100%/115%/130%) & position callout card
+        pad = 16
+        is_last = idx + 1 >= len(GD_TUTORIAL_SLIDES)
+        next_lbl = "[ FINISH ]" if is_last else "[ NEXT ]"
+        prev_w = self._measure_btn_width("[ PREV ]", 11, min_w=96)
+        skip_w = self._measure_btn_width("[ SKIP ]", 11, min_w=96)
+        next_w = self._measure_btn_width(next_lbl, 11, min_w=112)
+        min_btns_card_w = prev_w + skip_w + next_w + 24 + pad * 2
+        card_w = min(max(300, self.win_w - 32), max(468, min_btns_card_w))
+        title_font = self.fonts.get(self._scaled_font_size(15), bold=True)
+        desc_font = self.fonts.get(self._scaled_font_size(11), bold=False)
+        desc_lines = self._wrap_text_lines(str(slide["desc"]), desc_font, card_w - pad * 2)
+        line_h = desc_font.get_height() + 4
+        header_h = max(24, title_font.get_height() + 6)
+        btn_row_h = 30
+        prog_h = 4
+        card_h = pad + header_h + 6 + len(desc_lines) * line_h + 14 + btn_row_h + 12 + prog_h
+
+        bounds = pygame.Rect(16, hud_bottom + 12, max(card_w, self.win_w - 32), max(card_h, self.win_h - hud_bottom - 24))
+        if is_outro:
+            card_rect = pygame.Rect(bounds.centerx - card_w // 2, bounds.bottom - card_h - 4, card_w, card_h).clamp(bounds)
+        else:
+            avoid = hole_rect.inflate(18, 18)
+            cx_center = max(bounds.left, min(bounds.right - card_w, hole_rect.centerx - card_w // 2))
+            if kind in ("hud_status", "hud_shop"):
+                candidates = [
+                    pygame.Rect(hole_rect.right + 22, min(bounds.bottom - card_h, max(bounds.top, hole_rect.centery - card_h // 2)), card_w, card_h),
+                    pygame.Rect(bounds.centerx - card_w // 2, bounds.top + 16, card_w, card_h),
+                    pygame.Rect(bounds.right - card_w, bounds.top + 16, card_w, card_h),
+                ]
+            else:
+                candidates = [
+                    pygame.Rect(cx_center, hole_rect.bottom + 20, card_w, card_h),
+                    pygame.Rect(cx_center, hole_rect.top - card_h - 20, card_w, card_h),
+                    pygame.Rect(hole_rect.right + 20, max(bounds.top, min(bounds.bottom - card_h, hole_rect.centery - card_h // 2)), card_w, card_h),
+                    pygame.Rect(hole_rect.left - card_w - 20, max(bounds.top, min(bounds.bottom - card_h, hole_rect.centery - card_h // 2)), card_w, card_h),
+                ]
+            card_rect = None
+            for cand in candidates:
+                clamped = cand.clamp(bounds)
+                if not clamped.colliderect(avoid):
+                    card_rect = clamped
+                    break
+            if card_rect is None:
+                card_rect = pygame.Rect(bounds.centerx - card_w // 2, bounds.bottom - card_h, card_w, card_h).clamp(bounds)
+        self._last_gd_tutorial_card_rect = card_rect
+
+        # 4. Draw callout card frame + fade-in (680ms) text + 5s auto-advance progress bar
+        card_surf = pygame.Surface((card_rect.width, card_rect.height), pygame.SRCALPHA)
+        card_bg_alpha = _clamp_u8(236)
+        card_surf.fill((12, 15, 21, card_bg_alpha))
+        pygame.draw.rect(card_surf, (accent[0], accent[1], accent[2], _clamp_u8(240)), card_surf.get_rect(), 2)
+        self.surface.blit(card_surf, card_rect.topleft)
+
+        text_alpha = _clamp_u8(fade_t * 255.0)
+        y_slide = int(round((1.0 - fade_t) * 6.0))
+        if text_alpha > 0:
+            content_surf = pygame.Surface((card_rect.width, card_rect.height), pygame.SRCALPHA)
+            title_surf = title_font.render(str(slide["title"]), True, accent)
+            content_surf.blit(title_surf, (pad, pad + y_slide))
+            step_font = self.fonts.get(self._scaled_font_size(11), bold=False)
+            step_surf = step_font.render(f"{idx + 1} / {len(GD_TUTORIAL_SLIDES)}", True, TEXT_MUTED)
+            content_surf.blit(step_surf, (card_rect.width - pad - step_surf.get_width(), pad + 2 + y_slide))
+            dy = pad + header_h + 6 + y_slide
+            for line in desc_lines:
+                ls = desc_font.render(line, True, TEXT_PRIMARY)
+                content_surf.blit(ls, (pad, dy))
+                dy += line_h
+            content_surf.set_alpha(text_alpha)
+            self.surface.blit(content_surf, card_rect.topleft)
+
+        # Bottom controls: [ PREV ]  [ SKIP ]  [ NEXT ] / [ FINISH ]
+        btn_y = card_rect.bottom - prog_h - 10 - btn_row_h
+        self._add_button(
+            "btn_gd_tut_prev",
+            pygame.Rect(card_rect.x + pad, btn_y, prev_w, btn_row_h),
+            "[ PREV ]",
+            lambda t=now: self._gd_tutorial_prev(t),
+            enabled=(idx > 0),
+            font_size=11,
+        )
+        self._add_button(
+            "btn_gd_tut_skip",
+            pygame.Rect(card_rect.x + pad + prev_w + 8, btn_y, skip_w, btn_row_h),
+            "[ SKIP ]",
+            self._skip_gd_tutorial,
+            accent=TEXT_MUTED,
+            font_size=11,
+        )
+        self._add_button(
+            "btn_gd_tut_next",
+            pygame.Rect(card_rect.right - pad - next_w, btn_y, next_w, btn_row_h),
+            next_lbl,
+            lambda t=now: self._gd_tutorial_next(t),
+            accent=TEXT_SUCCESS if is_last else accent,
+            font_size=11,
+        )
+
+        # 5s Auto-Advance Progress Bar
+        prog_rect = pygame.Rect(card_rect.x + 2, card_rect.bottom - prog_h - 2, max(1, card_rect.width - 4), prog_h)
+        pygame.draw.rect(self.surface, (24, 30, 40), prog_rect)
+        fill_w = max(0, int(round(prog_rect.width * progress_frac)))
+        if fill_w > 0:
+            pygame.draw.rect(self.surface, accent, pygame.Rect(prog_rect.x, prog_rect.y, fill_w, prog_h))
+
     def _render_gd_dev_console(self, hud_bottom: int) -> None:
         if not self._is_gd_dev_console_available():
             self._last_dev_panel_rect = pygame.Rect(0, 0, 0, 0)
@@ -5286,7 +5974,6 @@ class MazeBattleApp:
             pct_font_sz = 15
             coin_r = 10
             coin_font_sz = 16
-            hp_heart_dx = 38
             shop_gap = 8
             card_w = 82
             shop_h = 98
@@ -5303,7 +5990,6 @@ class MazeBattleApp:
             pct_font_sz = 12
             coin_r = 8
             coin_font_sz = 13
-            hp_heart_dx = 28
             shop_gap = 6
             card_w = 64
             shop_h = 76
@@ -5317,6 +6003,26 @@ class MazeBattleApp:
         self._last_gd_medkit_rect = med_rect
         self._last_gd_ally_btn_rect = ally_rect
         self._last_gd_hearts_top = hearts_y
+        coin_y_est = shop_y - (22 if large_hud else 18)
+        status_left = hud_x - 4
+        status_top = hearts_y - 4
+        status_right = max(bar_outer.right + 4, ally_rect.right + 2)
+        status_bottom = bar_outer.bottom + (22 if large_hud else 18)
+        self._last_gd_status_hud_rect = pygame.Rect(
+            status_left,
+            status_top,
+            max(16, status_right - status_left),
+            max(16, status_bottom - status_top),
+        )
+        self._last_gd_shop_hud_rect = med_rect.union(ally_rect)
+        # Keep coins visually inside status spotlight (coins sit just above shop cards)
+        coins_block = pygame.Rect(
+            med_rect.left - 2,
+            coin_y_est - (32 if large_hud else 26),
+            max(16, ally_rect.right - med_rect.left + 4),
+            (coin_y_est + coin_r + 4) - (coin_y_est - (32 if large_hud else 26)),
+        )
+        self._last_gd_status_hud_rect = self._last_gd_status_hud_rect.union(coins_block)
 
         # Subtle dark backing behind bottom-left HUD cluster when zoomed over bright map tiles
         if zoomed:
@@ -5337,7 +6043,6 @@ class MazeBattleApp:
             gd_gfx.draw_pixel_heart(self.surface, hud_x + i * heart_step, hearts_y, scale=heart_scale, filled=(i < lives))
 
         self._draw_text("HP", hud_x, hp_label_y, size=hp_font_sz, color=TEXT_PRIMARY, bold=False)
-        gd_gfx.draw_pixel_heart(self.surface, hud_x + hp_heart_dx, hp_label_y + 2, scale=heart_scale, filled=True)
 
         pygame.draw.rect(self.surface, (14, 16, 20), bar_outer)
         pygame.draw.rect(self.surface, BORDER_BRIGHT, bar_outer, 2)

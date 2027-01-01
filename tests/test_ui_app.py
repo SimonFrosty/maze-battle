@@ -4526,6 +4526,477 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertTrue(self.app._can_buy_gd_medkit())
         self.assertTrue(self.app._can_buy_gd_ally())
 
+    def test_v146_gd_guided_tutorial_autostart_skip_complete_replay_settings_and_all_7_slides(self) -> None:
+        import pygame
+
+        self.assertEqual(len(ui_app.GD_TUTORIAL_SLIDES), 7)
+        self.assertAlmostEqual(ui_app.GD_TUTORIAL_CAMERA_PAN_SPEED, 7.0, places=3)
+        self.assertAlmostEqual(ui_app.GD_TUTORIAL_TEXT_FADE_SEC, 0.68, places=3)
+        self.assertEqual(ui_app.GD_TUTORIAL_BACKDROP_ALPHA, 153)
+        self.assertAlmostEqual(ui_app.GD_TUTORIAL_SLIDE_DURATION_SEC, 5.0, places=3)
+        self.assertEqual(ui_app.GD_TUTORIAL_SPOTLIGHT_GLOW_PX, 14)
+
+        def _make_gd_start_pkt(countdown_sec: float) -> dict:
+            n = 25
+            return {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": n,
+                "walls": [[0] * n for _ in range(n)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": countdown_sec,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [
+                        {"id": 0, "x": 3, "y": 12, "span": 3, "is_center": False, "owner": "ALLY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
+                        {"id": 1, "x": 21, "y": 12, "span": 3, "is_center": False, "owner": "ENEMY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None},
+                    ],
+                    "ally_tiles": [[3, 12], [11, 12]],
+                    "enemy_tiles": [[12, 12], [21, 12]],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [
+                        {
+                            "player_id": "p1",
+                            "username": "Commander",
+                            "slot": 0,
+                            "x": 3,
+                            "y": 12,
+                            "hp": 100.0,
+                            "lives": 2,
+                            "yellow_coins": 150,
+                            "red_coins": 1,
+                            "knocked_out": False,
+                            "aim_dir": "RIGHT",
+                            "reload_cd": 0.0,
+                            "medkit_cd": 0.0,
+                            "ally_buy_cd": 0.0,
+                        },
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {
+                        "units": [
+                            [401, 1, 2, 18, 10, 18, 10, 0.0, protocol.GD_UNIT_KIND_NORMAL],
+                            [402, 1, 4, 15, 14, 15, 14, 0.0, protocol.GD_UNIT_KIND_ASSASSIN],
+                        ],
+                    },
+                },
+            }
+
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        self.assertTrue(self.app.user_settings["display"]["show_gd_tutorial"])
+
+        # 1. Auto-starts right after 3-2-1 countdown finishes (NOT before)
+        self.app._handle_game_start(_make_gd_start_pkt(countdown_sec=3.0), now=10.0)
+        self.app.render_frame(11.5)
+        self.assertFalse(self.app._gd_tutorial_active)
+        self.assertFalse(self.app._gd_tutorial_auto_ran_match)
+
+        self.app.render_frame(13.0)
+        self.assertTrue(self.app._gd_tutorial_active)
+        self.assertTrue(self.app._gd_tutorial_auto_ran_match)
+        self.assertEqual(self.app._gd_tutorial_slide_idx, 0)
+
+        # Camera pans smoothly toward Slide 1 (your-base, zoom 2.6)
+        self.app.render_frame(13.1)
+        self.assertGreater(self.app._gd_tutorial_cam_zoom, 1.5)
+        self.assertLess(self.app._gd_tutorial_cam_zoom, 2.7)
+
+        # 2. Temporary [ SKIP ] via ESC closes tutorial, restores camera, preserves show_gd_tutorial=True, does NOT arm leave-confirm
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0, unicode="\x1b"), now=13.2)
+        self.assertFalse(self.app._gd_tutorial_active)
+        self.assertTrue(self.app._gd_tutorial_restoring)
+        self.assertEqual(self.app.screen, "GAME")
+        self.assertEqual(self.app._esc_confirm_until, 0.0)
+        self.assertTrue(self.app.user_settings["display"]["show_gd_tutorial"])
+        self.assertFalse(self.app._settings_open)
+
+        # Smooth camera restore finishes back to normal view
+        for step in range(1, 25):
+            self.app.render_frame(13.2 + step * 0.08)
+        self.assertFalse(self.app._gd_tutorial_restoring)
+
+        # 3. Top-bar [ ? ] button replays tutorial from Slide 1; clicking [ SKIP ] button also preserves show_gd_tutorial=True
+        replay_btn = next((c for c in self.app.controls if c.cid == "btn_gd_tutorial"), None)
+        self.assertIsNotNone(replay_btn)
+        assert replay_btn is not None
+        self.app._handle_mouse_click(replay_btn.rect.center, now=16.0)
+        self.assertTrue(self.app._gd_tutorial_active)
+        self.assertEqual(self.app._gd_tutorial_slide_idx, 0)
+        self.app.render_frame(16.1)
+        skip_btn = next((c for c in self.app.controls if c.cid == "btn_gd_tut_skip"), None)
+        self.assertIsNotNone(skip_btn)
+        assert skip_btn is not None
+        self.app._handle_mouse_click(skip_btn.rect.center, now=16.2)
+        self.assertFalse(self.app._gd_tutorial_active)
+        self.assertTrue(self.app.user_settings["display"]["show_gd_tutorial"])
+
+        # 4. Replay & render ALL 7 slides at 1120x820 and 840x640 across fade-in (0ms, 340ms, 680ms) + target verification
+        self.app._start_gd_tutorial(now=20.0)
+        me = self.app._local_game_player()
+        # Slide 3 prefers Assassin at (15, 14) over closer/other Normal unit at (18, 10)
+        tx3, ty3, tz3 = self.app._resolve_gd_tutorial_target(ui_app.GD_TUTORIAL_SLIDES[2], 25, me, 20.0)
+        self.assertAlmostEqual(tx3, 15.5, places=2)
+        self.assertAlmostEqual(ty3, 14.5, places=2)
+        self.assertAlmostEqual(tz3, 3.0, places=2)
+        # Slide 4 finds blue/green frontier between (11,12) and (12,12)
+        tx4, ty4, tz4 = self.app._resolve_gd_tutorial_target(ui_app.GD_TUTORIAL_SLIDES[3], 25, me, 20.0)
+        self.assertAlmostEqual(tx4, 12.0, places=2)
+        self.assertAlmostEqual(ty4, 12.5, places=2)
+        self.assertAlmostEqual(tz4, 2.5, places=2)
+        # Slide 7 (camera-good-luck) centers full-arena overview at (n/2, n/2) with zoom=1.0
+        tx7, ty7, tz7 = self.app._resolve_gd_tutorial_target(ui_app.GD_TUTORIAL_SLIDES[6], 25, me, 20.0)
+        self.assertAlmostEqual(tx7, 12.5, places=2)
+        self.assertAlmostEqual(ty7, 12.5, places=2)
+        self.assertAlmostEqual(tz7, 1.0, places=2)
+
+        # Regression: clicking inside tutorial card body (outside btn_gd_tut_*) over enabled btn_medkit / btn_buy_ally does NOT click through
+        shop_hits: list[str] = []
+
+        class _ShopTrapClient:
+            def send_use_medkit(self) -> None:
+                shop_hits.append("medkit")
+
+            def send_buy_ally_unit(self) -> None:
+                shop_hits.append("ally")
+
+            def send_shoot(self, direction: str | None = None) -> None:
+                shop_hits.append("shoot")
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = _ShopTrapClient()
+        self.app.game_players[0]["yellow_coins"] = 250
+        self.app.game_players[0]["red_coins"] = 2
+        self.app.render_frame(20.5)
+        card_r = self.app._last_gd_tutorial_card_rect
+        body_pt = (card_r.x + 20, card_r.y + 20)
+        med_ctrl = next(c for c in self.app.controls if c.cid == "btn_medkit")
+        ally_ctrl = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
+        self.assertTrue(med_ctrl.enabled)
+        self.assertTrue(ally_ctrl.enabled)
+        # Simulate card overlapping both enabled shop buttons directly beneath body_pt
+        med_ctrl.rect = pygame.Rect(body_pt[0] - 10, body_pt[1] - 10, 40, 40)
+        ally_ctrl.rect = pygame.Rect(body_pt[0] - 10, body_pt[1] - 10, 40, 40)
+        self.app._handle_mouse_click(body_pt, now=20.6)
+        self.assertEqual(shop_hits, [])
+        self.assertTrue(self.app._gd_tutorial_active)
+        self.app.client = None
+
+        for w, h in ((1120, 820), (840, 640)):
+            self.app.win_w, self.app.win_h = w, h
+            self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            t_base = 30.0 if w == 1120 else 80.0
+            self.app._start_gd_tutorial(now=t_base)
+            for s_idx in range(7):
+                self.assertEqual(self.app._gd_tutorial_slide_idx, s_idx)
+                t_slide = self.app._gd_tutorial_slide_started_at
+                for dt_fade in (0.0, 0.34, 0.68, 1.2):
+                    self.app.render_frame(t_slide + dt_fade)
+                    self.assertTrue(self.app._gd_tutorial_active)
+                    self.assertFalse(
+                        self.app._last_gd_tutorial_card_rect.colliderect(self.app._last_gd_tutorial_spotlight_rect),
+                        f"Tutorial card overlapped spotlight on slide {s_idx + 1} at {w}x{h}",
+                    )
+                if s_idx < 6:
+                    # Verify 5.0s auto-advance moves to next slide cleanly
+                    self.app.render_frame(t_slide + 5.05)
+                    self.assertEqual(self.app._gd_tutorial_slide_idx, s_idx + 1)
+
+        # Verify PREV/LEFT and NEXT/RIGHT navigation on Slide 7 -> Slide 6 -> Slide 7
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_LEFT, mod=0, unicode=""), now=120.0)
+        self.assertEqual(self.app._gd_tutorial_slide_idx, 5)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT, mod=0, unicode=""), now=120.1)
+        self.assertEqual(self.app._gd_tutorial_slide_idx, 6)
+
+        # 5. Completing Slide 7 via [ FINISH ] persists show_gd_tutorial=False to settings.json
+        self.app.render_frame(120.2)
+        finish_btn = next(c for c in self.app.controls if c.cid == "btn_gd_tut_next")
+        self.app._handle_mouse_click(finish_btn.rect.center, now=120.3)
+        self.assertFalse(self.app._gd_tutorial_active)
+        self.assertFalse(self.app.user_settings["display"]["show_gd_tutorial"])
+        persisted = settings_store.load_settings(self._settings_file)
+        self.assertFalse(persisted["display"]["show_gd_tutorial"])
+
+        # 6. Next match does NOT auto-start tutorial when show_gd_tutorial=False
+        self.app._handle_game_start(_make_gd_start_pkt(countdown_sec=3.0), now=200.0)
+        self.app.render_frame(203.5)
+        self.assertTrue(self.app._gd_tutorial_auto_ran_match)
+        self.assertFalse(self.app._gd_tutorial_active)
+
+        # 7. Settings -> Camera & Display tab toggle re-enables show_gd_tutorial and Reset All keeps True
+        self.app._open_settings()
+        self.app._settings_tab = "CAMERA"
+        self.app.render_frame(204.0)
+        tut_on = next((c for c in self.app.controls if c.cid == "btn_set_gd_tut_on"), None)
+        tut_off = next((c for c in self.app.controls if c.cid == "btn_set_gd_tut_off"), None)
+        self.assertIsNotNone(tut_on)
+        self.assertIsNotNone(tut_off)
+        assert tut_on is not None and tut_off is not None
+        self.assertFalse(self.app._settings_draft["display"]["show_gd_tutorial"])
+        self.app._handle_mouse_click(tut_on.rect.center, now=204.1)
+        self.assertTrue(self.app._settings_draft["display"]["show_gd_tutorial"])
+        self.app.render_frame(204.2)
+        apply_btn = next(c for c in self.app.controls if c.cid == "btn_set_apply")
+        self.app._handle_mouse_click(apply_btn.rect.center, now=204.3)
+        self.assertTrue(self.app.user_settings["display"]["show_gd_tutorial"])
+        self.assertTrue(settings_store.load_settings(self._settings_file)["display"]["show_gd_tutorial"])
+
+        # Toggle OFF then RESET ALL -> restores True
+        self.app._open_settings()
+        self.app._settings_tab = "CAMERA"
+        self.app.render_frame(204.4)
+        tut_off = next(c for c in self.app.controls if c.cid == "btn_set_gd_tut_off")
+        self.app._handle_mouse_click(tut_off.rect.center, now=204.5)
+        self.assertFalse(self.app._settings_draft["display"]["show_gd_tutorial"])
+        reset_btn = next(c for c in self.app.controls if c.cid == "btn_set_reset_all")
+        self.app._handle_mouse_click(reset_btn.rect.center, now=204.6)
+        self.assertTrue(self.app._settings_draft["display"]["show_gd_tutorial"])
+        self.app._close_settings(apply_changes=False)
+
+        # 8. Tutorial closes cleanly on GAME_OVER, lobby return, and disconnect
+        class _GameOverStubClient:
+            def __init__(self, packets: list[dict]) -> None:
+                self._packets = packets
+
+            def poll_events(self) -> list[dict]:
+                out = list(self._packets)
+                self._packets.clear()
+                return out
+
+            def close(self) -> None:
+                pass
+
+        self.app._start_gd_tutorial(now=210.0)
+        self.assertTrue(self.app._gd_tutorial_active)
+        self.app.client = _GameOverStubClient(
+            [{"type": "GAME_OVER", "gamemode": protocol.MODE_GROUND, "reason": "ALLY_VICTORY", "winner": "ALLY", "leaderboard": []}]
+        )
+        self.app._poll_network_events(now=210.5)
+        self.assertFalse(self.app._gd_tutorial_active)
+        self.assertEqual(self.app.screen, "LEADERBOARD")
+
+        self.app._handle_game_start(_make_gd_start_pkt(countdown_sec=0.0), now=220.0)
+        self.app._start_gd_tutorial(now=220.1)
+        self.assertTrue(self.app._gd_tutorial_active)
+        self.app._handle_lobby_state({"type": "LOBBY_STATE", "room_code": "MB2-ABCD12", "players": [], "settings": protocol.default_lobby_settings()})
+        self.assertFalse(self.app._gd_tutorial_active)
+
+        self.app._handle_game_start(_make_gd_start_pkt(countdown_sec=0.0), now=230.0)
+        self.app._start_gd_tutorial(now=230.1)
+        self.assertTrue(self.app._gd_tutorial_active)
+        self.app._leave_room("Disconnected")
+        self.assertFalse(self.app._gd_tutorial_active)
+
+    def test_v146_polish_button_widths_locked_targets_slide4_blue_tile_and_slide7_clean_overview(self) -> None:
+        from unittest import mock
+        import pygame
+
+        n = 25
+        ally_poi = {"id": 0, "x": 3, "y": 12, "span": 3, "is_center": False, "owner": "ALLY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None}
+        far_enemy_poi = {"id": 1, "x": 21, "y": 12, "span": 3, "is_center": False, "owner": "ENEMY", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None}
+        mid_neutral_poi = {"id": 2, "x": 10, "y": 12, "span": 3, "is_center": False, "owner": "NEUTRAL", "hp": 100.0, "capture_progress": 0.0, "capturing_team": None}
+        # Starting Ally POI has a 1-tile ring of Ally blue tiles at max(|dx|,|dy|) == 2; enemy tiles are far away
+        ring_blue_tiles = [
+            [3 + dx, 12 + dy]
+            for dy in range(-2, 3)
+            for dx in range(-2, 3)
+            if max(abs(dx), abs(dy)) == 2
+        ]
+        enemy_far_tiles = [[21 + dx, 12 + dy] for dy in (-2, 2) for dx in (-2, 2)]
+
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": n,
+                "walls": [[0] * n for _ in range(n)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [ally_poi, far_enemy_poi, mid_neutral_poi],
+                    "ally_tiles": ring_blue_tiles,
+                    "enemy_tiles": enemy_far_tiles,
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [
+                        {
+                            "player_id": "p1",
+                            "username": "Commander",
+                            "slot": 0,
+                            "x": 3,
+                            "y": 12,
+                            "hp": 100.0,
+                            "lives": 2,
+                            "yellow_coins": 150,
+                            "red_coins": 1,
+                            "knocked_out": False,
+                            "aim_dir": "RIGHT",
+                            "reload_cd": 0.0,
+                            "medkit_cd": 0.0,
+                            "ally_buy_cd": 0.0,
+                        },
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {
+                        "units": [
+                            [501, 1, 2, 18, 12, 18, 12, 0.0, protocol.GD_UNIT_KIND_NORMAL],
+                            [502, 1, 3, 20, 14, 20, 14, 0.0, protocol.GD_UNIT_KIND_NORMAL],
+                        ],
+                    },
+                },
+            },
+            now=10.0,
+        )
+
+        # 1. No truncated buttons across 100% / 115% / 130% font scales at 840x640 and 1120x820 (even when focused!)
+        for scale_pct in (100, 115, 130):
+            self.app._font_scale_pct = scale_pct
+            for w, h in ((840, 640), (1120, 820)):
+                self.app.win_w, self.app.win_h = w, h
+                self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+                self.app._start_gd_tutorial(now=11.0)
+                for focus_cid, slide_idx, expected_label in (
+                    ("btn_gd_tutorial", 0, "> [ HOW TO PLAY ] <"),
+                    ("btn_settings", 0, "> [ SETTINGS ] <"),
+                    ("btn_gd_tut_next", 0, "> [ NEXT ] <"),
+                    ("btn_gd_tut_next", 6, "> [ FINISH ] <"),
+                ):
+                    self.app._gd_tutorial_slide_idx = slide_idx
+                    self.app.focused_id = focus_cid
+                    self.app.render_frame(11.5)
+                    ctrl = next(c for c in self.app.controls if c.cid == focus_cid)
+                    font = self.app.fonts.get(self.app._scaled_font_size(11), bold=False)
+                    self.assertGreaterEqual(
+                        ctrl.rect.width - 10,
+                        font.size(expected_label)[0],
+                        f"{focus_cid} truncated {expected_label!r} at scale={scale_pct}% {w}x{h} (w={ctrl.rect.width})",
+                    )
+        self.app._font_scale_pct = 100
+        self.app.focused_id = None
+
+        # 2. Bottom-left HUD draws ONLY the Lives hearts row above HP (no extra decorative heart beside "HP")
+        self.app._close_gd_tutorial(restore_smooth=False)
+        import ui_gd_render as gd_gfx
+
+        with mock.patch.object(gd_gfx, "draw_pixel_heart", wraps=gd_gfx.draw_pixel_heart) as heart_spy:
+            self.app.render_frame(12.0)
+            # Medium difficulty has 2 max lives -> exactly 2 hearts drawn, not 3
+            self.assertEqual(heart_spy.call_count, 2)
+
+        # 3. Slide 2 target locks on entry so flipping a closer Neutral POI to Enemy mid-slide does NOT jump the camera
+        self.app._start_gd_tutorial(now=20.0)
+        self.app._gd_tutorial_next(now=20.1)  # Slide 2 (enemy-bases)
+        self.assertEqual(self.app._gd_tutorial_slide_idx, 1)
+        me = self.app._local_game_player()
+        tx2_a, ty2_a, _ = self.app._resolve_gd_tutorial_target(ui_app.GD_TUTORIAL_SLIDES[1], n, me, 20.2)
+        self.assertAlmostEqual(tx2_a, 21.5, places=2)
+        self.assertAlmostEqual(ty2_a, 12.5, places=2)
+        # Flip closer mid_neutral_poi (10, 12) to ENEMY mid-slide -> Slide 2 MUST stay locked at (21.5, 12.5)!
+        mid_neutral_poi["owner"] = "ENEMY"
+        tx2_b, ty2_b, _ = self.app._resolve_gd_tutorial_target(ui_app.GD_TUTORIAL_SLIDES[1], n, me, 20.4)
+        self.assertEqual((tx2_b, ty2_b), (tx2_a, ty2_a))
+
+        # 4. Slide 3 locks onto enemy unit 501, follows its movement, and only re-picks if 501 dies
+        self.app._gd_tutorial_next(now=20.5)  # Slide 3 (enemy-units)
+        tx3_a, ty3_a, _ = self.app._resolve_gd_tutorial_target(ui_app.GD_TUTORIAL_SLIDES[2], n, me, 20.6)
+        self.assertEqual(self.app._gd_tutorial_locked_unit_id, 501)
+        self.assertAlmostEqual(tx3_a, 18.5, places=2)
+        # Move unit 501 to (17, 12) and spawn a closer enemy 503 at (5, 12) via STATE_UPDATE -> still tracks 501!
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 200,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {
+                    "units": [
+                        [501, 1, 2, 17, 12, 18, 12, 0.0, protocol.GD_UNIT_KIND_NORMAL],
+                        [502, 1, 3, 20, 14, 20, 14, 0.0, protocol.GD_UNIT_KIND_NORMAL],
+                        [503, 1, 1, 5, 12, 5, 12, 0.0, protocol.GD_UNIT_KIND_NORMAL],
+                    ],
+                },
+            },
+            now=20.7,
+        )
+        tx3_b, ty3_b, _ = self.app._resolve_gd_tutorial_target(ui_app.GD_TUTORIAL_SLIDES[2], n, me, 21.0)
+        self.assertEqual(self.app._gd_tutorial_locked_unit_id, 501)
+        self.assertAlmostEqual(tx3_b, 17.5, places=2)
+        # Kill unit 501 -> cleanly re-picks nearest surviving enemy unit 503 at (5, 12)
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "remaining_sec": 0.0,
+                "elapsed_ms": 400,
+                "players": self.app.game_players,
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {
+                    "units": [
+                        [502, 1, 3, 20, 14, 20, 14, 0.0, protocol.GD_UNIT_KIND_NORMAL],
+                        [503, 1, 1, 5, 12, 5, 12, 0.0, protocol.GD_UNIT_KIND_NORMAL],
+                    ],
+                },
+            },
+            now=21.1,
+        )
+        tx3_c, ty3_c, _ = self.app._resolve_gd_tutorial_target(ui_app.GD_TUTORIAL_SLIDES[2], n, me, 21.2)
+        self.assertEqual(self.app._gd_tutorial_locked_unit_id, 503)
+        self.assertAlmostEqual(tx3_c, 5.5, places=2)
+
+        # 5. Slide 4 (territory) targets a real Ally blue tile on the max(|dx|,|dy|) == 2 ring around Ally POI (NEVER empty black space!)
+        self.app._gd_tutorial_next(now=21.0)  # Slide 4 (territory)
+        tx4, ty4, _ = self.app._resolve_gd_tutorial_target(ui_app.GD_TUTORIAL_SLIDES[3], n, me, 21.1)
+        grid_t4 = (int(tx4), int(ty4))
+        self.assertIn(grid_t4, self.app.gd_ally_tiles, f"Slide 4 targeted non-blue tile {grid_t4}")
+        self.assertEqual(max(abs(grid_t4[0] - 3), abs(grid_t4[1] - 12)), 2)
+
+        # 6. Slide 7 (camera-good-luck) renders full-map overview at zoom=1.0 with NO backdrop dim and NO spotlight cutout/box
+        self.app._gd_tutorial_slide_idx = 6
+        self.app._gd_tutorial_slide_started_at = 30.0
+        self.app._clear_gd_tutorial_lock()
+        # Converge camera smoothly to zoom=1.0
+        for step in range(30):
+            self.app.render_frame(30.0 + step * 0.08)
+        self.assertTrue(self.app._gd_tutorial_active)
+        self.assertEqual(self.app._last_gd_tutorial_spotlight_rect.width, 0)
+        self.assertEqual(self.app._last_gd_tutorial_spotlight_rect.height, 0)
+        self.assertEqual(self.app._last_gd_tutorial_backdrop_alpha, 0)
+        self.assertAlmostEqual(self.app._last_cam_transform[3], 1.0, places=2)
+        self.assertGreater(self.app._last_gd_tutorial_card_rect.height, 0)
+        self.assertGreater(self.app._last_gd_tutorial_card_rect.top, self.app.win_h // 2)
+
 
 if __name__ == "__main__":
     unittest.main()

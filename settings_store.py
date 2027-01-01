@@ -54,6 +54,7 @@ DEFAULT_SETTINGS: dict[str, dict[str, Any]] = {
     },
     "display": {
         "font_scale": 100,               # int: 100 | 115 | 130
+        "show_gd_tutorial": True,        # bool: show Ground Defense tutorial overlay
     },
 }
 
@@ -366,6 +367,10 @@ def sanitize_settings(raw: Any) -> dict[str, dict[str, Any]]:
                         clean["display"]["font_scale"] = fs_int
             except (TypeError, ValueError):
                 pass
+        clean["display"]["show_gd_tutorial"] = _parse_bool(
+            raw_display.get("show_gd_tutorial"),
+            DEFAULT_SETTINGS["display"]["show_gd_tutorial"],
+        )
 
     return clean
 

@@ -931,7 +931,8 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_4_5_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_4_6_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.4.5", self.html, "Stale v1.4.5 string still present in docs/index.html")
         self.assertNotIn("v1.4.4", self.html, "Stale v1.4.4 string still present in docs/index.html")
         self.assertNotIn("v1.4.3", self.html, "Stale v1.4.3 string still present in docs/index.html")
         self.assertNotIn("v1.4.2", self.html, "Stale v1.4.2 string still present in docs/index.html")
@@ -944,9 +945,9 @@ class WebClientTests(unittest.TestCase):
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.5</title>", self.html)
-        self.assertIn("WEB CLIENT v1.4.5", self.html)
-        self.assertIn("WEB CLIENT v1.4.5 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.6</title>", self.html)
+        self.assertIn("WEB CLIENT v1.4.6", self.html)
+        self.assertIn("WEB CLIENT v1.4.6 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
         self.assertIn('placeholder="MB2-XXXXXX"', self.html)
 
         res = _run_node_eval(
@@ -1045,7 +1046,7 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.4.5")
+        self.assertEqual(res["appVersion"], "v1.4.6")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 3.0, "MEDIUM": 4.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
@@ -3923,6 +3924,398 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["lenAfterEscaped"], 0)
         self.assertAlmostEqual(res["camY"], res["expectedCamY"], places=2)
         self.assertEqual(res["aimFromPredicted"], "LEFT")
+
+    def test_v1_4_6_gd_guided_camera_zoom_tutorial_settings_and_replay(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 20 }, () => Array(20).fill(0));
+            const collectTexts = (node) => {
+              const out = [];
+              if (node.textContent) out.push(node.textContent);
+              for (const c of (node.children || [])) out.push(...collectTexts(c));
+              return out;
+            };
+
+            // 1. Default setting showGdTutorial: true + persistence in localStorage + Settings Camera tab toggle
+            localStorage.clear();
+            const defShowTut = defaultUserSettings().showGdTutorial;
+            applyUserSettings({ ...defaultUserSettings(), showGdTutorial: false }, true);
+            const persistedFalse = loadUserSettings().showGdTutorial;
+            openSettingsModal("camera");
+            const cameraTabTexts = collectTexts(el.settingsBody).join(" | ");
+            document.getElementById("set-gd-tutorial-on").click();
+            closeSettingsModal(true);
+            const persistedTrueAfterToggle = loadUserSettings().showGdTutorial;
+
+            // 2. Non-GD mode hides [ ? ] button and never auto-starts tutorial
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: true, room_code: "MB2-TUT123" });
+            setNowSec(5.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_TILES,
+              grid_size: 20,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 120,
+              countdown_sec: 3,
+              initial_painted: [],
+              state: {
+                remaining_sec: 120,
+                elapsed_ms: 0,
+                countdown_sec: 3,
+                players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 2, y: 2, score: 0, escaped: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 400,
+                events: [],
+              },
+            });
+            const helpHiddenInTiles = el.btnGdTutorial.classList.contains("hidden");
+            setNowSec(8.5);
+            applyStateUpdate({ countdown_sec: 0, events: [] }, false);
+            const tutActiveInTiles = state.gdTutorialActive;
+
+            // 3. Ground Defense match with 3-2-1 countdown: does NOT open during countdown, auto-starts Slide 1 on finish!
+            const makeGdStart = () => ({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 20,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 3,
+              initial_painted: [],
+              gd_init: {
+                difficulty: "MEDIUM",
+                pois: [
+                  { id: 0, x: 3, y: 10, radius: 1, span: 3, owner: "ALLY", hp: 100 },
+                  { id: 1, x: 16, y: 10, radius: 1, span: 3, owner: "ENEMY", hp: 100 },
+                ],
+                ally_tiles: [[4, 10], [5, 10], [8, 10]],
+                enemy_tiles: [[9, 10], [14, 10], [15, 10]],
+              },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                countdown_sec: 3,
+                players: [{ player_id: "p1", username: "Cmdr", slot: 0, x: 3, y: 10, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: {
+                  pois: [
+                    { id: 0, x: 3, y: 10, radius: 1, span: 3, owner: "ALLY", hp: 100 },
+                    { id: 1, x: 16, y: 10, radius: 1, span: 3, owner: "ENEMY", hp: 100 },
+                  ],
+                  units: [
+                    [10, 1, 1, 14, 10, 14, 10, 2.0, 0],  // regular enemy closer to enemy base
+                    [11, 1, 2, 12, 10, 12, 10, 3.0, 1],  // Assassin (preferred on slide 3!)
+                  ],
+                  pulses: [],
+                  red_coins: [],
+                  heal_bubbles: [],
+                },
+              },
+            });
+
+            el.gameArena.getBoundingClientRect = () => ({ width: 960, height: 640, top: 0, left: 0 });
+            el.gdHeartsRow.getBoundingClientRect = () => ({ left: 16, top: 420, width: 120, height: 24 });
+            el.gdHpCol.getBoundingClientRect = () => ({ left: 16, top: 450, width: 64, height: 180 });
+            el.gdCoinsRow.getBoundingClientRect = () => ({ left: 90, top: 450, width: 110, height: 32 });
+            el.gdShopRow.getBoundingClientRect = () => ({ left: 90, top: 500, width: 140, height: 96 });
+
+            setNowSec(10.0);
+            handleGameStart(makeGdStart());
+            const helpVisibleInGd = !el.btnGdTutorial.classList.contains("hidden");
+            const activeDuringCountdown = state.gdTutorialActive;
+            const prevCamZoomBeforeTut = state.cameraZoom;
+
+            // Countdown ends at t=13.0 -> auto-starts Slide 1!
+            setNowSec(13.0);
+            applyStateUpdate({ countdown_sec: 0, events: [] }, false);
+            const autoStartedAfterCd = state.gdTutorialActive;
+            const slide1Idx = state.gdTutorialSlideIdx;
+            const slide1Title = el.gdTutTitle.textContent;
+            const slide1Step = el.gdTutStep.textContent;
+            const slide1PrevDisabled = el.btnGdTutPrev.disabled;
+            const slide1NextLabel = el.btnGdTutNext.textContent;
+            const dotsCount = el.gdTutDots.children.length;
+
+            // Smooth camera zoom lerp toward Slide 1 zoom (2.6) at rate 1 - exp(-dt * 7)
+            setNowSec(13.0);
+            drawMazeFrame();
+            const zoomAtStart = state.lastCameraTransform.zoom;
+            setNowSec(13.10);
+            drawMazeFrame();
+            const zoomAfter100ms = state.lastCameraTransform.zoom;
+            const expectedZoom100ms = 1.0 + (2.6 - 1.0) * (1 - Math.exp(-0.10 * 7));
+
+            // Check Slide 3 Assassin preference & Slide 4 frontier target resolution
+            const br = state.lastBoardRect;
+            const cell = br.boardPx / br.n;
+            const tSlide3 = resolveGdTutorialTarget(GD_TUTORIAL_SLIDES[2], br.bx, br.by, cell, br.boardPx, br.n, 13.10);
+            const tSlide4 = resolveGdTutorialTarget(GD_TUTORIAL_SLIDES[3], br.bx, br.by, cell, br.boardPx, br.n, 13.10);
+
+            // Check Slide 4 starting-ring Ally blue tile targeting when no blue/green frontier exists yet
+            const savedEnemyTiles = Array.from(state.gdEnemyTiles);
+            const savedAllyTiles = Array.from(state.gdAllyTiles);
+            state.gdAllyTiles = new Set(["5,10", "5,11", "1,10"]); // ring Chebyshev dist === 2 from Ally POI (3,10)
+            state.gdEnemyTiles = new Set(["16,10"]);
+            const tSlide4Ring = resolveGdTutorialTarget(GD_TUTORIAL_SLIDES[3], br.bx, br.by, cell, br.boardPx, br.n, 13.10);
+            state.gdAllyTiles = new Set(savedAllyTiles);
+            state.gdEnemyTiles = new Set(savedEnemyTiles);
+
+            // Check Slide 2 locked target does NOT jump when a closer Enemy POI appears mid-slide
+            setGdTutorialSlide(1, 13.20);
+            const s2LockedBefore = state.gdTutorialLockedTarget ? [state.gdTutorialLockedTarget.tileX, state.gdTutorialLockedTarget.tileY] : null;
+            state.gdPois.push({ id: 99, x: 5, y: 10, radius: 1, span: 3, owner: "ENEMY", hp: 100 });
+            const s2ResolvedAfterNewPoi = resolveGdTutorialTarget(GD_TUTORIAL_SLIDES[1], br.bx, br.by, cell, br.boardPx, br.n, 13.25);
+            state.gdPois.pop();
+
+            // Check Slide 3 locks onto unit ID (Assassin 11) and tracks its movement; re-locks if unit 11 dies
+            setGdTutorialSlide(2, 13.30);
+            const s3LockedUid = state.gdTutorialLockedUnitId;
+            state.gdUnits = [
+              [10, 1, 1, 14, 10, 14, 10, 2.0, 0],
+              [11, 1, 2, 11, 9, 12, 10, 3.0, 1], // moved!
+            ];
+            state.gdUnitMotion.delete(11);
+            const s3TrackedMoved = resolveGdTutorialTarget(GD_TUTORIAL_SLIDES[2], br.bx, br.by, cell, br.boardPx, br.n, 13.35);
+            state.gdUnits = [[10, 1, 1, 14, 10, 14, 10, 2.0, 0]]; // Assassin 11 died -> falls over to unit 10
+            const s3RelockedAfterDeath = resolveGdTutorialTarget(GD_TUTORIAL_SLIDES[2], br.bx, br.by, cell, br.boardPx, br.n, 13.40);
+            const s3UidAfterDeath = state.gdTutorialLockedUnitId;
+
+            // Check no extra decorative heart appended beside HP label
+            const hpHeadExtraChildren = el.gdHpHead.children.length;
+
+            // Return to Slide 1 before temporary ESC skip check
+            setGdTutorialSlide(0, 13.45);
+
+            // 4. Temporary [ SKIP ] / ESC: closes tutorial for this match ONLY, does NOT turn off showGdTutorial or trigger double-ESC leave!
+            dispatchWindowKey("Escape", "Escape", false);
+            const activeAfterEscSkip = state.gdTutorialActive;
+            const showGdAfterEscSkip = userSettings.showGdTutorial;
+            const persistedAfterEscSkip = loadUserSettings().showGdTutorial;
+            const escConfirmAfterTutEsc = state.escConfirmUntil;
+            const camZoomRestoredAfterSkip = state.cameraZoom;
+
+            // Next GD match still auto-starts because [ SKIP ] was temporary
+            setNowSec(20.0);
+            handleGameStart(makeGdStart());
+            setNowSec(23.0);
+            applyStateUpdate({ countdown_sec: 0, events: [] }, false);
+            const autoStartedNextMatchAfterSkip = state.gdTutorialActive;
+
+            // 5. Auto-advance after 5s moves Slide 1 -> Slide 2, then Space/ArrowRight advances through Slides 3..7, Prev works, Slide 7 shows [ FINISH ]
+            setNowSec(28.05);
+            drawMazeFrame();
+            const idxAfter5sAuto = state.gdTutorialSlideIdx;
+            dispatchWindowKey("ArrowLeft", "ArrowLeft", false);
+            const idxAfterPrev = state.gdTutorialSlideIdx;
+            // Advance to Slide 5 (HUD status) and Slide 6 (HUD shop) and verify HUD cutouts
+            setGdTutorialSlide(4, 29.0);
+            setNowSec(29.05);
+            drawMazeFrame();
+            const hudStatusSpot = state.gdTutorialSpotlightRect;
+            setGdTutorialSlide(5, 30.0);
+            setNowSec(30.05);
+            drawMazeFrame();
+            const hudShopSpot = state.gdTutorialSpotlightRect;
+            // Advance to Slide 7 -> verify NO backdrop dim / NO spotlight box, zoom 1.0, and live scroll zoom & [F] toggle preserved after [ FINISH ]!
+            setGdTutorialSlide(6, 31.0);
+            setNowSec(31.05);
+            drawMazeFrame();
+            const slide7SpotHidden = el.gdTutSpotlight.classList.contains("hidden");
+            const slide7BoxShadow = el.gdTutSpotlight.style.boxShadow;
+            const slide7SpotRect = state.gdTutorialSpotlightRect;
+            const slide7NextLabel = el.btnGdTutNext.textContent;
+            const slide7Step = el.gdTutStep.textContent;
+            dispatchWindowWheel(-100); // zoom in 1.0 -> 1.25 during Slide 7
+            const zoomChangedOnSlide7 = state.cameraZoom;
+            dispatchWindowKey("KeyF", "f", false); // toggle lock_player -> full_maze during Slide 7
+            const modeChangedOnSlide7 = state.cameraMode;
+            el.btnGdTutNext.click();
+            const activeAfterFinish = state.gdTutorialActive;
+            const showGdAfterFinish = userSettings.showGdTutorial;
+            const persistedAfterFinish = loadUserSettings().showGdTutorial;
+            const modePreservedAfterFinish = state.cameraMode;
+            const savedLockZoomPreservedAfterFinish = state.cameraSavedLockZoom;
+
+            // 6. Next GD match does NOT auto-start now that tutorial was completed; [ ? ] replays from Slide 1 anytime!
+            setNowSec(40.0);
+            handleGameStart(makeGdStart());
+            setNowSec(43.0);
+            applyStateUpdate({ countdown_sec: 0, events: [] }, false);
+            const autoStartedAfterPermanentOptOut = state.gdTutorialActive;
+
+            el.btnGdTutorial.click();
+            const replayedActive = state.gdTutorialActive;
+            const replayedSlideIdx = state.gdTutorialSlideIdx;
+
+            // 7. Clean close on GAME_OVER & hide [ ? ] button
+            handleGameOver({
+              type: "GAME_OVER",
+              gamemode: MODE_GROUND,
+              reason: "ALLY_VICTORY",
+              winner: "ALLY",
+              duration_sec: 60,
+              leaderboard: [],
+            });
+            const activeAfterGameOver = state.gdTutorialActive;
+            const helpHiddenAfterGameOver = el.btnGdTutorial.classList.contains("hidden");
+
+            return {
+              config: GD_TUTORIAL_CONFIG,
+              slides: GD_TUTORIAL_SLIDES,
+              defShowTut,
+              persistedFalse,
+              cameraTabTexts,
+              persistedTrueAfterToggle,
+              helpHiddenInTiles,
+              tutActiveInTiles,
+              helpVisibleInGd,
+              activeDuringCountdown,
+              prevCamZoomBeforeTut,
+              autoStartedAfterCd,
+              slide1Idx,
+              slide1Title,
+              slide1Step,
+              slide1PrevDisabled,
+              slide1NextLabel,
+              dotsCount,
+              zoomAtStart,
+              zoomAfter100ms,
+              expectedZoom100ms,
+              tSlide3Tile: [tSlide3.tileX, tSlide3.tileY],
+              tSlide4Tile: [tSlide4.tileX, tSlide4.tileY],
+              tSlide4RingTile: [tSlide4Ring.tileX, tSlide4Ring.tileY],
+              s2LockedBefore,
+              s2AfterNewPoiTile: [s2ResolvedAfterNewPoi.tileX, s2ResolvedAfterNewPoi.tileY],
+              s3LockedUid,
+              s3TrackedMovedTile: [s3TrackedMoved.tileX, s3TrackedMoved.tileY],
+              s3RelockedTile: [s3RelockedAfterDeath.tileX, s3RelockedAfterDeath.tileY],
+              s3UidAfterDeath,
+              hpHeadExtraChildren,
+              activeAfterEscSkip,
+              showGdAfterEscSkip,
+              persistedAfterEscSkip,
+              escConfirmAfterTutEsc,
+              camZoomRestoredAfterSkip,
+              autoStartedNextMatchAfterSkip,
+              idxAfter5sAuto,
+              idxAfterPrev,
+              hudStatusSpot,
+              hudShopSpot,
+              slide7SpotHidden,
+              slide7BoxShadow,
+              slide7SpotRect,
+              slide7NextLabel,
+              slide7Step,
+              zoomChangedOnSlide7,
+              modeChangedOnSlide7,
+              activeAfterFinish,
+              showGdAfterFinish,
+              persistedAfterFinish,
+              modePreservedAfterFinish,
+              savedLockZoomPreservedAfterFinish,
+              autoStartedAfterPermanentOptOut,
+              replayedActive,
+              replayedSlideIdx,
+              activeAfterGameOver,
+              helpHiddenAfterGameOver,
+            };
+            """,
+        )
+        self.assertEqual(
+            res["config"],
+            {
+                "cameraPanSpeed": 7,
+                "textFadeMs": 680,
+                "backdropDimOpacity": 0.6,
+                "autoAdvance": True,
+                "defaultSlideDurationSec": 5,
+                "spotlightGlowPx": 14,
+            },
+        )
+        self.assertEqual(len(res["slides"]), 7)
+        expected_slides = [
+            ("your-base", 2.6, 5, "YOUR BASE", "THIS IS YOUR BASE — DEFEND IT AT ALL COST."),
+            ("enemy-bases", 2.6, 5, "ENEMY BASES", "ELIMINATE ALL ENEMY BASES AND STOP THEIR INVASION."),
+            ("enemy-units", 3.0, 5, "ENEMY UNITS", "MORE EDGES = MORE POWERFUL. BE WARY OF ASSASSIN."),
+            ("territory", 2.5, 5, "TERRITORY & INFECTION", "SPREAD BLUE TILES TO FIGHT AND DEFEND. GREEN TILES JAM YOUR LASER."),
+            ("hud-status", 1.1, 5, "HP, LIVES & COINS", "THIS IS YOUR HP & LIVES. CAPTURED FLAGS PROVIDE YELLOW COINS, RED COINS CAN ONLY BE COLLECTED."),
+            ("hud-shop", 1.1, 5, "SUPPLY SHOP", "[1] MEDKIT: PROVIDE HEALING AT THE NEAREST FLAG · [2] REINFORCE: SPAWNS 6 ALLY UNITS."),
+            ("camera-good-luck", 1.0, 5, "GAMEPLAY", "SCROLL TO ZOOM · PRESS [F] FOR CAMERA MODE. GOOD LUCK, COMMANDER!"),
+        ]
+        for actual, (sid, zm, dur, title, desc) in zip(res["slides"], expected_slides):
+            self.assertEqual(actual["id"], sid)
+            self.assertAlmostEqual(actual["zoom"], zm, places=2)
+            self.assertEqual(actual["durationSec"], dur)
+            self.assertEqual(actual["title"], title)
+            self.assertEqual(actual["desc"], desc)
+
+        self.assertIs(res["defShowTut"], True)
+        self.assertIs(res["persistedFalse"], False)
+        self.assertIn("SHOW GD TUTORIAL", res["cameraTabTexts"])
+        self.assertIs(res["persistedTrueAfterToggle"], True)
+        self.assertTrue(res["helpHiddenInTiles"])
+        self.assertFalse(res["tutActiveInTiles"])
+        self.assertTrue(res["helpVisibleInGd"])
+        self.assertFalse(res["activeDuringCountdown"])
+        self.assertTrue(res["autoStartedAfterCd"])
+        self.assertEqual(res["slide1Idx"], 0)
+        self.assertEqual(res["slide1Title"], "YOUR BASE")
+        self.assertEqual(res["slide1Step"], "1 / 7")
+        self.assertTrue(res["slide1PrevDisabled"])
+        self.assertEqual(res["slide1NextLabel"], "[ NEXT ]")
+        self.assertEqual(res["dotsCount"], 7)
+        self.assertAlmostEqual(res["zoomAtStart"], 1.0, places=3)
+        self.assertAlmostEqual(res["zoomAfter100ms"], res["expectedZoom100ms"], places=3)
+        self.assertEqual(res["tSlide3Tile"], [12, 10])
+        self.assertEqual(res["tSlide4Tile"], [8.5, 10])
+        self.assertEqual(res["tSlide4RingTile"], [5, 10])
+        self.assertEqual(res["s2LockedBefore"], [16, 10])
+        self.assertEqual(res["s2AfterNewPoiTile"], [16, 10])
+        self.assertEqual(res["s3LockedUid"], 11)
+        self.assertEqual(res["s3TrackedMovedTile"], [11, 9])
+        self.assertEqual(res["s3RelockedTile"], [14, 10])
+        self.assertEqual(res["s3UidAfterDeath"], 10)
+        self.assertEqual(res["hpHeadExtraChildren"], 0)
+
+        self.assertFalse(res["activeAfterEscSkip"])
+        self.assertIs(res["showGdAfterEscSkip"], True)
+        self.assertIs(res["persistedAfterEscSkip"], True)
+        self.assertEqual(res["escConfirmAfterTutEsc"], 0)
+        self.assertAlmostEqual(res["camZoomRestoredAfterSkip"], res["prevCamZoomBeforeTut"], places=3)
+        self.assertTrue(res["autoStartedNextMatchAfterSkip"])
+
+        self.assertEqual(res["idxAfter5sAuto"], 1)
+        self.assertEqual(res["idxAfterPrev"], 0)
+        self.assertEqual(res["hudStatusSpot"]["kind"], "hud")
+        self.assertEqual(res["hudShopSpot"]["kind"], "hud")
+        self.assertLess(res["hudStatusSpot"]["y"], res["hudShopSpot"]["y"])
+        self.assertTrue(res["slide7SpotHidden"])
+        self.assertEqual(res["slide7BoxShadow"], "none")
+        self.assertIsNone(res["slide7SpotRect"])
+        self.assertEqual(res["slide7NextLabel"], "[ FINISH ]")
+        self.assertEqual(res["slide7Step"], "7 / 7")
+        self.assertAlmostEqual(res["zoomChangedOnSlide7"], 1.25, places=2)
+        self.assertEqual(res["modeChangedOnSlide7"], "full_maze")
+        self.assertFalse(res["activeAfterFinish"])
+        self.assertIs(res["showGdAfterFinish"], False)
+        self.assertIs(res["persistedAfterFinish"], False)
+        self.assertEqual(res["modePreservedAfterFinish"], "full_maze")
+        self.assertAlmostEqual(res["savedLockZoomPreservedAfterFinish"], 1.25, places=2)
+
+        self.assertFalse(res["autoStartedAfterPermanentOptOut"])
+        self.assertTrue(res["replayedActive"])
+        self.assertEqual(res["replayedSlideIdx"], 0)
+        self.assertFalse(res["activeAfterGameOver"])
+        self.assertTrue(res["helpHiddenAfterGameOver"])
 
 
 if __name__ == "__main__":

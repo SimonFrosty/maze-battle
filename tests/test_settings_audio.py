@@ -69,7 +69,7 @@ class SettingsStoreTests(unittest.TestCase):
                 "smooth_follow": True,
             },
         )
-        self.assertEqual(s1["display"], {"font_scale": 100})
+        self.assertEqual(s1["display"], {"font_scale": 100, "show_gd_tutorial": True})
 
         s1["audio"]["master_volume"] = 12
         self.assertEqual(s2["audio"]["master_volume"], 100)
@@ -204,6 +204,50 @@ class SettingsStoreTests(unittest.TestCase):
             self.assertTrue(settings_store.save_settings(custom, cfg_path))
             on_disk = json.loads(cfg_path.read_text(encoding="utf-8"))
             self.assertEqual(on_disk["audio"]["master_volume"], 100)
+
+    def test_show_gd_tutorial_default_legacy_and_persistence(self) -> None:
+        # Default is strictly True
+        defaults = settings_store.default_settings()
+        self.assertIs(defaults["display"]["show_gd_tutorial"], True)
+
+        # Strict bool coercion & invalid fallback
+        self.assertIs(
+            settings_store.sanitize_settings({"display": {"show_gd_tutorial": False}})["display"]["show_gd_tutorial"],
+            False,
+        )
+        self.assertIs(
+            settings_store.sanitize_settings({"display": {"show_gd_tutorial": "false"}})["display"]["show_gd_tutorial"],
+            False,
+        )
+        self.assertIs(
+            settings_store.sanitize_settings({"display": {"show_gd_tutorial": "maybe"}})["display"]["show_gd_tutorial"],
+            True,
+        )
+        self.assertIs(
+            settings_store.sanitize_settings({"display": {"show_gd_tutorial": None}})["display"]["show_gd_tutorial"],
+            True,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = Path(tmpdir) / "settings.json"
+
+            # Legacy settings.json without show_gd_tutorial cleanly defaults to True
+            legacy_payload = {
+                "audio": {"master_volume": 80, "sfx_volume": 90, "muted": False},
+                "camera": {"mode": "lock_player", "smooth_follow": False},
+                "display": {"font_scale": 115},
+            }
+            cfg_path.write_text(json.dumps(legacy_payload), encoding="utf-8")
+            loaded_legacy = settings_store.load_settings(cfg_path)
+            self.assertEqual(loaded_legacy["display"]["font_scale"], 115)
+            self.assertIs(loaded_legacy["display"]["show_gd_tutorial"], True)
+
+            # Saving False persists across reload
+            loaded_legacy["display"]["show_gd_tutorial"] = False
+            self.assertTrue(settings_store.save_settings(loaded_legacy, cfg_path))
+            reloaded = settings_store.load_settings(cfg_path)
+            self.assertIs(reloaded["display"]["show_gd_tutorial"], False)
+            self.assertEqual(reloaded["display"]["font_scale"], 115)
 
     def test_effective_volume_math_and_mute(self) -> None:
         self.assertAlmostEqual(settings_store.effective_volume(settings_store.default_settings()), 1.0)

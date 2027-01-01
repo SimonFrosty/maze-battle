@@ -427,11 +427,13 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
         self.assertIn((19, 10), match.enemy_tiles)
 
         # Laser vs Enemy POI core tile: -15 HP per shot, flatlines at 40 HP (2.0s standing reclaim!)
+        match.units.clear()
         p1.x, p1.y = e_poi.x - 3, e_poi.y
         e_poi.hp = 100.0
         for step in range(6):
             t_shot = t0 + 7.0 + step * 1.1
             match.tick(now=t_shot)
+            match.units.clear()
             match.enemy_tiles.clear()
             evts_poi = match.apply_shoot("p1", "RIGHT", now=t_shot)
             self.assertEqual(evts_poi[0]["hit"], "enemy_poi")
@@ -1315,6 +1317,7 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
                 m = self._open_match(num_players=1, difficulty=diff)
                 m.players[0].x, m.players[0].y = 15, 15
                 m.units.clear()
+                m.ally_tiles.clear()
                 ally_poi = next(p for p in m.pois if p.owner == "ALLY")
                 # Attach an Ally tile exclusively to ally_poi along inward axis
                 a_in = 1 if ally_poi.x < m.width // 2 else -1
@@ -2633,6 +2636,51 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
             m_cap.tick(now=t_p)
             poi_roles.extend(u.role for u in m_cap.units if u.team == "ENEMY" and u.source == "poi")
         self.assertIn("ATTACKER", poi_roles, "POI-spawned enemies must still use attacker_probability()")
+
+    def test_starting_ally_pois_seed_one_tile_blue_border_ring(self) -> None:
+        for diff in (protocol.GD_DIFF_EASY, protocol.GD_DIFF_MEDIUM, protocol.GD_DIFF_HARD):
+            with self.subTest(difficulty=diff):
+                match = gd.GroundDefenseMatch(
+                    _gd_settings(35, diff, protocol.DENSITY_SPARSE, 5),
+                    _make_players(2),
+                    seed=146,
+                    countdown_sec=0.0,
+                )
+                ally_pois = [p for p in match.pois if p.owner == "ALLY"]
+                self.assertGreaterEqual(len(ally_pois), 2)
+
+                expected_ring: set[tuple[int, int]] = set()
+                for poi in ally_pois:
+                    poi_zone = poi.zone_tiles()
+                    ring_for_poi = {
+                        (tx, ty)
+                        for ty in range(poi.y - 2, poi.y + 3)
+                        for tx in range(poi.x - 2, poi.x + 3)
+                        if 0 <= tx < match.width
+                        and 0 <= ty < match.height
+                        and (tx, ty) not in match._poi_by_tile
+                    }
+                    # Every 3x3 Ally POI (placed inside lo..hi = 2..N-3) has a complete 16-tile outer border ring
+                    self.assertEqual(len(ring_for_poi), 16)
+                    self.assertTrue(ring_for_poi.isdisjoint(poi_zone))
+                    self.assertTrue(ring_for_poi.issubset(match.ally_tiles))
+                    # Combined 5x5 footprint (3x3 POI zone + 1-tile blue ring) is 100% Ally territory
+                    for ty in range(poi.y - 2, poi.y + 3):
+                        for tx in range(poi.x - 2, poi.x + 3):
+                            if 0 <= tx < match.width and 0 <= ty < match.height:
+                                self.assertTrue(match._is_ally_territory((tx, ty)))
+                    expected_ring.update(ring_for_poi)
+
+                # Initial ally_tiles contains exactly the seeded 1-tile border rings (no POI zones, no enemy POI overlap)
+                self.assertEqual(match.ally_tiles, expected_ring)
+                enemy_zones = {pos for p in match.pois if p.owner == "ENEMY" for pos in p.zone_tiles()}
+                self.assertTrue(match.ally_tiles.isdisjoint(enemy_zones))
+
+                # GAME_START payload includes all seeded ally_tiles in gd_init without duplicating into ally_added
+                init_payload = match.get_initial_payload()
+                init_ally_tiles = {(int(x), int(y)) for x, y in init_payload["gd_init"]["ally_tiles"]}
+                self.assertEqual(init_ally_tiles, expected_ring)
+                self.assertEqual(init_payload["state"]["gd"]["ally_added"], [])
 
 
 class GroundDefensePerformanceBenchmarkTests(unittest.TestCase):

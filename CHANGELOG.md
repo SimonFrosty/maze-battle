@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.4.6] - 2027-01-01
+
+### Added
+- **Animated Ground Defense Guided Camera-Zoom Tutorial (`settings_store.py`, `ui_app.py`, `docs/index.html`):**
+  - Purely local, non-blocking 7-slide guided tour (`YOUR BASE`, `ENEMY BASES`, `ENEMY UNITS`, `TERRITORY & INFECTION`, `HP, LIVES & COINS`, `SUPPLY SHOP`, `GAMEPLAY`) with smooth camera pan/zoom (`cameraPanSpeed = 7`), glowing `14px` cutout spotlights (`0.60` backdrop dim) on live map targets & HUD rects, `680ms` Silkscreen fade-in callout cards, and `5s` auto-advance progress bars.
+  - Auto-starts right after the `3-2-1` countdown on a player's first Ground Defense match (`show_gd_tutorial = true` by default in `settings.json` / `localStorage`); completing Slide 7 permanently marks it done, while `[ SKIP ]` / `ESC` skips temporarily for the current match only.
+  - Added a **`[ HOW TO PLAY ]`** replay button in the Ground Defense top bar and a **`SHOW GD TUTORIAL: [ ON ] / [ OFF ]`** toggle in Settings → Camera & Display (full Desktop & Web parity).
+  - Seeded a 1-tile ring of Ally blue tiles surrounding every starting Ally POI at Ground Defense match start (also targeted cleanly by Tutorial Slide 4), locked tutorial slide targets on entry so Slide 2 stays steady, rendered Slide 7 as a clean full-map overview with no dimming/outline, removed the extra decorative heart beside `HP`, and dynamically sized top-bar & tutorial buttons so labels never truncate to `...`.
+
 ## [1.4.5] - 2027-01-01
 
 ### Fixed

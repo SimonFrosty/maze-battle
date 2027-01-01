@@ -546,6 +546,16 @@ class GroundDefenseMatch:
         self.initial_enemy_pois: int = sum(1 for p in self.pois if p.owner == "ENEMY")
 
         ally_pois = [p for p in self.pois if p.owner == "ALLY"]
+        for poi in ally_pois:
+            for ty in range(poi.y - 2, poi.y + 3):
+                if not (0 <= ty < self.height):
+                    continue
+                for tx in range(poi.x - 2, poi.x + 3):
+                    if not (0 <= tx < self.width):
+                        continue
+                    pos = (tx, ty)
+                    if pos not in self._poi_by_tile:
+                        self.ally_tiles.add(pos)
         start_lives = _LIVES_BY_DIFF[self.difficulty]
         self.players: list[GDPlayerState] = []
         for idx, p_info in enumerate(players):

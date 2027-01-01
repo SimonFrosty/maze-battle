@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.4.5</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.4.6</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -154,6 +154,8 @@
       transition: background-color 0.08s linear, border-color 0.08s linear;
       user-select: none;
       touch-action: manipulation;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .btn:hover:not(:disabled) {
@@ -173,9 +175,10 @@
     }
 
     .btn-sm {
-      padding: 6px 10px;
+      padding: 6px 12px;
       min-height: 34px;
       font-size: 13px;
+      white-space: nowrap;
     }
 
     .btn-accent {
@@ -1689,13 +1692,156 @@
         display: none;
       }
     }
+
+    /* Ground Defense Guided Camera-Zoom Tutorial Overlay */
+    @keyframes gdTutFadeIn {
+      from {
+        opacity: 0;
+        transform: translateY(8px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    .gd-tut-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 48;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .gd-tut-spotlight {
+      position: fixed;
+      pointer-events: none;
+      border: 2px solid #38bdf8;
+      border-radius: 4px;
+      box-shadow:
+        0 0 0 9999px rgba(0, 0, 0, 0.6),
+        0 0 14px 2px rgba(56, 189, 248, 0.9),
+        inset 0 0 14px rgba(56, 189, 248, 0.45);
+      transition: border-radius 0.18s ease;
+    }
+
+    .gd-tut-spotlight.is-circle {
+      border-radius: 50%;
+    }
+
+    .gd-tut-card {
+      position: fixed;
+      z-index: 49;
+      pointer-events: auto;
+      width: min(440px, calc(100vw - 24px));
+      background: rgba(13, 17, 23, 0.96);
+      border: 2px solid var(--text-accent);
+      box-shadow: 0 0 22px rgba(56, 189, 248, 0.35), 0 8px 28px rgba(0, 0, 0, 0.65);
+      padding: 14px 16px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .gd-tut-card.is-fading {
+      animation: gdTutFadeIn 680ms ease-out both;
+    }
+
+    .gd-tut-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .gd-tut-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .gd-tut-step {
+      font-family: var(--font-head);
+      font-size: calc(12px * var(--font-scale));
+      color: var(--text-warn);
+      letter-spacing: 0.06em;
+    }
+
+    .gd-tut-dots {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .gd-tut-dot {
+      width: 8px;
+      height: 8px;
+      background: var(--border-dim);
+      border: 1px solid var(--border-default);
+    }
+
+    .gd-tut-dot.is-active {
+      background: var(--text-accent);
+      border-color: #bae6fd;
+      box-shadow: 0 0 6px rgba(56, 189, 248, 0.85);
+    }
+
+    .gd-tut-dot.is-done {
+      background: var(--text-success);
+      border-color: #86efac;
+    }
+
+    .gd-tut-title {
+      margin: 0;
+      font-family: var(--font-head);
+      font-size: calc(var(--text-panel) * var(--font-scale));
+      font-weight: var(--weight-head);
+      color: var(--text-accent);
+      letter-spacing: 0.04em;
+    }
+
+    .gd-tut-desc {
+      margin: 0;
+      font-family: var(--font-body);
+      font-size: calc(15px * var(--font-scale));
+      line-height: 1.45;
+      color: var(--text-primary);
+    }
+
+    .gd-tut-progress-track {
+      width: 100%;
+      height: 5px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-dim);
+      overflow: hidden;
+    }
+
+    .gd-tut-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #4ade80);
+    }
+
+    .gd-tut-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 2px;
+    }
+
+    .gd-tut-actions .btn {
+      min-width: 96px;
+      white-space: nowrap;
+    }
   </style>
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.5</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.6</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
+      <button type="button" class="btn btn-sm btn-accent hidden" id="btn-gd-tutorial" aria-label="Replay Ground Defense Tutorial" title="Ground Defense Guide">[ HOW TO PLAY ]</button>
       <button type="button" class="btn btn-sm" id="btn-settings">[ SETTINGS ]</button>
       <button type="button" class="btn btn-sm" id="btn-sfx-toggle" aria-pressed="true">[ SFX: ON ]</button>
     </div>
@@ -1706,7 +1852,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.4.5 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
+        <p class="hero-sub">WEB CLIENT v1.4.6 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
       </div>
 
       <div class="panel">
@@ -1811,13 +1957,13 @@
         <aside class="gd-left-hud hidden" id="gd-left-hud" aria-label="Player Vitals">
           <div class="gd-hearts-row" id="gd-hearts-row"></div>
           <div class="gd-vitals-body">
-            <div class="gd-hp-col">
+            <div class="gd-hp-col" id="gd-hp-col">
               <div class="gd-hp-head" id="gd-hp-head"><span>HP</span></div>
               <div class="gd-hp-bar" id="gd-hp-bar"></div>
               <div class="gd-hp-pct" id="gd-hp-pct">100%</div>
             </div>
             <div class="gd-left-side-col">
-              <div class="gd-coins-row">
+              <div class="gd-coins-row" id="gd-coins-row">
                 <div class="gd-coin-col" style="color: var(--text-warn);">
                   <span id="gd-yellow-coins">0</span>
                   <span id="gd-yellow-coin-icon"></span>
@@ -1909,6 +2055,28 @@
     </section>
   </main>
 
+  <div id="gd-tutorial-overlay" class="gd-tut-overlay hidden" role="dialog" aria-modal="false" aria-labelledby="gd-tut-title">
+    <div id="gd-tut-spotlight" class="gd-tut-spotlight"></div>
+    <div id="gd-tut-card" class="gd-tut-card">
+      <div class="gd-tut-head">
+        <div class="gd-tut-meta">
+          <span id="gd-tut-step" class="gd-tut-step">1 / 7</span>
+          <div id="gd-tut-dots" class="gd-tut-dots" aria-hidden="true"></div>
+        </div>
+        <button type="button" class="btn btn-sm" id="btn-gd-tut-skip">[ SKIP ]</button>
+      </div>
+      <h3 id="gd-tut-title" class="gd-tut-title">YOUR BASE</h3>
+      <p id="gd-tut-desc" class="gd-tut-desc"></p>
+      <div id="gd-tut-progress-track" class="gd-tut-progress-track" aria-hidden="true">
+        <div id="gd-tut-progress-fill" class="gd-tut-progress-fill"></div>
+      </div>
+      <div class="gd-tut-actions">
+        <button type="button" class="btn btn-sm" id="btn-gd-tut-prev">[ PREV ]</button>
+        <button type="button" class="btn btn-sm btn-accent" id="btn-gd-tut-next">[ NEXT ]</button>
+      </div>
+    </div>
+  </div>
+
   <div id="settings-backdrop" class="settings-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
     <div class="settings-modal" id="settings-modal">
       <div class="settings-modal-head">
@@ -1934,9 +2102,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.4.5)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.4.6)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.4.5";
+    const APP_VERSION = "v1.4.6";
     const PROTOCOL_VERSION = 1;
     const DEFAULT_RELAY_URL = "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev";
     const MB2_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -2069,6 +2237,76 @@
     const GD_TILE_RIP_MAX = 96;
     const GD_FADING_PULSE_MAX = 64;
     const GD_JAMMED_CARET_COLOR = "#f87171";
+
+    const GD_TUTORIAL_CONFIG = {
+      cameraPanSpeed: 7,
+      textFadeMs: 680,
+      backdropDimOpacity: 0.6,
+      autoAdvance: true,
+      defaultSlideDurationSec: 5,
+      spotlightGlowPx: 14,
+    };
+
+    const GD_TUTORIAL_SLIDES = [
+      {
+        id: "your-base",
+        zoom: 2.6,
+        durationSec: 5,
+        kind: "map",
+        title: "YOUR BASE",
+        desc: "THIS IS YOUR BASE — DEFEND IT AT ALL COST.",
+      },
+      {
+        id: "enemy-bases",
+        zoom: 2.6,
+        durationSec: 5,
+        kind: "map",
+        title: "ENEMY BASES",
+        desc: "ELIMINATE ALL ENEMY BASES AND STOP THEIR INVASION.",
+      },
+      {
+        id: "enemy-units",
+        zoom: 3.0,
+        durationSec: 5,
+        kind: "map",
+        title: "ENEMY UNITS",
+        desc: "MORE EDGES = MORE POWERFUL. BE WARY OF ASSASSIN.",
+      },
+      {
+        id: "territory",
+        zoom: 2.5,
+        durationSec: 5,
+        kind: "map",
+        title: "TERRITORY & INFECTION",
+        desc: "SPREAD BLUE TILES TO FIGHT AND DEFEND. GREEN TILES JAM YOUR LASER.",
+      },
+      {
+        id: "hud-status",
+        zoom: 1.1,
+        durationSec: 5,
+        kind: "hud",
+        hudTarget: "status",
+        title: "HP, LIVES & COINS",
+        desc: "THIS IS YOUR HP & LIVES. CAPTURED FLAGS PROVIDE YELLOW COINS, RED COINS CAN ONLY BE COLLECTED.",
+      },
+      {
+        id: "hud-shop",
+        zoom: 1.1,
+        durationSec: 5,
+        kind: "hud",
+        hudTarget: "shop",
+        title: "SUPPLY SHOP",
+        desc: "[1] MEDKIT: PROVIDE HEALING AT THE NEAREST FLAG · [2] REINFORCE: SPAWNS 6 ALLY UNITS.",
+      },
+      {
+        id: "camera-good-luck",
+        zoom: 1.0,
+        durationSec: 5,
+        kind: "overview",
+        title: "GAMEPLAY",
+        desc: "SCROLL TO ZOOM · PRESS [F] FOR CAMERA MODE. GOOD LUCK, COMMANDER!",
+      },
+    ];
 
     const DEV_STAT_SPECS = [
       { key: "atk_cap", label: "RATIO", def: true, fmt: (s) => `ATK ${Number(s.atk_pct ?? 0)}% / CAP ${Number(s.cap_pct ?? 0)}%` },
@@ -2478,6 +2716,7 @@
         max_zoom: 4.0,
         smooth_follow: true,
         font_scale: 100,
+        showGdTutorial: true,
       };
     }
 
@@ -2501,6 +2740,9 @@
       const maxZoom = Math.round(clampNum(src.max_zoom, 2.5, 5.0, def.max_zoom) * 100) / 100;
       const defZoom = Math.round(clampNum(src.default_zoom, 1.0, Math.min(3.0, maxZoom), def.default_zoom) * 100) / 100;
       const fontScale = [100, 115, 130].includes(Number(src.font_scale)) ? Number(src.font_scale) : def.font_scale;
+      const showGdTutorial = src.showGdTutorial !== undefined
+        ? Boolean(src.showGdTutorial)
+        : (src.show_gd_tutorial !== undefined ? Boolean(src.show_gd_tutorial) : def.showGdTutorial);
       return {
         master_volume: Math.round(clampNum(src.master_volume, 0, 100, def.master_volume)),
         sfx_volume: Math.round(clampNum(src.sfx_volume, 0, 100, def.sfx_volume)),
@@ -2513,6 +2755,7 @@
         max_zoom: maxZoom,
         smooth_follow: src.smooth_follow === undefined ? def.smooth_follow : Boolean(src.smooth_follow),
         font_scale: fontScale,
+        showGdTutorial,
       };
     }
 
@@ -3391,9 +3634,24 @@
       // Countdown & animations
       serverCountdown: 0,
       countdownUpdatedAt: 0,
+      countdownEndAt: 0,
       lastCountdownDigit: 0,
       goAnimStart: null,
       youFadeStart: null,
+
+      // Ground Defense guided tutorial state (purely local, non-blocking)
+      gdTutorialActive: false,
+      gdTutorialSlideIdx: 0,
+      gdTutorialSlideStartSec: 0,
+      gdTutorialAutoTriggered: false,
+      gdTutorialHadCountdown: false,
+      gdTutorialCamZoom: 1.0,
+      gdTutorialCamX: null,
+      gdTutorialCamY: null,
+      gdTutorialLastStepSec: null,
+      gdTutorialSpotlightRect: null,
+      gdTutorialLockedTarget: null,
+      gdTutorialLockedUnitId: null,
       fruitSpawnAnims: new Map(), // "x,y" -> startSec
       fruitCollectAnims: [], // {x, y, startSec, color}
 
@@ -3478,9 +3736,24 @@
     const el = {
       topbarTitle: document.getElementById("topbar-title"),
       devBadge: document.getElementById("dev-badge"),
+      btnGdTutorial: document.getElementById("btn-gd-tutorial"),
       btnSettings: document.getElementById("btn-settings"),
       btnSfx: document.getElementById("btn-sfx-toggle"),
       toast: document.getElementById("toast"),
+
+      gdTutorialOverlay: document.getElementById("gd-tutorial-overlay"),
+      gdTutSpotlight: document.getElementById("gd-tut-spotlight"),
+      gdTutCard: document.getElementById("gd-tut-card"),
+      gdTutStep: document.getElementById("gd-tut-step"),
+      gdTutDots: document.getElementById("gd-tut-dots"),
+      gdTutTitle: document.getElementById("gd-tut-title"),
+      gdTutDesc: document.getElementById("gd-tut-desc"),
+      gdTutProgressFill: document.getElementById("gd-tut-progress-fill"),
+      btnGdTutSkip: document.getElementById("btn-gd-tut-skip"),
+      btnGdTutPrev: document.getElementById("btn-gd-tut-prev"),
+      btnGdTutNext: document.getElementById("btn-gd-tut-next"),
+      gdHpCol: document.getElementById("gd-hp-col"),
+      gdCoinsRow: document.getElementById("gd-coins-row"),
 
       settingsBackdrop: document.getElementById("settings-backdrop"),
       settingsModal: document.getElementById("settings-modal"),
@@ -3612,10 +3885,12 @@
         startGameLoop();
       } else {
         stopGameLoop();
+        stopGdTutorial(false);
         clearHeldInputs();
         state.gdDisplayHp.clear();
         state.gdHpAnimLastSec = null;
       }
+      updateGdTutorialButtonVisibility();
       renderDevConsole();
     }
 
@@ -3708,9 +3983,11 @@
       state.localRoomCode = "";
       state.lobbyDevMode = false;
       resetMovePrediction();
+      stopGdTutorial(false);
       clearHeldInputs();
       resetLiveLeaderboard();
       resetGdState();
+      updateGdTutorialButtonVisibility();
       el.btnAbortGame.classList.add("hidden");
       el.gameFooter.classList.add("hidden");
       el.btnRevive.classList.add("hidden");
@@ -4071,12 +4348,17 @@
 
       // Cleanly tear down active match state on Host ABORT_GAME or Return to Lobby
       stopGameLoop();
+      stopGdTutorial(false);
       clearHeldInputs();
       state.escConfirmUntil = 0;
       resetMovePrediction();
       state.serverCountdown = 0;
+      state.countdownEndAt = 0;
+      state.gdTutorialAutoTriggered = false;
+      state.gdTutorialHadCountdown = false;
       state.goAnimStart = null;
       state.youFadeStart = null;
+      updateGdTutorialButtonVisibility();
       el.escapeBanner.classList.add("hidden");
       el.btnAbortGame.classList.add("hidden");
       el.gameFooter.classList.add("hidden");
@@ -4428,9 +4710,13 @@
       resetMovePrediction();
       clearHeldInputs();
       state.serverCountdown = 0;
+      state.countdownEndAt = 0;
       state.lastCountdownDigit = 0;
       state.goAnimStart = null;
       state.youFadeStart = null;
+      stopGdTutorial(false);
+      state.gdTutorialAutoTriggered = false;
+      state.gdTutorialHadCountdown = false;
       resetCameraState();
       resetLiveLeaderboard();
       resetGdState();
@@ -4460,6 +4746,10 @@
       }
 
       const now = performance.now() / 1000;
+      if (state.gamemode === MODE_GROUND && state.serverCountdown > 0) {
+        state.gdTutorialHadCountdown = true;
+        state.countdownEndAt = now + state.serverCountdown;
+      }
       for (const f of state.fruits) {
         state.fruitSpawnAnims.set(`${f.x},${f.y}`, now);
       }
@@ -4467,6 +4757,7 @@
       el.btnAbortGame.classList.toggle("hidden", !state.isHost);
       el.gameFooter.classList.toggle("hidden", !state.isHost);
       switchScreen("GAME");
+      updateGdTutorialButtonVisibility();
       renderHud();
       updateLiveLeaderboard(now);
 
@@ -4508,6 +4799,10 @@
 
       if (!initial) {
         if (nextCd > 0) {
+          if (state.gamemode === MODE_GROUND) {
+            state.gdTutorialHadCountdown = true;
+            state.countdownEndAt = now + nextCd;
+          }
           const digit = Math.ceil(nextCd);
           if (digit !== state.lastCountdownDigit) {
             state.lastCountdownDigit = digit;
@@ -4515,9 +4810,11 @@
           }
         } else if (prevCd > 0 && nextCd <= 0) {
           state.lastCountdownDigit = 0;
+          state.countdownEndAt = now;
           state.goAnimStart = now;
           state.youFadeStart = now;
           sfx.play("countdown_go");
+          maybeAutoStartGdTutorial(now);
         }
       }
 
@@ -5557,6 +5854,7 @@
     // Leaderboard Rendering
     // ------------------------------------------------------------------
     function handleGameOver(pkt) {
+      stopGdTutorial(false);
       state.gameOverData = pkt;
       state.escConfirmUntil = 0;
       resetMovePrediction();
@@ -5968,8 +6266,578 @@
       ctx.restore();
     }
 
+    // ------------------------------------------------------------------
+    // Ground Defense Animated Guided Camera-Zoom Tutorial (Purely Local)
+    // ------------------------------------------------------------------
+    function updateGdTutorialButtonVisibility() {
+      if (!el.btnGdTutorial) return;
+      const show = state.screen === "GAME" && state.gamemode === MODE_GROUND;
+      el.btnGdTutorial.classList.toggle("hidden", !show);
+    }
+
+    function getGdTutorialLocalTile(n) {
+      const me = localGamePlayer();
+      if (me) {
+        const vis = state.visPlayerPos.get(String(me.player_id ?? ""));
+        if (vis && Number.isFinite(vis.x) && Number.isFinite(vis.y)) {
+          return [vis.x, vis.y];
+        }
+        return [Math.max(0, Math.min(n - 1, Number(me.x || 0))), Math.max(0, Math.min(n - 1, Number(me.y || 0)))];
+      }
+      return [(n - 1) / 2, (n - 1) / 2];
+    }
+
+    function findNearestGdPoi(ownerName, refX, refY) {
+      const targetOwner = String(ownerName || "").toUpperCase();
+      let best = null;
+      let bestDist = Infinity;
+      for (const poi of state.gdPois) {
+        if (!poi || typeof poi !== "object") continue;
+        if (String(poi.owner || "").toUpperCase() !== targetOwner) continue;
+        const dx = Number(poi.x || 0) - refX;
+        const dy = Number(poi.y || 0) - refY;
+        const d = dx * dx + dy * dy;
+        if (d < bestDist) {
+          bestDist = d;
+          best = poi;
+        }
+      }
+      return best;
+    }
+
+    function findGdFrontierTile(refX, refY) {
+      let bestAdj = null;
+      let bestAdjDist = Infinity;
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+      if (state.gdAllyTiles.size > 0 && state.gdEnemyTiles.size > 0) {
+        for (const key of state.gdAllyTiles) {
+          const sep = key.indexOf(",");
+          const tx = Number(key.slice(0, sep));
+          const ty = Number(key.slice(sep + 1));
+          for (let i = 0; i < dirs.length; i++) {
+            const nx = tx + dirs[i][0];
+            const ny = ty + dirs[i][1];
+            if (state.gdEnemyTiles.has(`${nx},${ny}`)) {
+              const mx = (tx + nx) / 2;
+              const my = (ty + ny) / 2;
+              const d = (mx - refX) * (mx - refX) + (my - refY) * (my - refY);
+              if (d < bestAdjDist) {
+                bestAdjDist = d;
+                bestAdj = [mx, my];
+              }
+              break;
+            }
+          }
+        }
+      }
+      if (bestAdj) return bestAdj;
+
+      // Target an Ally blue tile on the 1-tile ring immediately outside an Ally POI (Chebyshev dist === 2 for 3x3 POI)
+      const allyPoi = findNearestGdPoi("ALLY", refX, refY);
+      const enemyPoi = findNearestGdPoi("ENEMY", refX, refY);
+      const aimX = enemyPoi ? Number(enemyPoi.x || 0) : refX;
+      const aimY = enemyPoi ? Number(enemyPoi.y || 0) : refY;
+      if (allyPoi && state.gdAllyTiles.size > 0) {
+        const ax = Number(allyPoi.x || 0);
+        const ay = Number(allyPoi.y || 0);
+        const span = Math.max(3, Number(allyPoi.span || (allyPoi.radius ? allyPoi.radius * 2 + 1 : 3)));
+        const ringDist = Math.floor(span / 2) + 1; // 2 for 3x3 starting Ally POI
+        let bestRing = null;
+        let bestRingDist = Infinity;
+        for (const key of state.gdAllyTiles) {
+          const sep = key.indexOf(",");
+          const tx = Number(key.slice(0, sep));
+          const ty = Number(key.slice(sep + 1));
+          if (Math.max(Math.abs(tx - ax), Math.abs(ty - ay)) === ringDist) {
+            const d = (tx - aimX) * (tx - aimX) + (ty - aimY) * (ty - aimY);
+            if (d < bestRingDist) {
+              bestRingDist = d;
+              bestRing = [tx, ty];
+            }
+          }
+        }
+        if (bestRing) return bestRing;
+      }
+
+      // Fallback: nearest existing Ally blue tile (preferring outside POI interior), then Enemy green tile, then Ally POI — never empty black tiles
+      if (state.gdAllyTiles.size > 0) {
+        let bestBlue = null;
+        let bestBlueDist = Infinity;
+        for (const key of state.gdAllyTiles) {
+          const sep = key.indexOf(",");
+          const tx = Number(key.slice(0, sep));
+          const ty = Number(key.slice(sep + 1));
+          const d = (tx - refX) * (tx - refX) + (ty - refY) * (ty - refY);
+          if (d < bestBlueDist) {
+            bestBlueDist = d;
+            bestBlue = [tx, ty];
+          }
+        }
+        if (bestBlue) return bestBlue;
+      }
+      if (state.gdEnemyTiles.size > 0) {
+        let bestGreen = null;
+        let bestGreenDist = Infinity;
+        for (const key of state.gdEnemyTiles) {
+          const sep = key.indexOf(",");
+          const tx = Number(key.slice(0, sep));
+          const ty = Number(key.slice(sep + 1));
+          const d = (tx - refX) * (tx - refX) + (ty - refY) * (ty - refY);
+          if (d < bestGreenDist) {
+            bestGreenDist = d;
+            bestGreen = [tx, ty];
+          }
+        }
+        if (bestGreen) return bestGreen;
+      }
+      if (allyPoi) return [Number(allyPoi.x || 0), Number(allyPoi.y || 0)];
+      return null;
+    }
+
+    function pickGdEnemyUnitForTutorial(refX, refY, nowSec) {
+      let bestAssassin = null;
+      let bestAssassinDist = Infinity;
+      let bestEnemy = null;
+      let bestEnemyDist = Infinity;
+      for (const u of state.gdUnits) {
+        if (!Array.isArray(u) || u.length < 5 || Number(u[1]) !== 1) continue;
+        const uid = Number(u[0]);
+        const mot = state.gdUnitMotion.get(uid);
+        const [ux, uy] = mot ? getGdUnitRenderPos(mot, nowSec) : [Number(u[3]), Number(u[4])];
+        const d = (ux - refX) * (ux - refX) + (uy - refY) * (uy - refY);
+        const isAssassin = u.length >= 9 && Number(u[8]) === GD_UNIT_KIND_ASSASSIN;
+        if (isAssassin && d < bestAssassinDist) {
+          bestAssassinDist = d;
+          bestAssassin = { uid, tileX: ux, tileY: uy };
+        }
+        if (d < bestEnemyDist) {
+          bestEnemyDist = d;
+          bestEnemy = { uid, tileX: ux, tileY: uy };
+        }
+      }
+      return bestAssassin || bestEnemy;
+    }
+
+    function findLiveGdUnitPosById(uid, nowSec) {
+      if (uid === null || uid === undefined) return null;
+      for (const u of state.gdUnits) {
+        if (!Array.isArray(u) || u.length < 5 || Number(u[1]) !== 1) continue;
+        if (Number(u[0]) === uid) {
+          const mot = state.gdUnitMotion.get(uid);
+          const [ux, uy] = mot ? getGdUnitRenderPos(mot, nowSec) : [Number(u[3]), Number(u[4])];
+          return [ux, uy];
+        }
+      }
+      return null;
+    }
+
+    function lockGdTutorialSlideTarget(slide, nowSec = performance.now() / 1000) {
+      state.gdTutorialLockedTarget = null;
+      state.gdTutorialLockedUnitId = null;
+      if (!slide || slide.kind !== "map") return null;
+      const n = Math.max(1, state.gridSize);
+      const [px, py] = getGdTutorialLocalTile(n);
+
+      if (slide.id === "your-base") {
+        const allyPoi = findNearestGdPoi("ALLY", px, py);
+        const [tx, ty] = allyPoi ? [Number(allyPoi.x || 0), Number(allyPoi.y || 0)] : [px, py];
+        const span = allyPoi ? Math.max(3, Number(allyPoi.span || (allyPoi.radius ? allyPoi.radius * 2 + 1 : 3))) : 3;
+        state.gdTutorialLockedTarget = { slideId: slide.id, tileX: tx, tileY: ty, spotSpanTiles: span + 0.6 };
+        return state.gdTutorialLockedTarget;
+      }
+
+      if (slide.id === "enemy-bases") {
+        const enemyPoi = findNearestGdPoi("ENEMY", px, py);
+        if (enemyPoi) {
+          const tx = Number(enemyPoi.x || 0);
+          const ty = Number(enemyPoi.y || 0);
+          const span = Math.max(3, Number(enemyPoi.span || (enemyPoi.radius ? enemyPoi.radius * 2 + 1 : 3)));
+          state.gdTutorialLockedTarget = { slideId: slide.id, tileX: tx, tileY: ty, spotSpanTiles: span + 0.6 };
+        } else {
+          state.gdTutorialLockedTarget = { slideId: slide.id, tileX: (n - 1) / 2, tileY: (n - 1) / 2, spotSpanTiles: 4 };
+        }
+        return state.gdTutorialLockedTarget;
+      }
+
+      if (slide.id === "enemy-units") {
+        const picked = pickGdEnemyUnitForTutorial(px, py, nowSec);
+        if (picked) {
+          state.gdTutorialLockedUnitId = picked.uid;
+          state.gdTutorialLockedTarget = { slideId: slide.id, tileX: picked.tileX, tileY: picked.tileY, spotSpanTiles: 2.6 };
+          return state.gdTutorialLockedTarget;
+        }
+        const enemyPoi = findNearestGdPoi("ENEMY", px, py);
+        if (enemyPoi) {
+          state.gdTutorialLockedTarget = { slideId: slide.id, tileX: Number(enemyPoi.x || 0), tileY: Number(enemyPoi.y || 0), spotSpanTiles: 3.4 };
+        } else {
+          state.gdTutorialLockedTarget = { slideId: slide.id, tileX: (n - 1) / 2, tileY: (n - 1) / 2, spotSpanTiles: 3.4 };
+        }
+        return state.gdTutorialLockedTarget;
+      }
+
+      if (slide.id === "territory") {
+        const frontier = findGdFrontierTile(px, py);
+        if (frontier) {
+          state.gdTutorialLockedTarget = { slideId: slide.id, tileX: frontier[0], tileY: frontier[1], spotSpanTiles: 4.2 };
+        } else {
+          state.gdTutorialLockedTarget = { slideId: slide.id, tileX: (n - 1) / 2, tileY: (n - 1) / 2, spotSpanTiles: 4.2 };
+        }
+        return state.gdTutorialLockedTarget;
+      }
+
+      return null;
+    }
+
+    function resolveGdTutorialTarget(slide, bx, by, cellPx, boardPx, n, nowSec) {
+      const boardCx = bx + boardPx / 2;
+      const boardCy = by + boardPx / 2;
+      const toWorld = (tx, ty) => [bx + (tx + 0.5) * cellPx, by + (ty + 0.5) * cellPx];
+      const zoom = Number(slide.zoom) || 1.0;
+
+      if (slide.kind === "map") {
+        let locked = state.gdTutorialLockedTarget && state.gdTutorialLockedTarget.slideId === slide.id
+          ? state.gdTutorialLockedTarget
+          : null;
+
+        if (!locked) {
+          const isCurrentActiveSlide = state.gdTutorialActive && GD_TUTORIAL_SLIDES[state.gdTutorialSlideIdx]?.id === slide.id;
+          if (isCurrentActiveSlide) {
+            locked = lockGdTutorialSlideTarget(slide, nowSec);
+          } else {
+            // Ad-hoc resolution (e.g. unit test inspecting a non-active slide without mutating active lock)
+            const [px, py] = getGdTutorialLocalTile(n);
+            if (slide.id === "your-base") {
+              const allyPoi = findNearestGdPoi("ALLY", px, py);
+              const [tx, ty] = allyPoi ? [Number(allyPoi.x || 0), Number(allyPoi.y || 0)] : [px, py];
+              const span = allyPoi ? Math.max(3, Number(allyPoi.span || (allyPoi.radius ? allyPoi.radius * 2 + 1 : 3))) : 3;
+              locked = { slideId: slide.id, tileX: tx, tileY: ty, spotSpanTiles: span + 0.6 };
+            } else if (slide.id === "enemy-bases") {
+              const enemyPoi = findNearestGdPoi("ENEMY", px, py);
+              locked = enemyPoi
+                ? { slideId: slide.id, tileX: Number(enemyPoi.x || 0), tileY: Number(enemyPoi.y || 0), spotSpanTiles: Math.max(3, Number(enemyPoi.span || (enemyPoi.radius ? enemyPoi.radius * 2 + 1 : 3))) + 0.6 }
+                : { slideId: slide.id, tileX: (n - 1) / 2, tileY: (n - 1) / 2, spotSpanTiles: 4 };
+            } else if (slide.id === "enemy-units") {
+              const picked = pickGdEnemyUnitForTutorial(px, py, nowSec);
+              if (picked) {
+                locked = { slideId: slide.id, tileX: picked.tileX, tileY: picked.tileY, spotSpanTiles: 2.6 };
+              } else {
+                const enemyPoi = findNearestGdPoi("ENEMY", px, py);
+                locked = enemyPoi
+                  ? { slideId: slide.id, tileX: Number(enemyPoi.x || 0), tileY: Number(enemyPoi.y || 0), spotSpanTiles: 3.4 }
+                  : { slideId: slide.id, tileX: (n - 1) / 2, tileY: (n - 1) / 2, spotSpanTiles: 3.4 };
+              }
+            } else if (slide.id === "territory") {
+              const frontier = findGdFrontierTile(px, py);
+              locked = frontier
+                ? { slideId: slide.id, tileX: frontier[0], tileY: frontier[1], spotSpanTiles: 4.2 }
+                : { slideId: slide.id, tileX: (n - 1) / 2, tileY: (n - 1) / 2, spotSpanTiles: 4.2 };
+            }
+          }
+        } else if (slide.id === "enemy-units") {
+          // Track locked unit while alive; if it dies (or we fell back to a POI and a unit spawned), re-lock once
+          const livePos = findLiveGdUnitPosById(state.gdTutorialLockedUnitId, nowSec);
+          if (livePos) {
+            locked.tileX = livePos[0];
+            locked.tileY = livePos[1];
+          } else {
+            const [px, py] = getGdTutorialLocalTile(n);
+            const nextUnit = pickGdEnemyUnitForTutorial(px, py, nowSec);
+            if (nextUnit) {
+              state.gdTutorialLockedUnitId = nextUnit.uid;
+              locked.tileX = nextUnit.tileX;
+              locked.tileY = nextUnit.tileY;
+              locked.spotSpanTiles = 2.6;
+            } else {
+              state.gdTutorialLockedUnitId = null;
+            }
+          }
+        }
+
+        if (locked) {
+          const [wx, wy] = toWorld(locked.tileX, locked.tileY);
+          return { camX: wx, camY: wy, zoom, tileX: locked.tileX, tileY: locked.tileY, spotSpanTiles: locked.spotSpanTiles };
+        }
+      }
+
+      // HUD slides (5 & 6) and overview slide (7): smoothly frame board center / normal view
+      return { camX: boardCx, camY: boardCy, zoom, tileX: (n - 1) / 2, tileY: (n - 1) / 2, spotSpanTiles: n };
+    }
+
+    function rectBoundsOf(node) {
+      if (!node || typeof node.getBoundingClientRect !== "function") return null;
+      const r = node.getBoundingClientRect();
+      if (!r || !Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) return null;
+      const left = Number(r.left || 0);
+      const top = Number(r.top || 0);
+      const right = r.right != null ? Number(r.right) : left + Number(r.width);
+      const bottom = r.bottom != null ? Number(r.bottom) : top + Number(r.height);
+      return { left, top, right, bottom };
+    }
+
+    function measureGdHudSpotlightRect(hudTarget) {
+      const pad = 8;
+      if (hudTarget === "shop") {
+        const r = rectBoundsOf(el.gdShopRow) || rectBoundsOf(el.gdLeftHud);
+        if (r) {
+          return {
+            x: Math.max(4, r.left - pad),
+            y: Math.max(4, r.top - pad),
+            w: Math.max(48, (r.right - r.left) + pad * 2),
+            h: Math.max(48, (r.bottom - r.top) + pad * 2),
+            circle: false,
+            kind: "hud",
+          };
+        }
+      } else {
+        const parts = [rectBoundsOf(el.gdHeartsRow), rectBoundsOf(el.gdHpCol), rectBoundsOf(el.gdCoinsRow)].filter(Boolean);
+        if (parts.length > 0) {
+          const left = Math.min(...parts.map((p) => p.left));
+          const top = Math.min(...parts.map((p) => p.top));
+          const right = Math.max(...parts.map((p) => p.right));
+          const bottom = Math.max(...parts.map((p) => p.bottom));
+          return {
+            x: Math.max(4, left - pad),
+            y: Math.max(4, top - pad),
+            w: Math.max(64, (right - left) + pad * 2),
+            h: Math.max(64, (bottom - top) + pad * 2),
+            circle: false,
+            kind: "hud",
+          };
+        }
+        const fallback = rectBoundsOf(el.gdLeftHud);
+        if (fallback) {
+          return {
+            x: Math.max(4, fallback.left - pad),
+            y: Math.max(4, fallback.top - pad),
+            w: Math.max(64, (fallback.right - fallback.left) + pad * 2),
+            h: Math.max(64, (fallback.bottom - fallback.top) + pad * 2),
+            circle: false,
+            kind: "hud",
+          };
+        }
+      }
+      return { x: 12, y: 120, w: 240, h: 240, circle: false, kind: "hud" };
+    }
+
+    function updateGdTutorialOverlayLayout(spot) {
+      if (!el.gdTutSpotlight || !el.gdTutCard) return;
+      if (!spot || spot.kind === "overview") {
+        // Slide 7 (overview): clean bright full map with NO dim backdrop, NO blur, NO spotlight box — only floating callout card
+        state.gdTutorialSpotlightRect = null;
+        el.gdTutSpotlight.classList.add("hidden");
+        el.gdTutSpotlight.style.boxShadow = "none";
+        el.gdTutSpotlight.style.border = "none";
+        el.gdTutCard.style.left = "50%";
+        el.gdTutCard.style.right = "auto";
+        el.gdTutCard.style.top = "auto";
+        el.gdTutCard.style.bottom = "24px";
+        el.gdTutCard.style.transform = "translateX(-50%)";
+        return;
+      }
+
+      state.gdTutorialSpotlightRect = spot;
+      const vh = Number(window.innerHeight) || 720;
+
+      el.gdTutSpotlight.classList.remove("hidden");
+      el.gdTutSpotlight.style.border = "";
+      el.gdTutSpotlight.style.left = `${Math.round(spot.x)}px`;
+      el.gdTutSpotlight.style.top = `${Math.round(spot.y)}px`;
+      el.gdTutSpotlight.style.width = `${Math.round(spot.w)}px`;
+      el.gdTutSpotlight.style.height = `${Math.round(spot.h)}px`;
+      el.gdTutSpotlight.classList.toggle("is-circle", Boolean(spot.circle));
+      el.gdTutSpotlight.style.boxShadow =
+        `0 0 0 9999px rgba(0, 0, 0, ${GD_TUTORIAL_CONFIG.backdropDimOpacity}), ` +
+        `0 0 ${GD_TUTORIAL_CONFIG.spotlightGlowPx}px 2px rgba(56, 189, 248, 0.9), ` +
+        `inset 0 0 ${GD_TUTORIAL_CONFIG.spotlightGlowPx}px rgba(56, 189, 248, 0.45)`;
+
+      // Anchor card cleanly without covering the spotlight
+      if (spot.kind === "hud") {
+        el.gdTutCard.style.left = "auto";
+        el.gdTutCard.style.right = "28px";
+        el.gdTutCard.style.top = "86px";
+        el.gdTutCard.style.bottom = "auto";
+        el.gdTutCard.style.transform = "none";
+      } else if (spot.kind === "map" && (spot.y + spot.h) > vh - 210) {
+        el.gdTutCard.style.left = "50%";
+        el.gdTutCard.style.right = "auto";
+        el.gdTutCard.style.top = "74px";
+        el.gdTutCard.style.bottom = "auto";
+        el.gdTutCard.style.transform = "translateX(-50%)";
+      } else {
+        el.gdTutCard.style.left = "50%";
+        el.gdTutCard.style.right = "auto";
+        el.gdTutCard.style.top = "auto";
+        el.gdTutCard.style.bottom = "24px";
+        el.gdTutCard.style.transform = "translateX(-50%)";
+      }
+    }
+
+    function renderGdTutorialCard(nowSec = performance.now() / 1000, triggerFade = false) {
+      if (!state.gdTutorialActive) return;
+      const total = GD_TUTORIAL_SLIDES.length;
+      const idx = Math.max(0, Math.min(total - 1, state.gdTutorialSlideIdx));
+      const slide = GD_TUTORIAL_SLIDES[idx];
+
+      if (el.gdTutStep) el.gdTutStep.textContent = `${idx + 1} / ${total}`;
+      if (el.gdTutTitle) el.gdTutTitle.textContent = slide.title;
+      if (el.gdTutDesc) el.gdTutDesc.textContent = slide.desc;
+      if (el.btnGdTutPrev) el.btnGdTutPrev.disabled = idx === 0;
+      if (el.btnGdTutNext) el.btnGdTutNext.textContent = idx === total - 1 ? "[ FINISH ]" : "[ NEXT ]";
+
+      if (el.gdTutDots) {
+        if (el.gdTutDots.children.length !== total) {
+          el.gdTutDots.textContent = "";
+          for (let i = 0; i < total; i++) {
+            const dot = document.createElement("span");
+            dot.className = "gd-tut-dot";
+            el.gdTutDots.appendChild(dot);
+          }
+        }
+        for (let i = 0; i < total; i++) {
+          const dot = el.gdTutDots.children[i];
+          if (!dot) continue;
+          dot.classList.toggle("is-active", i === idx);
+          dot.classList.toggle("is-done", i < idx);
+        }
+      }
+
+      const dur = Number(slide.durationSec || GD_TUTORIAL_CONFIG.defaultSlideDurationSec);
+      const elapsed = Math.max(0, nowSec - state.gdTutorialSlideStartSec);
+      const pct = dur > 0 ? Math.max(0, Math.min(100, (elapsed / dur) * 100)) : 100;
+      if (el.gdTutProgressFill) el.gdTutProgressFill.style.width = `${pct.toFixed(1)}%`;
+
+      if (triggerFade && el.gdTutCard) {
+        el.gdTutCard.style.animationDuration = `${GD_TUTORIAL_CONFIG.textFadeMs}ms`;
+        el.gdTutCard.classList.remove("is-fading");
+        void el.gdTutCard.offsetWidth;
+        el.gdTutCard.classList.add("is-fading");
+      }
+    }
+
+    function startGdTutorial(nowSec = performance.now() / 1000) {
+      if (state.screen !== "GAME" || state.gamemode !== MODE_GROUND) return false;
+      if (!state.gdTutorialActive) {
+        state.gdTutorialCamZoom = getEffectiveCameraZoom();
+        state.gdTutorialCamX = state.cameraX;
+        state.gdTutorialCamY = state.cameraY;
+      }
+      state.gdTutorialActive = true;
+      state.gdTutorialSlideIdx = 0;
+      state.gdTutorialSlideStartSec = nowSec;
+      state.gdTutorialLastStepSec = nowSec;
+      lockGdTutorialSlideTarget(GD_TUTORIAL_SLIDES[0], nowSec);
+      if (el.gdTutorialOverlay) el.gdTutorialOverlay.classList.remove("hidden");
+      renderGdTutorialCard(nowSec, true);
+      return true;
+    }
+
+    function stopGdTutorial(markCompleted = false) {
+      const wasActive = state.gdTutorialActive;
+      state.gdTutorialActive = false;
+      state.gdTutorialLastStepSec = null;
+      state.gdTutorialSpotlightRect = null;
+      state.gdTutorialLockedTarget = null;
+      state.gdTutorialLockedUnitId = null;
+      if (el.gdTutorialOverlay) el.gdTutorialOverlay.classList.add("hidden");
+      if (el.gdTutSpotlight) el.gdTutSpotlight.classList.add("hidden");
+      if (markCompleted) {
+        userSettings.showGdTutorial = false;
+        userSettings = saveUserSettings(userSettings);
+        if (state.settingsModalOpen && state.settingsDraft) {
+          state.settingsDraft.showGdTutorial = false;
+          renderSettingsModal();
+        }
+      }
+      return wasActive;
+    }
+
+    function completeGdTutorial() {
+      return stopGdTutorial(true);
+    }
+
+    function setGdTutorialSlide(index, nowSec = performance.now() / 1000) {
+      if (!state.gdTutorialActive) return;
+      const total = GD_TUTORIAL_SLIDES.length;
+      if (index >= total) {
+        completeGdTutorial();
+        return;
+      }
+      state.gdTutorialSlideIdx = Math.max(0, Math.min(total - 1, index));
+      state.gdTutorialSlideStartSec = nowSec;
+      lockGdTutorialSlideTarget(GD_TUTORIAL_SLIDES[state.gdTutorialSlideIdx], nowSec);
+      renderGdTutorialCard(nowSec, true);
+    }
+
+    function advanceGdTutorial(delta, nowSec = performance.now() / 1000) {
+      if (!state.gdTutorialActive) return;
+      setGdTutorialSlide(state.gdTutorialSlideIdx + delta, nowSec);
+    }
+
+    function maybeAutoStartGdTutorial(nowSec = performance.now() / 1000) {
+      if (
+        state.screen !== "GAME" ||
+        state.gamemode !== MODE_GROUND ||
+        state.gdTutorialAutoTriggered ||
+        state.gdTutorialActive ||
+        !state.gdTutorialHadCountdown ||
+        !userSettings.showGdTutorial
+      ) {
+        return false;
+      }
+      const countdownDone = state.serverCountdown <= 0 || (state.countdownEndAt > 0 && nowSec >= state.countdownEndAt);
+      if (!countdownDone) return false;
+      state.gdTutorialAutoTriggered = true;
+      return startGdTutorial(nowSec);
+    }
+
+    function stepGdTutorial(nowSec = performance.now() / 1000) {
+      if (state.screen !== "GAME" || state.gamemode !== MODE_GROUND) {
+        if (state.gdTutorialActive) stopGdTutorial(false);
+        return;
+      }
+      maybeAutoStartGdTutorial(nowSec);
+      if (!state.gdTutorialActive) return;
+
+      const slide = GD_TUTORIAL_SLIDES[state.gdTutorialSlideIdx];
+      if (!slide) {
+        completeGdTutorial();
+        return;
+      }
+      const dur = Number(slide.durationSec || GD_TUTORIAL_CONFIG.defaultSlideDurationSec);
+      const elapsed = Math.max(0, nowSec - state.gdTutorialSlideStartSec);
+      if (GD_TUTORIAL_CONFIG.autoAdvance && elapsed >= dur) {
+        advanceGdTutorial(1, nowSec);
+        return;
+      }
+      if (el.gdTutProgressFill && dur > 0) {
+        const pct = Math.max(0, Math.min(100, (elapsed / dur) * 100));
+        el.gdTutProgressFill.style.width = `${pct.toFixed(1)}%`;
+      }
+    }
+
     function drawMazeFrame() {
-      const zoom = getEffectiveCameraZoom();
+      const now = performance.now() / 1000;
+      if (state.gamemode === MODE_GROUND) {
+        stepGdTutorial(now);
+      }
+
+      const tutActive = state.gdTutorialActive && state.gamemode === MODE_GROUND;
+      const tutSlide = tutActive ? GD_TUTORIAL_SLIDES[state.gdTutorialSlideIdx] : null;
+      let tutAlpha = 0;
+      if (tutActive && tutSlide) {
+        const tutDt = state.gdTutorialLastStepSec === null ? 0 : Math.max(0, Math.min(0.1, now - state.gdTutorialLastStepSec));
+        state.gdTutorialLastStepSec = now;
+        tutAlpha = tutDt > 0 ? (1 - Math.exp(-tutDt * GD_TUTORIAL_CONFIG.cameraPanSpeed)) : 0;
+        const targetZoom = Number(tutSlide.zoom) || 1.0;
+        state.gdTutorialCamZoom = tutAlpha > 0
+          ? state.gdTutorialCamZoom + (targetZoom - state.gdTutorialCamZoom) * tutAlpha
+          : state.gdTutorialCamZoom;
+        if (Math.abs(state.gdTutorialCamZoom - targetZoom) < 0.004) {
+          state.gdTutorialCamZoom = targetZoom;
+        }
+      }
+
+      const zoom = tutActive ? Math.max(1.0, state.gdTutorialCamZoom) : getEffectiveCameraZoom();
       const isZoomed = zoom > 1.001;
       if (el.gameArena) {
         el.gameArena.classList.toggle("is-zoomed", isZoomed);
@@ -6003,7 +6871,6 @@
       const n = Math.max(1, state.gridSize);
       const cellPx = boardPx / n;
       const edges = Array.from({ length: n + 1 }, (_, i) => Math.round((i * boardPx) / n));
-      const now = performance.now() / 1000;
       state.lastBoardRect = { bx, by, boardPx, n };
 
       // Smooth sub-tile glide for all players (local uses sequence-predicted tile)
@@ -6051,34 +6918,75 @@
         if (!activeVisPids.has(pid)) state.visPlayerPos.delete(pid);
       }
 
-      // Camera target (True Center on local predicted player when lock_player; board center when full_maze)
+      // Camera target (Guided Tutorial camera override when active; else True Center / board center)
       const viewCx = isZoomed ? canvasW / 2 : bx + boardPx / 2;
       const viewCy = isZoomed ? canvasH / 2 : by + boardPx / 2;
       let targetCamX = bx + boardPx / 2;
       let targetCamY = by + boardPx / 2;
-      const meForCam = localGamePlayer();
-      if (state.cameraMode === "lock_player" && isZoomed && meForCam) {
-        const [mxTile, myTile] = targetTileByPid.get(String(meForCam.player_id ?? "")) || [
-          Math.max(0, Math.min(n - 1, Number(meForCam.x || 0))),
-          Math.max(0, Math.min(n - 1, Number(meForCam.y || 0))),
-        ];
-        targetCamX = bx + (mxTile + 0.5) * cellPx;
-        targetCamY = by + (myTile + 0.5) * cellPx;
-      }
+      let tutTarget = null;
+      if (tutActive && tutSlide) {
+        tutTarget = resolveGdTutorialTarget(tutSlide, bx, by, cellPx, boardPx, n, now);
+        targetCamX = tutTarget.camX;
+        targetCamY = tutTarget.camY;
+        if (state.gdTutorialCamX === null || state.gdTutorialCamY === null) {
+          state.gdTutorialCamX = state.cameraX !== null ? state.cameraX : (bx + boardPx / 2);
+          state.gdTutorialCamY = state.cameraY !== null ? state.cameraY : (by + boardPx / 2);
+        }
+        if (tutAlpha > 0) {
+          state.gdTutorialCamX += (targetCamX - state.gdTutorialCamX) * tutAlpha;
+          state.gdTutorialCamY += (targetCamY - state.gdTutorialCamY) * tutAlpha;
+        }
+        state.cameraX = state.gdTutorialCamX;
+        state.cameraY = state.gdTutorialCamY;
+        state.cameraLastFrameSec = now;
+      } else {
+        const meForCam = localGamePlayer();
+        if (state.cameraMode === "lock_player" && isZoomed && meForCam) {
+          const [mxTile, myTile] = targetTileByPid.get(String(meForCam.player_id ?? "")) || [
+            Math.max(0, Math.min(n - 1, Number(meForCam.x || 0))),
+            Math.max(0, Math.min(n - 1, Number(meForCam.y || 0))),
+          ];
+          targetCamX = bx + (mxTile + 0.5) * cellPx;
+          targetCamY = by + (myTile + 0.5) * cellPx;
+        }
 
-      const camDt = state.cameraLastFrameSec === null ? 0 : Math.max(0, Math.min(0.1, now - state.cameraLastFrameSec));
-      state.cameraLastFrameSec = now;
-      if (state.cameraX === null || state.cameraY === null || !userSettings.smooth_follow || !isZoomed) {
-        state.cameraX = targetCamX;
-        state.cameraY = targetCamY;
-      } else if (camDt > 0) {
-        const alpha = 1 - Math.exp(-CAMERA_FOLLOW_LERP * camDt);
-        state.cameraX += (targetCamX - state.cameraX) * alpha;
-        state.cameraY += (targetCamY - state.cameraY) * alpha;
+        const camDt = state.cameraLastFrameSec === null ? 0 : Math.max(0, Math.min(0.1, now - state.cameraLastFrameSec));
+        state.cameraLastFrameSec = now;
+        if (state.cameraX === null || state.cameraY === null || !userSettings.smooth_follow || !isZoomed) {
+          state.cameraX = targetCamX;
+          state.cameraY = targetCamY;
+        } else if (camDt > 0) {
+          const alpha = 1 - Math.exp(-CAMERA_FOLLOW_LERP * camDt);
+          state.cameraX += (targetCamX - state.cameraX) * alpha;
+          state.cameraY += (targetCamY - state.cameraY) * alpha;
+        }
       }
 
       const camTransform = { zoom, camX: state.cameraX, camY: state.cameraY, viewCx, viewCy, canvasW, canvasH, bx, by, boardPx, n };
       state.lastCameraTransform = camTransform;
+
+      if (tutActive && tutSlide && tutTarget) {
+        if (tutSlide.kind === "hud") {
+          updateGdTutorialOverlayLayout(measureGdHudSpotlightRect(tutSlide.hudTarget));
+        } else if (tutSlide.kind === "overview") {
+          updateGdTutorialOverlayLayout(null);
+        } else {
+          const cRect = el.canvas.getBoundingClientRect();
+          const cLeft = Number(cRect.left || 0);
+          const cTop = Number(cRect.top || 0);
+          const sx = viewCx + (tutTarget.camX - camTransform.camX) * zoom;
+          const sy = viewCy + (tutTarget.camY - camTransform.camY) * zoom;
+          const dia = Math.max(96, Math.min(260, Math.round((tutTarget.spotSpanTiles || 3.4) * cellPx * zoom)));
+          updateGdTutorialOverlayLayout({
+            x: cLeft + sx - dia / 2,
+            y: cTop + sy - dia / 2,
+            w: dia,
+            h: dia,
+            circle: true,
+            kind: "map",
+          });
+        }
+      }
 
       // Dark viewport backdrop behind zoomed out-of-bounds margins
       ctx.fillStyle = rgbStr(FLOOR_RGB);
@@ -6907,7 +7815,6 @@
     }
 
     function initGdStaticHud() {
-      el.gdHpHead.appendChild(createPixelHeartCanvas(3, true));
       el.gdHpBar.textContent = "";
       for (let i = 0; i < 10; i++) {
         const seg = document.createElement("div");
@@ -7402,6 +8309,20 @@
           renderSettingsModal();
         }));
 
+        const tutGrp = makeRow("SHOW GD TUTORIAL");
+        const tutOnBtn = makeToggle("[ ON ]", d.showGdTutorial, () => {
+          d.showGdTutorial = true;
+          renderSettingsModal();
+        }, true);
+        tutOnBtn.id = "set-gd-tutorial-on";
+        const tutOffBtn = makeToggle("[ OFF ]", !d.showGdTutorial, () => {
+          d.showGdTutorial = false;
+          renderSettingsModal();
+        });
+        tutOffBtn.id = "set-gd-tutorial-off";
+        tutGrp.appendChild(tutOnBtn);
+        tutGrp.appendChild(tutOffBtn);
+
         const fsGrp = makeRow("FONT SCALE");
         for (const pct of [100, 115, 130]) {
           fsGrp.appendChild(makeToggle(`[ ${pct}% ]`, d.font_scale === pct, () => {
@@ -7432,6 +8353,30 @@
     }
 
     applyUserSettings(userSettings, true);
+
+    el.btnGdTutorial.addEventListener("click", () => {
+      if (state.screen !== "GAME" || state.gamemode !== MODE_GROUND) return;
+      sfx.play("button");
+      startGdTutorial(performance.now() / 1000);
+    });
+
+    el.btnGdTutSkip.addEventListener("click", () => {
+      if (!state.gdTutorialActive) return;
+      sfx.play("button");
+      stopGdTutorial(false);
+    });
+
+    el.btnGdTutPrev.addEventListener("click", () => {
+      if (!state.gdTutorialActive) return;
+      sfx.play("button");
+      advanceGdTutorial(-1, performance.now() / 1000);
+    });
+
+    el.btnGdTutNext.addEventListener("click", () => {
+      if (!state.gdTutorialActive) return;
+      sfx.play("button");
+      advanceGdTutorial(1, performance.now() / 1000);
+    });
 
     el.btnSettings.addEventListener("click", () => {
       sfx.play("button");
@@ -7514,6 +8459,25 @@
       }
 
       if (state.screen === "GAME") {
+        // Ground Defense guided tutorial hotkeys (Esc skips temporarily without leaving match; Space/Enter/ArrowRight advances; ArrowLeft goes back)
+        if (state.gdTutorialActive) {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            stopGdTutorial(false);
+            return;
+          }
+          if (e.code === "Space" || e.code === "Enter" || e.code === "ArrowRight") {
+            e.preventDefault();
+            if (!e.repeat) advanceGdTutorial(1, performance.now() / 1000);
+            return;
+          }
+          if (e.code === "ArrowLeft") {
+            e.preventDefault();
+            if (!e.repeat) advanceGdTutorial(-1, performance.now() / 1000);
+            return;
+          }
+        }
+
         if (e.key === "Escape") {
           const now = Date.now();
           if (now <= state.escConfirmUntil) {
@@ -7641,7 +8605,7 @@
 
     window.addEventListener("wheel", (e) => {
       if (state.settingsModalOpen || state.screen !== "GAME") return;
-      if (e.target && typeof e.target.closest === "function" && e.target.closest(".live-leaderboard, .settings-backdrop, .gd-dev-console")) {
+      if (e.target && typeof e.target.closest === "function" && e.target.closest(".live-leaderboard, .settings-backdrop, .gd-dev-console, .gd-tut-card")) {
         return;
       }
       const dy = Number(e.deltaY);
@@ -7685,7 +8649,7 @@
       if (state.settingsModalOpen) return;
       if (userSettings.aim_mode === "arrows_only") return;
       if (state.screen !== "GAME" || !state.connected || state.gamemode !== MODE_GROUND) return;
-      if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select, .gd-shop-row, .gd-dev-console, .settings-backdrop")) {
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select, .gd-shop-row, .gd-dev-console, .settings-backdrop, .gd-tut-card")) {
         return;
       }
       if (state.serverCountdown > 0) return;
