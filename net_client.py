@@ -46,6 +46,10 @@ _WEBRTC_STUN_URLS = (
 _WEBRTC_UPGRADE_TIMEOUT_SEC = 6.0
 _WEBRTC_GATHER_TIMEOUT_SEC = 2.5
 _PING_INTERVAL_SEC = 2.0
+_WS_KEEPALIVE_INTERVAL_SEC = 25.0
+_RTC_DC_MAX_BUFFERED_BYTES = 65536
+_CLIENT_OUTBOX_MAXSIZE = 128
+_COALESCABLE_CLIENT_TYPES = frozenset({"AIM", protocol.MOVE_POS})
 
 # 1 MB incoming frame cap on client so 100x100 GAME_START wall grids pass cleanly.
 CLIENT_MAX_FRAME_BYTES = 1_048_576
@@ -275,6 +279,7 @@ class GameClient:
         self._rtc_answer_future: asyncio.Future[dict[str, Any]] | None = None
         self._thread: threading.Thread | None = None
         self._closed: bool = False
+        self._disconnected_pushed: bool = False
         self._lock = threading.Lock()
 
     def connect(
@@ -309,6 +314,7 @@ class GameClient:
 
         with self._lock:
             self._closed = False
+            self._disconnected_pushed = False
             self.connected = False
             self.rtt_ms = None
             self.transport_mode = "RELAY"
@@ -436,6 +442,59 @@ class GameClient:
         if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
             thread.join(timeout=2.5)
 
+    def _put_outbox_coalesced(
+        self,
+        outbox: asyncio.Queue[str | None],
+        encoded: str,
+        pkt_type: str | None = None,
+    ) -> None:
+        if pkt_type in _COALESCABLE_CLIENT_TYPES or outbox.qsize() >= _CLIENT_OUTBOX_MAXSIZE:
+            buffered: list[str | None] = []
+            while True:
+                try:
+                    buffered.append(outbox.get_nowait())
+                except asyncio.QueueEmpty:
+                    break
+            if pkt_type in _COALESCABLE_CLIENT_TYPES:
+                kept: list[str | None] = []
+                for entry in buffered:
+                    if entry is None:
+                        kept.append(entry)
+                        continue
+                    try:
+                        etype = json.loads(entry).get("type")
+                    except Exception:
+                        etype = None
+                    if etype == pkt_type:
+                        continue
+                    kept.append(entry)
+                buffered = kept
+            while len(buffered) >= _CLIENT_OUTBOX_MAXSIZE:
+                evict_idx: int | None = None
+                for idx, entry in enumerate(buffered):
+                    if entry is None:
+                        continue
+                    try:
+                        etype = json.loads(entry).get("type")
+                    except Exception:
+                        etype = None
+                    if etype in ("AIM", protocol.MOVE_POS, protocol.PING):
+                        evict_idx = idx
+                        break
+                if evict_idx is not None:
+                    buffered.pop(evict_idx)
+                else:
+                    # Drop oldest non-sentinel frame only if full of critical frames
+                    drop_idx = next((i for i, e in enumerate(buffered) if e is not None), None)
+                    if drop_idx is None:
+                        break
+                    buffered.pop(drop_idx)
+            buffered.append(encoded)
+            for entry in buffered:
+                outbox.put_nowait(entry)
+            return
+        outbox.put_nowait(encoded)
+
     def _enqueue(self, packet: dict[str, Any]) -> None:
         encoded = protocol.encode_packet(packet)
         if len(encoded.encode("utf-8")) > protocol.MAX_PACKET_BYTES:
@@ -444,8 +503,9 @@ class GameClient:
         outbox = self._outbox
         if self._closed or not self.connected or loop is None or outbox is None or not loop.is_running():
             return
+        pkt_type = packet.get("type")
         try:
-            loop.call_soon_threadsafe(outbox.put_nowait, encoded)
+            loop.call_soon_threadsafe(self._put_outbox_coalesced, outbox, encoded, pkt_type)
         except RuntimeError:
             pass
 
@@ -494,8 +554,8 @@ class GameClient:
         deadline = time.monotonic() + budget
         base_kwargs: dict[str, Any] = {
             "max_size": CLIENT_MAX_FRAME_BYTES,
-            "ping_interval": 15,
-            "ping_timeout": 15,
+            "ping_interval": None if is_loopback else 20,
+            "ping_timeout": None if is_loopback else 30,
             "close_timeout": 2,
         }
 
@@ -747,9 +807,22 @@ class GameClient:
                 pass
 
     async def _ping_loop(self, outbox: asyncio.Queue[str | None]) -> None:
+        last_ws_keepalive = time.monotonic()
         try:
             while self.connected and not self._closed:
-                outbox.put_nowait(protocol.encode_packet({"type": protocol.PING, "t": time.monotonic()}))
+                now = time.monotonic()
+                self._put_outbox_coalesced(
+                    outbox,
+                    protocol.encode_packet({"type": protocol.PING, "t": now}),
+                    protocol.PING,
+                )
+                if (self._dc_open() or self._fast_dc_open()) and (now - last_ws_keepalive) >= _WS_KEEPALIVE_INTERVAL_SEC:
+                    last_ws_keepalive = now
+                    self._put_outbox_coalesced(
+                        outbox,
+                        protocol.encode_packet({"type": protocol.PING, "t": now, "ws_keepalive": True}),
+                        protocol.PING,
+                    )
                 await asyncio.sleep(_PING_INTERVAL_SEC)
         except asyncio.CancelledError:
             return
@@ -806,7 +879,11 @@ class GameClient:
 
             @pc.on("connectionstatechange")
             def _on_state_change() -> None:
-                if getattr(pc, "connectionState", "") in ("failed", "closed", "disconnected"):
+                st = getattr(pc, "connectionState", "")
+                if st in ("failed", "closed"):
+                    if self._rtc_pc is pc:
+                        self._schedule_close_rtc()
+                elif st == "disconnected":
                     if self._rtc_pc is pc:
                         self._rtc_dc = None
                         self._rtc_fast_dc = None
@@ -886,6 +963,8 @@ class GameClient:
             return
         pkt_type = pkt["type"]
         if pkt_type == protocol.PONG:
+            if pkt.get("ws_keepalive") and (self._dc_open() or self._fast_dc_open()):
+                return
             t_val = pkt.get("t")
             if isinstance(t_val, (int, float)) and not isinstance(t_val, bool):
                 sample_ms = (time.monotonic() - float(t_val)) * 1000.0
@@ -903,6 +982,16 @@ class GameClient:
             return
         self._incoming.put(pkt)
 
+    def _schedule_close_rtc(self) -> None:
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            loop.create_task(self._close_rtc_async())
+        else:
+            self._rtc_dc = None
+            self._rtc_fast_dc = None
+            self._rtc_pc = None
+            self._update_transport_mode()
+
     async def _reader_loop(self, ws: ClientConnection, outbox: asyncio.Queue[str | None]) -> None:
         disconnect_reason = "Connection closed by host."
         try:
@@ -912,7 +1001,7 @@ class GameClient:
                 self._handle_incoming_raw(raw)
         except ConnectionClosed as exc:
             disconnect_reason = exc.reason or f"Connection closed (code {exc.code})."
-        except OSError as exc:
+        except (WebSocketException, OSError) as exc:
             disconnect_reason = str(exc) or "Network connection lost."
         finally:
             self.connected = False
@@ -923,28 +1012,35 @@ class GameClient:
     def _route_outgoing_msg(self, msg: str) -> str:
         """Send msg over fast or reliable DataChannel if open; returns transport used ('fast', 'reliable', or 'ws')."""
         try:
-            pkt_type = json.loads(msg).get("type")
+            parsed = json.loads(msg)
+            pkt_type = parsed.get("type") if isinstance(parsed, dict) else None
+            ws_keepalive = bool(parsed.get("ws_keepalive")) if isinstance(parsed, dict) else False
         except Exception:
             pkt_type = None
+            ws_keepalive = False
 
-        if pkt_type in protocol.RTC_SIGNAL_TYPES:
+        if ws_keepalive or pkt_type in protocol.RTC_SIGNAL_TYPES:
             return "ws"
 
         if pkt_type in protocol.FAST_CHANNEL_TYPES and self._fast_dc_open():
-            try:
-                self._rtc_fast_dc.send(msg)
-                return "fast"
-            except Exception:
-                self._rtc_fast_dc = None
-                self._update_transport_mode()
+            fast_dc = self._rtc_fast_dc
+            if getattr(fast_dc, "bufferedAmount", 0) <= _RTC_DC_MAX_BUFFERED_BYTES:
+                try:
+                    fast_dc.send(msg)
+                    return "fast"
+                except Exception:
+                    self._schedule_close_rtc()
 
         if self._dc_open():
-            try:
-                self._rtc_dc.send(msg)
-                return "reliable"
-            except Exception:
-                self._rtc_dc = None
-                self._update_transport_mode()
+            dc = self._rtc_dc
+            if getattr(dc, "bufferedAmount", 0) <= _RTC_DC_MAX_BUFFERED_BYTES:
+                try:
+                    dc.send(msg)
+                    return "reliable"
+                except Exception:
+                    self._schedule_close_rtc()
+            else:
+                self._schedule_close_rtc()
 
         return "ws"
 
@@ -961,8 +1057,11 @@ class GameClient:
                 continue
             try:
                 await ws.send(msg)
-            except (ConnectionClosed, OSError):
+            except (ConnectionClosed, WebSocketException, OSError):
                 return
 
     def _push_disconnected(self, reason: str) -> None:
+        if self._disconnected_pushed:
+            return
+        self._disconnected_pushed = True
         self._incoming.put({"type": "DISCONNECTED", "reason": reason})

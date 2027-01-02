@@ -5817,6 +5817,32 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.assertGreater(corner_r, corner_g + 40)
         self.assertGreater(corner_r, corner_b + 40)
 
+        # Verify 4-strip edge vignette helper tints corners cleanly while leaving center 100% untouched & fast (< 2ms/frame)
+        import time as _time
+        import pygame
+
+        blank = pygame.Surface((self.app.win_w, self.app.win_h))
+        blank.fill((0, 0, 0))
+        top_s, bot_s, left_s, right_s, bw, bh = ui_app.build_edge_vignette_strips(
+            self.app.win_w, self.app.win_h, ui_app.GD_LOW_HP_CREEP_COLOR, 52.0, 0.81
+        )
+        self.assertLess(bw, self.app.win_w // 2)
+        self.assertLess(bh, self.app.win_h // 2)
+        blank.blit(top_s, (0, 0))
+        blank.blit(bot_s, (0, self.app.win_h - bh))
+        blank.blit(left_s, (0, 0))
+        blank.blit(right_s, (self.app.win_w - bw, 0))
+        self.assertEqual(blank.get_at((self.app.win_w // 2, self.app.win_h // 2))[:3], (0, 0, 0))
+        cr, cg, cb = blank.get_at((2, 2))[:3]
+        self.assertGreater(cr, cg + 40)
+        self.assertGreater(cr, cb + 40)
+        me_low = self.app._local_game_player()
+        t_bench0 = _time.perf_counter()
+        for idx_b in range(30):
+            self.app._render_gd_damage_overlay(me_low, 7.85 + idx_b * 0.016)
+        avg_ms = ((_time.perf_counter() - t_bench0) / 30.0) * 1000.0
+        self.assertLess(avg_ms, 5.0, f"4-strip cached damage overlay too slow: {avg_ms:.2f}ms/frame")
+
         # Settings modal renders cleanly on top without errors
         self.app._open_settings()
         self.app.render_frame(8.0)
@@ -5870,6 +5896,580 @@ class HeadlessUIAppTests(unittest.TestCase):
         self.app._leave_room()
         self.assertFalse(self.app._gd_hit_flash_active)
         self.assertEqual(self.app._gd_low_hp_disp_alpha, 0.0)
+
+    def test_match_id_gate_leaderboard_to_lobby_reset_and_fault_isolation(self) -> None:
+        from unittest import mock
+        import pygame
+
+        temp_crash_log = Path(self._tmp_settings_dir.name) / "crash.log"
+        self.app._crash_log_path = temp_crash_log
+        self.app.local_player_id = "p1"
+        self.app.user_settings["display"]["show_gd_tutorial"] = False
+
+        # 1. Start Game 2 (match_id=2, state_seq=1)
+        n = 12
+        game2_start = {
+            "type": "GAME_START",
+            "match_id": 2,
+            "gamemode": protocol.MODE_GROUND,
+            "grid_size": n,
+            "walls": [[1] * n for _ in range(n)],
+            "start_tile": None,
+            "exit_tile": None,
+            "duration_sec": 0,
+            "countdown_sec": 0.0,
+            "initial_painted": [[0, 0, 0]],
+            "gd_init": {
+                "difficulty": protocol.GD_DIFF_MEDIUM,
+                "pois": [{"id": 0, "x": 2, "y": 2, "span": 3, "owner": "ALLY", "hp": 100.0}],
+                "ally_tiles": [[2, 2], [3, 2]],
+                "enemy_tiles": [[9, 9]],
+                "max_enemy_level": 5,
+            },
+            "state": {
+                "type": "STATE_UPDATE",
+                "match_id": 2,
+                "state_seq": 1,
+                "remaining_sec": 0.0,
+                "elapsed_ms": 0,
+                "players": [
+                    {
+                        "player_id": "p1",
+                        "username": "Alice",
+                        "slot": 0,
+                        "x": 2,
+                        "y": 2,
+                        "hp": 100.0,
+                        "lives": 2,
+                        "knocked_out": False,
+                        "aim_dir": "RIGHT",
+                        "reload_cd": 0.0,
+                        "yellow_coins": 0,
+                        "red_coins": 0,
+                        "medkit_cd": 0.0,
+                        "ally_buy_cd": 0.0,
+                    },
+                ],
+                "fruits": [{"id": 1, "x": 4, "y": 4}],
+                "waves_left": 1,
+                "unpainted_left": 10,
+                "events": [],
+                "gd": {"units": [[10, 1, 1, 8, 8, 8, 8, 1.0, protocol.GD_UNIT_KIND_NORMAL]]},
+            },
+        }
+        self.app._handle_game_start(game2_start, now=10.0)
+        self.assertEqual(self.app.screen, "GAME")
+        self.assertEqual(self.app._active_match_id, 2)
+        self.assertEqual(self.app._last_state_seq, 1)
+
+        # Stale Game-1 STATE_UPDATE (match_id=1, state_seq=500) must be dropped without poisoning _last_state_seq
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "match_id": 1,
+                "state_seq": 500,
+                "remaining_sec": 99.0,
+                "elapsed_ms": 99999,
+                "players": [{**self.app.game_players[0], "x": 11, "y": 11, "hp": 10.0}],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {},
+            },
+            now=10.1,
+        )
+        self.assertEqual(self.app._last_state_seq, 1)
+        self.assertEqual(self.app.game_players[0]["x"], 2)
+        self.assertEqual(self.app.game_players[0]["hp"], 100.0)
+
+        # Legitimate Game-2 STATE_UPDATE (match_id=2, state_seq=2) is applied normally
+        self.app._apply_state_update(
+            {
+                "type": "STATE_UPDATE",
+                "match_id": 2,
+                "state_seq": 2,
+                "remaining_sec": 0.0,
+                "elapsed_ms": 200,
+                "players": [{**self.app.game_players[0], "x": 3, "y": 2, "hp": 90.0}],
+                "fruits": [{"id": 1, "x": 4, "y": 4}],
+                "waves_left": 1,
+                "unpainted_left": 10,
+                "events": [],
+                "gd": {},
+            },
+            now=10.2,
+        )
+        self.assertEqual(self.app._last_state_seq, 2)
+        self.assertEqual(self.app.game_players[0]["x"], 3)
+
+        # 2. GAME_OVER -> LEADERBOARD drops late STATE_UPDATEs, then LEADERBOARD -> LOBBY wipes all GD & match state
+        class _EndClient:
+            def __init__(self, pkts: list[dict]) -> None:
+                self._pkts = list(pkts)
+
+            def poll_events(self) -> list[dict]:
+                out, self._pkts = self._pkts, []
+                return out
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = _EndClient(
+            [{"type": "GAME_OVER", "gamemode": protocol.MODE_GROUND, "winner": "ALLY", "reason": "ALLY_VICTORY", "leaderboard": []}]
+        )
+        self.app._poll_network_events(11.0)
+        self.assertEqual(self.app.screen, "LEADERBOARD")
+        self.assertEqual(self.app._active_match_id, 0)
+        self.assertEqual(self.app._last_state_seq, 0)
+
+        # Late STATE_UPDATE while on LEADERBOARD is ignored and does not touch _last_state_seq
+        self.app._apply_state_update(
+            {"type": "STATE_UPDATE", "match_id": 2, "state_seq": 777, "players": [{"player_id": "p1", "x": 9, "y": 9}]},
+            now=11.1,
+        )
+        self.assertEqual(self.app._last_state_seq, 0)
+
+        # Incoming LOBBY_STATE while on LEADERBOARD caches silently without yanking off Leaderboard;
+        # clicking [ RETURN TO LOBBY ] transitions LEADERBOARD -> LOBBY and wipes all GD & match state
+        self.app._local_owned_pos = (5, 5)
+        self.app._handle_lobby_state(
+            {"type": "LOBBY_STATE", "players": [{"player_id": "p1", "username": "Alice", "slot": 0, "is_host": True}], "settings": protocol.default_lobby_settings()}
+        )
+        self.assertEqual(self.app.screen, "LEADERBOARD")
+        self.app._on_click_return_lobby()
+        self.assertEqual(self.app.screen, "LOBBY")
+        self.assertEqual(self.app._active_match_id, 0)
+        self.assertEqual(self.app._last_state_seq, 0)
+        self.assertIsNone(self.app._local_owned_pos)
+        self.assertEqual(self.app.gd_pois, [])
+        self.assertEqual(self.app.gd_ally_tiles, set())
+        self.assertEqual(self.app.gd_enemy_tiles, set())
+        self.assertEqual(self.app.gd_units, [])
+        self.assertEqual(self.app.walls, [])
+        self.assertEqual(self.app.painted, {})
+        self.assertEqual(self.app.fruits, [])
+        self.assertEqual(self.app.game_players, [])
+
+        # Late STATE_UPDATE while in LOBBY is also dropped
+        self.app._apply_state_update(
+            {"type": "STATE_UPDATE", "state_seq": 888, "players": [{"player_id": "p1", "x": 1, "y": 1}]},
+            now=11.5,
+        )
+        self.assertEqual(self.app._last_state_seq, 0)
+        self.assertEqual(self.app.game_players, [])
+
+        # 3. VIDEORESIZE pygame.error is caught cleanly without crashing or clobbering window state
+        prev_w, prev_h = self.app.win_w, self.app.win_h
+        prev_surf = self.app.surface
+        with mock.patch("pygame.event.get", return_value=[pygame.event.Event(pygame.VIDEORESIZE, w=1280, h=760)]), \
+             mock.patch("pygame.display.set_mode", side_effect=pygame.error("display lost")):
+            self.app._process_pygame_events(20.0)
+        self.assertEqual((self.app.win_w, self.app.win_h), (prev_w, prev_h))
+        self.assertIs(self.app.surface, prev_surf)
+        self.assertTrue(temp_crash_log.exists())
+        self.assertIn("VIDEORESIZE", temp_crash_log.read_text(encoding="utf-8"))
+
+        # 4. Malformed packet fault inside _poll_network_events is isolated; next valid packet still processes
+        self.app._last_fault_log_ts = -100.0
+        self.app.client = _EndClient(
+            [
+                {"type": "GAME_START", "match_id": "bad_int_crash"},
+                {"type": "ERROR", "message": "Still alive after bad packet"},
+            ]
+        )
+        self.app._poll_network_events(25.0)
+        self.assertEqual(self.app.status_toast, "Still alive after bad packet")
+        self.assertIn("PACKET:GAME_START", temp_crash_log.read_text(encoding="utf-8"))
+
+        # 5. Fault inside run() frame rendering is isolated and logged instead of crashing host app
+        self.app._last_fault_log_ts = -100.0
+        self.app.running = True
+        calls = {"n": 0}
+
+        def _flaky_render(now_arg: float) -> None:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("transient render boom")
+            self.app.running = False
+
+        with mock.patch.object(self.app, "_process_pygame_events"), \
+             mock.patch.object(self.app, "_drain_worker_queue"), \
+             mock.patch.object(self.app, "_poll_network_events"), \
+             mock.patch.object(self.app, "render_frame", side_effect=_flaky_render), \
+             mock.patch.object(self.app, "shutdown"), \
+             mock.patch("pygame.display.flip"), \
+             mock.patch.object(self.app, "clock", mock.MagicMock()):
+            self.app.run()
+        self.assertEqual(calls["n"], 2)
+        self.assertIn("RENDER", temp_crash_log.read_text(encoding="utf-8"))
+
+    def test_phase_b_2page_leaderboard_timelapse_victory_flood_gif_export_and_independent_lobby(self) -> None:
+        import io
+        import pygame
+
+        n = 10
+        walls = [[0] * n for _ in range(n)]
+        walls[5][4] |= protocol.WALL_RIGHT
+        walls[5][5] |= protocol.WALL_LEFT
+        self.app.local_player_id = "p2"
+        self.app.is_host = False
+        self.app.user_settings["display"]["show_gd_tutorial"] = False
+        self.app._timelapse_dir = Path(self._tmp_settings_dir.name) / "timelapses"
+
+        def _gd_state(elapsed_ms: int, ally_add: list[list[int]], enemy_add: list[list[int]]) -> dict:
+            return {
+                "type": "STATE_UPDATE",
+                "match_id": 1,
+                "remaining_sec": 0.0,
+                "elapsed_ms": elapsed_ms,
+                "players": [
+                    {"player_id": "p1", "username": "Host", "slot": 0, "x": 1, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                    {"player_id": "p2", "username": "Guest", "slot": 1, "x": 2, "y": 5, "hp": 100.0, "lives": 2, "knocked_out": False, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                ],
+                "fruits": [],
+                "waves_left": 0,
+                "unpainted_left": 0,
+                "events": [],
+                "gd": {"ally_added": ally_add, "enemy_added": enemy_add},
+            }
+
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "match_id": 1,
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": n,
+                "walls": walls,
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [
+                        {"id": 0, "x": 1, "y": 5, "span": 3, "owner": "ALLY", "hp": 100.0},
+                        {"id": 1, "x": 8, "y": 5, "span": 3, "owner": "ENEMY", "hp": 100.0},
+                    ],
+                    "ally_tiles": [[1, 5], [2, 5]],
+                    "enemy_tiles": [[8, 5], [7, 5]],
+                    "max_enemy_level": 5,
+                },
+                "state": _gd_state(0, [], []),
+            },
+            now=10.0,
+        )
+        # Initial t=0 snapshot recorded
+        self.assertEqual(len(self.app._tl_frames), 1)
+        # Sub-1s tick does not add snapshot; >=1.0s ticks do
+        self.app._apply_state_update(_gd_state(500, [[3, 5]], []), now=10.5)
+        self.assertEqual(len(self.app._tl_frames), 1)
+        self.app._apply_state_update(_gd_state(1100, [[4, 5]], [[6, 5]]), now=11.1)
+        self.assertEqual(len(self.app._tl_frames), 2)
+        self.app._apply_state_update(_gd_state(2200, [[4, 4]], []), now=12.2)
+        self.assertEqual(len(self.app._tl_frames), 3)
+
+        # GAME_OVER appends final snapshot + 16 progressive BFS Victory Flood frames filling 100% of board
+        cached_lobby = {
+            "type": "LOBBY_STATE",
+            "room_code": "MB2-TEST-1234",
+            "players": [
+                {"player_id": "p1", "username": "Host", "slot": 0, "is_host": True},
+                {"player_id": "p2", "username": "Guest", "slot": 1, "is_host": False},
+            ],
+            "settings": protocol.default_lobby_settings(),
+            "post_game_ready": True,
+        }
+        return_calls: list[bool] = []
+
+        class _StubClient:
+            def __init__(self, pkts: list[dict]) -> None:
+                self._pkts = list(pkts)
+
+            def poll_events(self) -> list[dict]:
+                out, self._pkts = self._pkts, []
+                return out
+
+            def send_return_lobby(self) -> None:
+                return_calls.append(True)
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = _StubClient([
+            {
+                "type": "GAME_OVER",
+                "gamemode": protocol.MODE_GROUND,
+                "winner": "ALLY",
+                "reason": "ALLY_VICTORY",
+                "duration_sec": 3.0,
+                "leaderboard": [
+                    {"rank": 1, "player_id": "p1", "username": "Host", "slot": 0, "kills": 5, "tiles_cleansed": 12, "pois_captured": 1, "revives": 1},
+                    {"rank": 2, "player_id": "p2", "username": "Guest", "slot": 1, "kills": 3, "tiles_cleansed": 8, "pois_captured": 0, "revives": 0},
+                ],
+                "lobby": cached_lobby,
+            }
+        ])
+        self.app._poll_network_events(13.0)
+        self.assertEqual(self.app.screen, "LEADERBOARD")
+        self.assertEqual(self.app._tl_page, 0)
+        self.assertEqual(self.app._tl_speed, 5)
+        self.assertTrue(self.app._tl_show_walls)
+        flood_frames = [f for f in self.app._tl_frames if f.get("is_flood")]
+        self.assertEqual(len(flood_frames), 16)
+        self.assertEqual(len(flood_frames[-1]["ally"]), n * n)
+        self.assertEqual(len(flood_frames[-1]["enemy"]), 0)
+        # Progressive wave growth across flood frames
+        self.assertLess(len(flood_frames[0]["ally"]), len(flood_frames[-1]["ally"]))
+
+        # Page 1 render: has [ VIEW TERRITORY TIMELAPSE -> ] and individual [ RETURN TO LOBBY ] even for Guest
+        self.app.render_frame(13.1)
+        cids_p1 = {c.cid for c in self.app.controls}
+        self.assertIn("btn_view_timelapse", cids_p1)
+        self.assertIn("btn_back_lobby", cids_p1)
+        self.assertIn("btn_leave_end", cids_p1)
+        self.assertNotIn("btn_tl_walls", cids_p1)
+
+        # post_game_ready LOBBY_STATE arriving while Guest is viewing Leaderboard MUST NOT yank screen!
+        updated_lobby = dict(cached_lobby, players=cached_lobby["players"] + [{"player_id": "p3", "username": "NewGuy", "slot": 2, "is_host": False}])
+        self.app._handle_lobby_state(updated_lobby)
+        self.assertEqual(self.app.screen, "LEADERBOARD")
+        self.assertEqual(len(self.app.lobby_players), 3)
+
+        # Switch to Page 2 via [ VIEW TERRITORY TIMELAPSE -> ] button, verify controls, [ WALLS: ON/OFF ], 5x default, Space play/pause
+        tl_btn = next(c for c in self.app.controls if c.cid == "btn_view_timelapse")
+        self.app._handle_mouse_click(tl_btn.rect.center, now=13.2)
+        self.assertEqual(self.app._tl_page, 1)
+        self.app.render_frame(13.3)
+        cids_p2 = {c.cid for c in self.app.controls}
+        for req_cid in ("btn_tl_play", "btn_tl_walls", "btn_tl_gif", "btn_tl_back", "btn_back_lobby", "btn_tl_speed_5", "btn_tl_speed_20"):
+            self.assertIn(req_cid, cids_p2)
+
+        # Toggle [ WALLS: ON ] -> [ WALLS: OFF ] and verify speed switch + Spacebar pause + Left/Tab back to Page 1
+        walls_btn = next(c for c in self.app.controls if c.cid == "btn_tl_walls")
+        self.app._handle_mouse_click(walls_btn.rect.center, now=13.4)
+        self.assertFalse(self.app._tl_show_walls)
+        self.app.render_frame(13.5)
+
+        # Plain LOBBY_STATE (WITHOUT post_game_ready, e.g. host UPDATE_SETTINGS in lobby) while on Page 2 Timelapse
+        # MUST NOT yank the guest off Page 2 Timelapse while still updating cached lobby settings!
+        plain_settings_update = {
+            "type": "LOBBY_STATE",
+            "room_code": "MB2-TEST-1234",
+            "players": updated_lobby["players"],
+            "settings": protocol.validate_lobby_settings({"gamemode": protocol.MODE_TILES, "grid_size": 30}),
+        }
+        self.app._handle_lobby_state(plain_settings_update)
+        self.assertEqual(self.app.screen, "LEADERBOARD")
+        self.assertEqual(self.app._tl_page, 1)
+        self.assertEqual(self.app.lobby_settings["grid_size"], 30)
+
+        self.assertTrue(self.app._tl_playing)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "), now=13.6)
+        self.assertFalse(self.app._tl_playing)
+
+        # Pure-Python zero-dep GIF89a export produces a real decodable animated GIF with exact 512x536 dimensions
+        gif_out = self.app._timelapse_dir / "test_export.gif"
+        saved = ui_app.export_timelapse_gif(
+            out_path=gif_out,
+            frames=self.app._tl_frames[:4] + self.app._tl_frames[-2:],
+            walls=self.app._tl_walls,
+            speed=5,
+            show_walls=True,
+            show_pois=True,
+            show_bar=True,
+            size=512,
+        )
+        raw_gif = saved.read_bytes()
+        self.assertTrue(raw_gif.startswith(b"GIF89a"))
+        self.assertTrue(raw_gif.endswith(b"\x3b"))
+        self.assertIn(b"NETSCAPE2.0", raw_gif)
+        decoded = pygame.image.load(io.BytesIO(raw_gif))
+        self.assertEqual(decoded.get_size(), (512, 536))
+
+        # Switching pages with Left/Right/Tab works cleanly
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_LEFT, mod=0, unicode=""), now=13.7)
+        self.assertEqual(self.app._tl_page, 0)
+        self.app._handle_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_TAB, mod=0, unicode="\t"), now=13.8)
+        self.assertEqual(self.app._tl_page, 1)
+
+        # Guest clicking [ RETURN TO LOBBY ] switches locally to LOBBY immediately without calling send_return_lobby
+        self.app.render_frame(13.9)
+        ret_btn = next(c for c in self.app.controls if c.cid == "btn_back_lobby")
+        self.app._handle_mouse_click(ret_btn.rect.center, now=14.0)
+        self.assertEqual(self.app.screen, "LOBBY")
+        self.assertEqual(return_calls, [])
+        self.assertEqual(len(self.app.lobby_players), 3)
+
+        # Host clicking [ RETURN TO LOBBY ] sends RETURN_LOBBY and transitions to LOBBY
+        self.app.is_host = True
+        self.app.screen = "LEADERBOARD"
+        self.app._on_click_return_lobby()
+        self.assertEqual(return_calls, [True])
+        self.assertEqual(self.app.screen, "LOBBY")
+
+    def test_phase_b_ko_revive_chevrons_3s_bar_and_20pct_dim_hover_tooltips(self) -> None:
+        self.assertEqual(ui_app.GD_REVIVE_BAR_COLOR, (250, 204, 21))
+        self.assertEqual(ui_app.GD_REVIVE_BAR_WIDTH_PX, 50)
+        self.assertAlmostEqual(ui_app.GD_TEAMMATE_REVIVE_SEC, 3.0, places=4)
+        self.assertEqual(ui_app.GD_TOOLTIP_DIM_ALPHA, 51)
+        self.assertAlmostEqual(ui_app.GD_TOOLTIP_FADE_SEC, 0.30, places=4)
+
+        # Verify exact user-approved tooltip copy for all 3 buttons
+        self.assertEqual(ui_app.GD_HOVER_TOOLTIPS["btn_medkit"]["title"], "FIELD MEDKIT")
+        self.assertEqual(ui_app.GD_HOVER_TOOLTIPS["btn_medkit"]["tag"], "[1] · 100Y + 1R")
+        self.assertEqual(
+            ui_app.GD_HOVER_TOOLTIPS["btn_medkit"]["desc"],
+            "DEPLOYS A 5X5 HEALING RANGE AT THE NEAREST FLAG, LASTS FOR 10 SECONDS.",
+        )
+        self.assertEqual(ui_app.GD_HOVER_TOOLTIPS["btn_buy_ally"]["title"], "ALLY REINFORCEMENT")
+        self.assertEqual(ui_app.GD_HOVER_TOOLTIPS["btn_buy_ally"]["tag"], "[2] · 200Y · x6")
+        self.assertEqual(
+            ui_app.GD_HOVER_TOOLTIPS["btn_buy_ally"]["desc"],
+            "DEPLOY 6 ALLY COMBAT UNITS ON BLUE TILES AT YOUR DISPOSAL.",
+        )
+        self.assertEqual(ui_app.GD_HOVER_TOOLTIPS["btn_gd_revive"]["title"], "INSTANT SELF-REVIVE")
+        self.assertEqual(ui_app.GD_HOVER_TOOLTIPS["btn_gd_revive"]["tag"], "CLICK · -1 HEART")
+        self.assertEqual(
+            ui_app.GD_HOVER_TOOLTIPS["btn_gd_revive"]["desc"],
+            "INSTANTLY REVIVES YOU AT AN ALLY FLAG, BUT CONSUMES -1 LIFE.",
+        )
+
+        actions: list[str] = []
+
+        class _GDStub:
+            def send_use_medkit(self) -> None:
+                actions.append("medkit")
+
+            def send_buy_ally_unit(self) -> None:
+                actions.append("ally")
+
+            def send_revive(self) -> None:
+                actions.append("revive")
+
+            def close(self) -> None:
+                pass
+
+        self.app.client = _GDStub()
+        self.app.local_player_id = "p1"
+        self.app.user_settings["display"]["show_gd_tutorial"] = False
+        n = 16
+        self.app._handle_game_start(
+            {
+                "type": "GAME_START",
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": n,
+                "walls": [[0] * n for _ in range(n)],
+                "start_tile": None,
+                "exit_tile": None,
+                "duration_sec": 0,
+                "countdown_sec": 0.0,
+                "initial_painted": [],
+                "gd_init": {
+                    "difficulty": protocol.GD_DIFF_MEDIUM,
+                    "pois": [{"id": 0, "x": 3, "y": 8, "span": 3, "owner": "ALLY", "hp": 100.0}],
+                    "ally_tiles": [[3, 8], [4, 8]],
+                    "enemy_tiles": [],
+                    "max_enemy_level": 5,
+                },
+                "state": {
+                    "type": "STATE_UPDATE",
+                    "remaining_sec": 0.0,
+                    "elapsed_ms": 0,
+                    "players": [
+                        {"player_id": "p1", "username": "P1", "slot": 0, "x": 4, "y": 8, "hp": 100.0, "lives": 2, "knocked_out": False, "revive_progress": 0.0, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 300, "red_coins": 2, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                        {"player_id": "p2", "username": "P2", "slot": 1, "x": 5, "y": 8, "hp": 0.0, "lives": 2, "knocked_out": True, "revive_progress": 0.0, "aim_dir": "RIGHT", "reload_cd": 0.0, "yellow_coins": 0, "red_coins": 0, "medkit_cd": 0.0, "ally_buy_cd": 0.0},
+                    ],
+                    "fruits": [],
+                    "waves_left": 0,
+                    "unpainted_left": 0,
+                    "events": [],
+                    "gd": {},
+                },
+            },
+            now=1.0,
+        )
+
+        # 1. Render downed P2 waiting (revive_progress=0.0 -> REVIVE + 3 pulsing chevrons) and reviving (revive_progress=1.5 -> 50px #facc15 bar)
+        self.app.render_frame(1.1)
+        self.app.render_frame(1.3)
+        self.app.game_players[1]["revive_progress"] = 1.5
+        self.app.render_frame(1.5)
+        self.app.game_players[1]["revive_progress"] = 2.95
+        self.app.render_frame(1.7)
+
+        # 2. Hover over btn_medkit -> 300ms fade-in to 20% dim (alpha=51) + tooltip rect on screen + click works immediately!
+        med_ctrl = next(c for c in self.app.controls if c.cid == "btn_medkit")
+        ally_ctrl = next(c for c in self.app.controls if c.cid == "btn_buy_ally")
+        self.app.mouse_pos = med_ctrl.rect.center
+        self.app.render_frame(2.00)
+        self.assertEqual(self.app._gd_hover_tooltip_cid, "btn_medkit")
+        self.assertEqual(self.app._last_gd_tooltip_dim_alpha, 0)
+        self.app.render_frame(2.15)
+        self.assertGreater(self.app._last_gd_tooltip_dim_alpha, 20)
+        self.assertLess(self.app._last_gd_tooltip_dim_alpha, 35)
+        self.app.render_frame(2.35)
+        self.assertEqual(self.app._last_gd_tooltip_dim_alpha, 51)
+        self.assertGreater(self.app._last_gd_tooltip_rect.width, 100)
+        self.assertFalse(self.app._last_gd_tooltip_rect.colliderect(med_ctrl.rect))
+        # Clicking hovered medkit works immediately with no obstruction
+        self.app._handle_mouse_click(med_ctrl.rect.center, now=2.36)
+        self.assertEqual(actions, ["medkit"])
+
+        # Hover over btn_buy_ally
+        self.app.mouse_pos = ally_ctrl.rect.center
+        self.app.render_frame(2.50)
+        self.assertEqual(self.app._gd_hover_tooltip_cid, "btn_buy_ally")
+        self.assertEqual(self.app._last_gd_tooltip_dim_alpha, 51)
+        self.assertFalse(self.app._last_gd_tooltip_rect.colliderect(ally_ctrl.rect))
+
+        # Hover over btn_gd_revive when local player is KO with lives > 0
+        self.app.game_players[0]["knocked_out"] = True
+        self.app.game_players[0]["hp"] = 0.0
+        self.app.mouse_pos = (0, 0)
+        self.app.render_frame(3.0)
+        self.assertIsNone(self.app._gd_hover_tooltip_cid)
+        rev_ctrl = next(c for c in self.app.controls if c.cid == "btn_gd_revive")
+        self.app.mouse_pos = rev_ctrl.rect.center
+        self.app.render_frame(3.10)
+        self.app.render_frame(3.45)
+        self.assertEqual(self.app._gd_hover_tooltip_cid, "btn_gd_revive")
+        self.assertEqual(self.app._last_gd_tooltip_dim_alpha, 51)
+        self.assertFalse(self.app._last_gd_tooltip_rect.colliderect(rev_ctrl.rect))
+        self.app._handle_mouse_click(rev_ctrl.rect.center, now=3.46)
+        self.assertEqual(actions, ["medkit", "revive"])
+
+        # Settings modal suppresses hover tooltip cleanly
+        self.app._open_settings()
+        self.app.render_frame(3.60)
+        self.assertIsNone(self.app._gd_hover_tooltip_cid)
+        self.assertEqual(self.app._last_gd_tooltip_dim_alpha, 0)
+        self.app._close_settings(apply_changes=False)
+
+        # 3. Left HUD yellow & red coin numbers NEVER overlap coin icons, each other, or shop cards
+        # across 840x640 / 1120x820 and 100% / 115% / 130% font scales
+        import pygame
+
+        self.app.game_players[0]["knocked_out"] = False
+        self.app.game_players[0]["hp"] = 100.0
+        self.app.game_players[0]["yellow_coins"] = 804
+        self.app.game_players[0]["red_coins"] = 12
+        self.app.mouse_pos = (0, 0)
+        for w, h in ((840, 640), (1120, 820)):
+            self.app.win_w, self.app.win_h = w, h
+            self.app.surface = pygame.display.set_mode((w, h), pygame.RESIZABLE)
+            for fscale in (100, 115, 130):
+                self.app._font_scale_pct = fscale
+                self.app.render_frame(4.0)
+                y_txt_r, y_ico_r, r_txt_r, r_ico_r = self.app._last_gd_coin_rects
+                self.assertFalse(y_txt_r.colliderect(y_ico_r), f"Yellow coin text overlapped icon at {w}x{h} {fscale}%")
+                self.assertFalse(r_txt_r.colliderect(r_ico_r), f"Red coin text overlapped icon at {w}x{h} {fscale}%")
+                self.assertFalse(y_txt_r.colliderect(r_txt_r), f"Yellow and red coin texts overlapped at {w}x{h} {fscale}%")
+                self.assertLessEqual(y_txt_r.bottom, y_ico_r.top - 4)
+                self.assertLessEqual(r_txt_r.bottom, r_ico_r.top - 4)
+                self.assertFalse(y_ico_r.colliderect(self.app._last_gd_medkit_rect))
+                self.assertFalse(r_ico_r.colliderect(self.app._last_gd_ally_btn_rect))
 
 
 if __name__ == "__main__":

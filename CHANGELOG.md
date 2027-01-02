@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.4.8] - 2027-01-02
+
+### Added
+- **Individual 2-Page Leaderboard & Territory Timelapse + GIF Export (`ui_app.py`, `docs/index.html`, `.gitignore`):**
+  - Post-game Leaderboard is now **individual per player** (each player switches pages or returns to Lobby independently without being yanked by the host; incoming `LOBBY_STATE` is cached safely while viewing results).
+  - Page 1 keeps standalone `[ VIEW TERRITORY TIMELAPSE -> ]` and `[ RETURN TO LOBBY ]` controls; Page 2 renders a recorded `1s`-interval territory replay (`1x/2x/3x/5x (default)/10x/20x` speeds, scrubber, live `[ WALLS: ON/OFF ]` toggle, Page-2-only key hints, and a 16-frame BFS **Victory Flood** finale filling dark tiles with the winner's territory).
+  - Added zero-dependency `512px` animated **GIF89a + LZW** export (Desktop saves under gitignored `timelapses/`, Web triggers direct download).
+- **3-Second Teammate Stand-On Revive & Downed Callout (`ground_defense_engine.py`, `ui_app.py`, `docs/index.html`):**
+  - Standing on a knocked-out teammate now channels a free **3.0s** revive (resets if the teammate steps off), displayed with a `50px` `#facc15` `solid_neon` progress bar and a raised bold `15px` `REVIVE` callout with 3 stacked downward `v` arrows pointing directly at the downed player. Clicking `[ REVIVE ]` remains instant at `-1` life.
+- **Shop & Revive Hover Tooltips (`ui_app.py`, `docs/index.html`):**
+  - Hovering Medkit, Reinforcement, or Revive gently dims the backdrop (`20%` opacity, `300ms` fade-in) and displays an 8-bit tactical tooltip card; fixed yellow/red coin count spacing above shop cards.
+- **Smarter Backline Flanker AI (`ground_defense_engine.py`):**
+  - The 50% random backline stray Capturers now target the least-defended Ally/Neutral POIs anywhere on the map using cached Blue-tile-avoiding weighted Dijkstra (`max(25, N)` penalty, `1.2s` territory-signature cache, `<= 2` rebuilds/tick).
+
+### Changed
+- **Enemy Contact Damage (`ground_defense_engine.py`):** Scaled normal Enemy unit player contact damage to **`20 + 5 × (level - 1)`** (`L1=20` → `L5=40`), keeping 4-Star Assassins constant at **`25 HP`**.
+- **60 FPS Low-HP Vignette Optimization (`ui_app.py`, `docs/index.html`):** Replaced full-screen per-frame gradient draws with 4 cached `SRCALPHA` edge strips on Desktop (`6×–8×` faster, `< 1.1 ms/frame` at 1080p) and GPU-composited CSS `div` overlays (`#gd-low-hp-layer`, `#gd-hit-flash-layer`) on Web.
+
+### Fixed
+- **Multi-Game & High-Player-Count Room Disconnects (`workers/relay/src/index.js`, `net_host.py`, `net_client.py`, `ground_defense_engine.py`, `maze_engine.py`, `ui_app.py`, `docs/index.html`):**
+  - Added zero-cost Worker `setWebSocketAutoResponse` ping/pong, **15s host-disconnect grace alarm**, SHA-256 secret-verified host reconnect superseding without kicking guests, `peer_sync` ghost cleanup, and ungraceful DO eviction recovery (deployed live on `maze-battle-relay`).
+  - Added 25s host & client WS-only keepalives, bounded host relay auto-reconnect preserving healthy P2P channels, WebRTC `"disconnected"` immediate WS fallback + `2.5s` teardown, `is_host` rate-limit/loopback exemptions, monotonic `match_id` gating on `GAME_START`/`STATE_UPDATE`, `asyncio.to_thread` maze generation, `aiortc` `bufferedAmount` backpressure guards, GD tick CPU/BFS throttling + `<= 320`-tile removal chunking + spatial unit indexing, and `500ms` revive button debounce.
+
 ## [1.4.7] - 2027-01-02
 
 ### Added

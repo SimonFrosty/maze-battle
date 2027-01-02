@@ -1,4 +1,4 @@
-# Maze Battle (v1.4.3)
+# Maze Battle (v1.4.8)
 
 A stateless top-down 2D multiplayer maze game (**2–6 players** in **Tiles Coloring**, **2–9 players** in **Escape Master**, **1–9 players** co-op in **Ground Defense**, plus upcoming **Bullet Attack** and **Hide and Seek** lobby previews) built with Python 3.12, `pygame-ce`, and `websockets`, plus a zero-install browser edition. Styled with bundled **8-bit pixel fonts** and minimalist retro CLI aesthetics (connected white-line walls, 9 distinct colored player shapes, softer painted trails with standing-tile highlights, an osu!-style animated right-hand live leaderboard, host mid-match `[ ABORT GAME ]`, 3-second animated countdown, red `YOU` spawn callout, DaVinci-style AI/pulse animations, and cascading tile-rip destruction). Supports zero-account overseas play over TLS-encrypted Cloudflare Quick Tunnels (`wss://`) as well as instant Local/LAN rooms.
 
@@ -77,7 +77,7 @@ Type **`DEVELOPER`** while on the Title or Lobby screen (outside active text typ
 |---|---|
 | Run game | `cmd /c "D:\antigravity\maze battle\run.bat"` |
 | Check for updates manually | `cmd /c "D:\antigravity\maze battle\update.bat"` |
-| Run full test suite (189 Python + 11 Worker tests) | `D:\antigravity\shared_env\Scripts\python.exe -m unittest discover -s "D:\antigravity\maze battle\tests" -t "D:\antigravity\maze battle" -p "test_*.py" -v` & `node --test "D:\antigravity\maze battle\workers\relay\test\relay.test.mjs"` |
+| Run full test suite (248 Python + 17 Worker tests) | `D:\antigravity\shared_env\Scripts\python.exe -m unittest discover -s "D:\antigravity\maze battle\tests" -t "D:\antigravity\maze battle" -p "test_*.py" -v` & `node --test "D:\antigravity\maze battle\workers\relay\test\relay.test.mjs"` |
 
 ## Architecture
 - `protocol.py` — Room Code (`MB2-XXXXXX` Crockford Base32 relay / `MBL-` local / legacy `MB1-`) codec, token auth, strict `4 KB` finite-JSON packet validator, gamemode catalog, and `VERSION` reader.

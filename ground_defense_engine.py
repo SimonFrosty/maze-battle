@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import heapq
 import math
 import random
 import time
@@ -80,6 +81,15 @@ _RED_COIN_BLINK_SEC = 60.0
 _RED_COIN_DESPAWN_SEC = 63.0
 _RED_COIN_RESPAWN_DELAY_SEC = 5.0
 _RED_COIN_FILL_SEC = 240.0
+_MAX_TICK_DT = 0.25
+_MIN_FLOW_FIELD_INTERVAL_SEC = 0.30
+_MIN_ASSASSIN_FIELD_INTERVAL_SEC = 0.25
+_MIN_FLANKER_FIELD_INTERVAL_SEC = 1.2
+_MAX_FLANKER_REBUILDS_PER_TICK = 2
+_TEAMMATE_REVIVE_SEC = 3.0
+_MAX_REMOVED_DELTA_PER_PAYLOAD = 320
+_MAX_NEW_PULSES_PER_TICK = 2
+_MAX_GLOBAL_ACTIVE_PULSES = 28
 
 
 def _morton_key(pos: tuple[int, int]) -> int:
@@ -145,6 +155,7 @@ class GDPlayerState:
     max_hp: float = 100.0
     lives: int = 2
     knocked_out: bool = False
+    revive_progress: float = 0.0
     aim_dir: str = "RIGHT"
     reload_cd: float = 0.0
     yellow_coins: float = 0.0
@@ -179,6 +190,8 @@ class AIUnit:
     home_y: int = 0
     is_assassin: bool = False
     target_player_id: str | None = None
+    flanker: bool = False
+    target_poi_id: int | None = None
 
 
 @dataclass
@@ -521,6 +534,7 @@ class GroundDefenseMatch:
 
         self._poi_by_tile: dict[tuple[int, int], POIState] = {}
         self._poi_by_core: dict[tuple[int, int], POIState] = {}
+        self._poi_by_id: dict[int, POIState] = {}
         self._rebuild_poi_caches()
 
         self.start_time = time.monotonic()
@@ -602,10 +616,20 @@ class GroundDefenseMatch:
         self._stray_spawn_timer = self.rng.uniform(45.0, 60.0)
         self._ff_age = 99.0
         self._ff_dirty = True
+        self._ff_has_built = False
         self._ff_living_players: list[int] | None = None
         self._ff_non_enemy_pois: list[int] | None = None
         self._ff_ally_targets: list[int] | None = None
-        self._ff_target_cache: dict[str, tuple[int, int, list[int]]] = {}
+        self._ff_target_cache: dict[str, tuple[int, int, float, list[int]]] = {}
+        self._ff_flanker_cache: dict[int, tuple[float, tuple[int, int, tuple[int, ...]], list[int]]] = {}
+        self._ally_tile_version: int = 0
+        self._flanker_rebuilds_this_tick: int = 0
+        self._in_tick: bool = False
+        self._need_ally_prune: bool = False
+        self._need_enemy_prune: bool = False
+        self._units_by_pos: dict[tuple[int, int], list[AIUnit]] | None = None
+        self._dead_uids: set[int] = set()
+        self._pulse_rr_offset: int = 0
 
         # Seed initial red coins on neutral non-POI floor tiles (bounded by maze-size red coin cap)
         for _ in range(min(max(2, len(self.players)), self._red_coin_cap())):
@@ -636,11 +660,15 @@ class GroundDefenseMatch:
         self._neighbors = nb_list
         if hasattr(self, "_ff_target_cache"):
             self._ff_target_cache.clear()
+        if hasattr(self, "_ff_flanker_cache"):
+            self._ff_flanker_cache.clear()
 
     def _rebuild_poi_caches(self) -> None:
         self._poi_by_tile = {}
         self._poi_by_core = {}
+        self._poi_by_id = {}
         for poi in self.pois:
+            self._poi_by_id[poi.id] = poi
             self._poi_by_core[(poi.x, poi.y)] = poi
             for pos in poi.zone_tiles():
                 self._poi_by_tile[pos] = poi
@@ -737,12 +765,14 @@ class GroundDefenseMatch:
     def _add_ally_tile(self, pos: tuple[int, int]) -> None:
         if pos not in self.ally_tiles:
             self.ally_tiles.add(pos)
+            self._ally_tile_version += 1
             self._delta_ally_removed.discard(pos)
             self._delta_ally_added.add(pos)
 
     def _remove_ally_tile(self, pos: tuple[int, int]) -> None:
         if pos in self.ally_tiles:
             self.ally_tiles.remove(pos)
+            self._ally_tile_version += 1
             self._delta_ally_added.discard(pos)
             self._delta_ally_removed.add(pos)
 
@@ -807,10 +837,21 @@ class GroundDefenseMatch:
             if not self._is_ally_territory((p.x, p.y)):
                 p.can_paint = False
 
+    def _flush_pending_prunes(self) -> None:
+        if self._need_ally_prune:
+            self._need_ally_prune = False
+            self._prune_disconnected_ally_tiles()
+        if self._need_enemy_prune:
+            self._need_enemy_prune = False
+            self._prune_disconnected_enemy_tiles()
+
     def _destroy_ally_tile(self, pos: tuple[int, int]) -> None:
         if pos in self.ally_tiles:
             self._remove_ally_tile(pos)
-            self._prune_disconnected_ally_tiles()
+            if self._in_tick:
+                self._need_ally_prune = True
+            else:
+                self._prune_disconnected_ally_tiles()
 
     def _prune_disconnected_enemy_tiles(self) -> None:
         if not self.enemy_tiles:
@@ -842,7 +883,10 @@ class GroundDefenseMatch:
     def _destroy_enemy_tile(self, pos: tuple[int, int]) -> None:
         if pos in self.enemy_tiles:
             self._remove_enemy_tile(pos)
-            self._prune_disconnected_enemy_tiles()
+            if self._in_tick:
+                self._need_enemy_prune = True
+            else:
+                self._prune_disconnected_enemy_tiles()
 
     def _is_enemy_network_tile(self, pos: tuple[int, int]) -> bool:
         if pos in self.enemy_tiles:
@@ -934,6 +978,8 @@ class GroundDefenseMatch:
         speed: float | None = None,
         is_assassin: bool = False,
         target_player_id: str | None = None,
+        flanker: bool = False,
+        target_poi_id: int | None = None,
     ) -> AIUnit:
         uid = self._next_unit_id
         self._next_unit_id += 1
@@ -961,6 +1007,8 @@ class GroundDefenseMatch:
             home_y=y,
             is_assassin=is_assassin,
             target_player_id=target_player_id,
+            flanker=bool(flanker),
+            target_poi_id=target_poi_id,
         )
         self.units.append(unit)
         return unit
@@ -1028,9 +1076,15 @@ class GroundDefenseMatch:
         poi.assassin_cooldown = 0.0
         self.pulses = [pl for pl in self.pulses if pl.poi_id != poi.id]
         if prev_owner == "ALLY":
-            self._prune_disconnected_ally_tiles()
+            if self._in_tick:
+                self._need_ally_prune = True
+            else:
+                self._prune_disconnected_ally_tiles()
         elif prev_owner == "ENEMY":
-            self._prune_disconnected_enemy_tiles()
+            if self._in_tick:
+                self._need_enemy_prune = True
+            else:
+                self._prune_disconnected_enemy_tiles()
             self._clamp_enemy_spawn_timer()
         self._ff_dirty = True
         if events is not None:
@@ -1050,7 +1104,11 @@ class GroundDefenseMatch:
         poi.neutralize_timer = 0.0
         poi.assassin_cooldown = 0.0
         if was_ally:
-            self._prune_disconnected_ally_tiles()
+            if self._in_tick:
+                self._need_ally_prune = True
+            else:
+                self._prune_disconnected_ally_tiles()
+        self._ff_flanker_cache.pop(poi.id, None)
         self._clamp_enemy_spawn_timer()
         self._ff_dirty = True
         if events is not None:
@@ -1085,7 +1143,10 @@ class GroundDefenseMatch:
                 p.can_paint = True
         if was_enemy:
             self.pulses = [pl for pl in self.pulses if pl.poi_id != poi.id]
-            self._prune_disconnected_enemy_tiles()
+            if self._in_tick:
+                self._need_enemy_prune = True
+            else:
+                self._prune_disconnected_enemy_tiles()
             self._clamp_enemy_spawn_timer()
         self._ff_dirty = True
         if events is not None:
@@ -1098,14 +1159,52 @@ class GroundDefenseMatch:
         p.hp = max(0.0, p.hp - dmg)
         if p.hp <= 0.0:
             p.knocked_out = True
+            p.revive_progress = 0.0
             p.can_paint = False
             self._ff_dirty = True
             if events is not None:
                 events.append({"kind": "PLAYER_KO", "player_id": p.player_id, "slot": p.slot})
             self._check_end_conditions()
 
+    def _is_unit_alive(self, unit: AIUnit) -> bool:
+        if self._units_by_pos is not None:
+            return unit.uid not in self._dead_uids
+        return unit in self.units
+
+    def _kill_unit(self, unit: AIUnit) -> None:
+        if self._units_by_pos is not None:
+            if unit.uid in self._dead_uids:
+                return
+            self._dead_uids.add(unit.uid)
+            pos = (unit.x, unit.y)
+            bucket = self._units_by_pos.get(pos)
+            if bucket is not None:
+                try:
+                    bucket.remove(unit)
+                except ValueError:
+                    pass
+                if not bucket:
+                    self._units_by_pos.pop(pos, None)
+            return
+        if unit in self.units:
+            self.units.remove(unit)
+
+    def _index_move_unit(self, unit: AIUnit, old_pos: tuple[int, int], new_pos: tuple[int, int]) -> None:
+        by_pos = self._units_by_pos
+        if by_pos is None or old_pos == new_pos:
+            return
+        old_bucket = by_pos.get(old_pos)
+        if old_bucket is not None:
+            try:
+                old_bucket.remove(unit)
+            except ValueError:
+                pass
+            if not old_bucket:
+                by_pos.pop(old_pos, None)
+        by_pos.setdefault(new_pos, []).append(unit)
+
     def _resolve_unit_interactions(self, unit: AIUnit, events: list[dict[str, Any]] | None = None) -> None:
-        if unit not in self.units:
+        if not self._is_unit_alive(unit):
             return
         pos = (unit.x, unit.y)
 
@@ -1113,36 +1212,36 @@ class GroundDefenseMatch:
             # 1. Living player on same tile -> instant hit & enemy dies
             for p in self.players:
                 if not p.knocked_out and (p.x, p.y) == pos:
-                    dmg = 20.0 + 10.0 * (unit.level - 1)
-                    if unit in self.units:
-                        self.units.remove(unit)
+                    dmg = 25.0 if unit.is_assassin else (20.0 + 5.0 * (unit.level - 1))
+                    self._kill_unit(unit)
                     self._damage_player(p, dmg, events)
                     return
 
             # 2. Ally AI unit on same tile -> Ally dies, Enemy loses 1 level
             #    (Assassins are immune to Ally AI units — skip unit-vs-unit combat)
             if not unit.is_assassin:
-                for other in list(self.units):
-                    if other.team == "ALLY" and (other.x, other.y) == pos:
-                        self.units.remove(other)
+                if self._units_by_pos is not None:
+                    same_tile = list(self._units_by_pos.get(pos, ()))
+                else:
+                    same_tile = [u for u in self.units if (u.x, u.y) == pos]
+                for other in same_tile:
+                    if other.team == "ALLY" and self._is_unit_alive(other):
+                        self._kill_unit(other)
                         unit.level -= 1
                         if unit.level <= 0:
-                            if unit in self.units:
-                                self.units.remove(unit)
+                            self._kill_unit(unit)
                             return
 
             # 3. Any Enemy unit reaching a Neutral or Ally POI flag center (poi.x, poi.y)
             poi = self._poi_by_core.get(pos)
             if poi is not None and poi.owner == "NEUTRAL":
-                if unit in self.units:
-                    self.units.remove(unit)
+                self._kill_unit(unit)
                 if events is not None:
                     events.append({"kind": "ENEMY_HIT_POI", "poi_id": poi.id, "x": poi.x, "y": poi.y})
                 self._flip_poi_to_enemy(poi, events)
                 return
             if poi is not None and poi.owner == "ALLY":
-                if unit in self.units:
-                    self.units.remove(unit)
+                self._kill_unit(unit)
                 if events is not None:
                     events.append({"kind": "ENEMY_HIT_POI", "poi_id": poi.id, "x": poi.x, "y": poi.y})
                 dmg = _CAPTURER_ALLY_POI_DMG_BY_DIFF[self.difficulty]
@@ -1158,32 +1257,33 @@ class GroundDefenseMatch:
             if pos in self.ally_tiles and not unit.is_assassin:
                 self._destroy_ally_tile(pos)
                 unit.level -= 1
-                if unit.level <= 0 and unit in self.units:
-                    self.units.remove(unit)
+                if unit.level <= 0:
+                    self._kill_unit(unit)
                 return
         else:
             # ALLY unit: 1. Collide with Enemy AI unit (Assassins are immune to Ally AI units)
-            for other in list(self.units):
-                if other.team == "ENEMY" and not other.is_assassin and (other.x, other.y) == pos:
-                    if unit in self.units:
-                        self.units.remove(unit)
+            if self._units_by_pos is not None:
+                same_tile = list(self._units_by_pos.get(pos, ()))
+            else:
+                same_tile = [u for u in self.units if (u.x, u.y) == pos]
+            for other in same_tile:
+                if other.team == "ENEMY" and not other.is_assassin and self._is_unit_alive(other):
+                    self._kill_unit(unit)
                     other.level -= 1
-                    if other.level <= 0 and other in self.units:
-                        self.units.remove(other)
+                    if other.level <= 0:
+                        self._kill_unit(other)
                     return
 
             # 2. Capture Neutral POI center flag immediately OR attack Enemy POI center flag (-25 HP & Ally dies)
             poi = self._poi_by_core.get(pos)
             if poi is not None and poi.owner == "NEUTRAL":
-                if unit in self.units:
-                    self.units.remove(unit)
+                self._kill_unit(unit)
                 if events is not None:
                     events.append({"kind": "ALLY_HIT_POI", "poi_id": poi.id, "x": poi.x, "y": poi.y})
                 self._flip_poi_to_ally(poi, [], events)
                 return
             if poi is not None and poi.owner == "ENEMY":
-                if unit in self.units:
-                    self.units.remove(unit)
+                self._kill_unit(unit)
                 if events is not None:
                     events.append({"kind": "ALLY_HIT_POI", "poi_id": poi.id, "x": poi.x, "y": poi.y})
                 poi.hp = max(0.0, poi.hp - 25.0)
@@ -1197,8 +1297,8 @@ class GroundDefenseMatch:
             if pos in self.enemy_tiles:
                 self._destroy_enemy_tile(pos)
                 unit.cleansed += 1
-                if unit.cleansed >= 3 and unit in self.units:
-                    self.units.remove(unit)
+                if unit.cleansed >= 3:
+                    self._kill_unit(unit)
 
     def _multi_bfs(self, sources: Iterable[int]) -> list[int]:
         nn = self.width * self.height
@@ -1220,8 +1320,12 @@ class GroundDefenseMatch:
 
     def _refresh_flow_fields(self, dt: float) -> None:
         self._ff_age += dt
-        if not self._ff_dirty and self._ff_age < 0.40:
-            return
+        if self._ff_has_built:
+            if self._ff_age < _MIN_FLOW_FIELD_INTERVAL_SEC:
+                return
+            if not self._ff_dirty and self._ff_age < 0.40:
+                return
+        self._ff_has_built = True
         self._ff_age = 0.0
         self._ff_dirty = False
         n = self.width
@@ -1237,16 +1341,111 @@ class GroundDefenseMatch:
         ally_target_src.extend(poi.y * n + poi.x for poi in self.pois if poi.owner != "ALLY")
         self._ff_ally_targets = self._multi_bfs(ally_target_src) if ally_target_src else None
 
+    def _poi_ally_resistance(self, poi: POIState) -> int:
+        ally_tiles = self.ally_tiles
+        if not ally_tiles:
+            return 0
+        cnt = 0
+        px, py = poi.x, poi.y
+        for ty in range(py - 3, py + 4):
+            for tx in range(px - 3, px + 4):
+                if (tx, ty) in ally_tiles:
+                    cnt += 1
+        return cnt
+
+    def _pick_flanker_target_poi_id(self) -> int | None:
+        scored = [
+            (poi, self._poi_ally_resistance(poi))
+            for poi in self.pois
+            if poi.owner in ("ALLY", "NEUTRAL")
+        ]
+        if not scored:
+            return None
+        min_res = min(res for _, res in scored)
+        least_defended = [poi.id for poi, res in scored if res <= min_res + 4]
+        return self.rng.choice(least_defended)
+
+    def _build_flanker_dijkstra(self, target_poi: POIState) -> list[int]:
+        """Weighted Dijkstra from target_poi where entering Ally blue tiles or other Ally POI 3x3 zones costs max(25, N)."""
+        n = self.width
+        nn = n * n
+        blue_weight = max(25, n)
+        weights = [1] * nn
+        for ax, ay in self.ally_tiles:
+            weights[ay * n + ax] = blue_weight
+        for poi in self.pois:
+            if poi.owner == "ALLY" and poi.id != target_poi.id:
+                for zx, zy in poi.zone_tiles():
+                    weights[zy * n + zx] = blue_weight
+        target_idx = target_poi.y * n + target_poi.x
+        weights[target_idx] = 1
+
+        dist = [_INF] * nn
+        dist[target_idx] = 0
+        pq: list[int] = [target_idx]  # packed (d << 14) | idx since nn <= 10000 < 16384
+        neighbors = self._neighbors
+        heappop = heapq.heappop
+        heappush = heapq.heappush
+        while pq:
+            entry = heappop(pq)
+            d = entry >> 14
+            cur = entry & 0x3FFF
+            if d > dist[cur]:
+                continue
+            for nb in neighbors[cur]:
+                nd = d + weights[nb]
+                if nd < dist[nb]:
+                    dist[nb] = nd
+                    heappush(pq, (nd << 14) | nb)
+        return dist
+
+    def _ally_territory_signature(self) -> tuple[int, int, tuple[int, ...]]:
+        return (
+            len(self.ally_tiles),
+            self._ally_tile_version,
+            tuple(p.id for p in self.pois if p.owner == "ALLY"),
+        )
+
+    def _get_flanker_field(self, unit: AIUnit) -> list[int] | None:
+        target_poi = self._poi_by_id.get(unit.target_poi_id) if unit.target_poi_id is not None else None
+        if target_poi is None or target_poi.owner == "ENEMY":
+            if unit.target_poi_id is not None:
+                self._ff_flanker_cache.pop(unit.target_poi_id, None)
+            unit.target_poi_id = self._pick_flanker_target_poi_id()
+            target_poi = self._poi_by_id.get(unit.target_poi_id) if unit.target_poi_id is not None else None
+            if target_poi is None:
+                return self._ff_non_enemy_pois
+        sig = self._ally_territory_signature()
+        cached = self._ff_flanker_cache.get(target_poi.id)
+        if cached is not None:
+            built_at, cached_sig, cached_field = cached
+            if cached_sig == sig or (self._last_now - built_at) < _MIN_FLANKER_FIELD_INTERVAL_SEC:
+                return cached_field
+            if self._flanker_rebuilds_this_tick >= _MAX_FLANKER_REBUILDS_PER_TICK:
+                return cached_field
+        elif self._flanker_rebuilds_this_tick >= _MAX_FLANKER_REBUILDS_PER_TICK:
+            return self._ff_non_enemy_pois
+        self._flanker_rebuilds_this_tick += 1
+        field = self._build_flanker_dijkstra(target_poi)
+        self._ff_flanker_cache[target_poi.id] = (self._last_now, sig, field)
+        return field
+
     def _get_assassin_field(self, unit: AIUnit) -> list[int] | None:
         target_pid = unit.target_player_id
         target_p = self._players_by_id.get(target_pid) if target_pid is not None else None
         if target_p is not None and not target_p.knocked_out:
             cached = self._ff_target_cache.get(target_pid)
-            if cached is None or cached[0] != target_p.x or cached[1] != target_p.y:
+            if cached is None:
                 field = self._multi_bfs([target_p.y * self.width + target_p.x])
-                self._ff_target_cache[target_pid] = (target_p.x, target_p.y, field)
+                self._ff_target_cache[target_pid] = (target_p.x, target_p.y, self._last_now, field)
                 return field
-            return cached[2]
+            if (cached[0] != target_p.x or cached[1] != target_p.y) and (
+                self._last_now - cached[2] >= _MIN_ASSASSIN_FIELD_INTERVAL_SEC
+            ):
+                field = self._multi_bfs([target_p.y * self.width + target_p.x])
+                self._ff_target_cache[target_pid] = (target_p.x, target_p.y, self._last_now, field)
+                return field
+            return cached[3]
         return self._ff_living_players if self._ff_living_players is not None else self._ff_non_enemy_pois
 
     def _step_unit_on_field(self, unit: AIUnit, field: list[int] | None) -> None:
@@ -1378,23 +1577,6 @@ class GroundDefenseMatch:
             player.red_coins += 1
             events.append({"kind": "RED_COIN_COLLECTED", "player_id": player.player_id, "coin_id": cid, "x": nx, "y": ny})
 
-        # Instant teammate rescue
-        for mate in self.players:
-            if mate.player_id != player.player_id and mate.knocked_out and (mate.x, mate.y) == pos:
-                mate.knocked_out = False
-                mate.hp = 50.0
-                mate.can_paint = self._is_ally_territory(pos)
-                player.revives += 1
-                self._ff_dirty = True
-                events.append(
-                    {
-                        "kind": "PLAYER_REVIVED",
-                        "player_id": mate.player_id,
-                        "rescuer_id": player.player_id,
-                        "mode": "rescue",
-                    }
-                )
-
         # Walking directly into Enemy AI units resolves combat immediately
         for unit in list(self.units):
             if unit.team == "ENEMY" and (unit.x, unit.y) == pos:
@@ -1464,17 +1646,27 @@ class GroundDefenseMatch:
         self._sync_clock(now)
         if self._countdown_remaining() > 0.0 or player.knocked_out:
             return []
-        if not (0 <= x < self.width and 0 <= y < self.height):
+        if (
+            not isinstance(x, int) or isinstance(x, bool)
+            or not isinstance(y, int) or isinstance(y, bool)
+            or not (0 <= x < self.width and 0 <= y < self.height)
+        ):
             return []
 
         raw_steps: list[tuple[int, int]] = []
-        if steps:
+        if isinstance(steps, (list, tuple)):
             for pair in steps[:16]:
-                if len(pair) == 2:
+                if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                    continue
+                if isinstance(pair[0], bool) or isinstance(pair[1], bool):
+                    continue
+                try:
                     sx, sy = int(pair[0]), int(pair[1])
-                    if 0 <= sx < self.width and 0 <= sy < self.height:
-                        if not raw_steps or raw_steps[-1] != (sx, sy):
-                            raw_steps.append((sx, sy))
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= sx < self.width and 0 <= sy < self.height:
+                    if not raw_steps or raw_steps[-1] != (sx, sy):
+                        raw_steps.append((sx, sy))
         if not raw_steps or raw_steps[-1] != (x, y):
             raw_steps.append((x, y))
 
@@ -1708,11 +1900,18 @@ class GroundDefenseMatch:
         if not blue_tiles:
             return []
 
+        bought_cap = max(30, 6 * max(1, len(self.players)))
+        bought_count = sum(1 for u in self.units if u.team == "ALLY" and u.source == "bought")
+        remaining_bought = max(0, bought_cap - bought_count)
+        if remaining_bought <= 0:
+            return []
+        spawn_count = min(6, remaining_bought)
+
         ordered_blue = sorted(
             blue_tiles,
             key=lambda pos: (abs(pos[0] - player.x) + abs(pos[1] - player.y), pos[0], pos[1]),
         )
-        spawn_spots = [ordered_blue[i % len(ordered_blue)] for i in range(6)]
+        spawn_spots = [ordered_blue[i % len(ordered_blue)] for i in range(spawn_count)]
 
         player.yellow_coins -= _ALLY_REINFORCE_YELLOW_COST
         player.ally_buy_cd = 10.0
@@ -1720,7 +1919,7 @@ class GroundDefenseMatch:
             {
                 "kind": "ALLY_BOUGHT",
                 "player_id": player.player_id,
-                "count": 6,
+                "count": spawn_count,
                 "x": ordered_blue[0][0],
                 "y": ordered_blue[0][1],
             }
@@ -1748,19 +1947,20 @@ class GroundDefenseMatch:
 
         player.lives -= 1
         player.knocked_out = False
+        player.revive_progress = 0.0
         player.hp = player.max_hp
         player.can_paint = self._is_ally_territory((player.x, player.y))
         self._ff_dirty = True
         return [{"kind": "PLAYER_REVIVED", "player_id": player.player_id, "mode": "life"}]
 
-    def tick(self, now: float | None = None) -> list[dict[str, Any]]:
+    def tick(self, now: float | None = None, *, max_dt: float | None = None) -> list[dict[str, Any]]:
         t_perf = time.perf_counter()
         try:
-            return self._tick_impl(now)
+            return self._tick_impl(now, max_dt=max_dt)
         finally:
             self._last_tick_ms = (time.perf_counter() - t_perf) * 1000.0
 
-    def _tick_impl(self, now: float | None = None) -> list[dict[str, Any]]:
+    def _tick_impl(self, now: float | None = None, *, max_dt: float | None = None) -> list[dict[str, Any]]:
         if self.finished:
             return []
         cur = self._sync_clock(now)
@@ -1768,9 +1968,24 @@ class GroundDefenseMatch:
             self._last_sim_now = cur
             return []
         prev_sim = max(self._last_sim_now, self.play_start_time)
-        dt = max(0.0, cur - prev_sim)
+        raw_dt = max(0.0, cur - prev_sim)
+        if max_dt is not None:
+            dt = min(max(0.0, float(max_dt)), raw_dt)
+        elif now is None:
+            dt = min(_MAX_TICK_DT, raw_dt)
+        else:
+            dt = raw_dt
         self._last_sim_now = cur
 
+        self._in_tick = True
+        try:
+            return self._tick_body(cur, prev_sim, dt)
+        finally:
+            self._in_tick = False
+            self._flush_pending_prunes()
+
+    def _tick_body(self, cur: float, prev_sim: float, dt: float) -> list[dict[str, Any]]:
+        self._flanker_rebuilds_this_tick = 0
         events: list[dict[str, Any]] = []
         if not self._initial_units_spawned:
             self._spawn_initial_units(events)
@@ -1815,6 +2030,40 @@ class GroundDefenseMatch:
                 active_bubbles.append(b)
         self.heal_bubbles = active_bubbles
 
+        # 1b. 3.0-second teammate stand-on revive (free of life cost; resets if no living teammate stands on the tile)
+        for p in self.players:
+            if not p.knocked_out:
+                p.revive_progress = 0.0
+                continue
+            rescuers = [
+                mate
+                for mate in self.players
+                if mate.player_id != p.player_id and not mate.knocked_out and (mate.x, mate.y) == (p.x, p.y)
+            ]
+            if rescuers:
+                p.revive_progress = min(_TEAMMATE_REVIVE_SEC, p.revive_progress + dt)
+                if p.revive_progress >= _TEAMMATE_REVIVE_SEC - 1e-9:
+                    p.knocked_out = False
+                    p.hp = p.max_hp
+                    p.revive_progress = 0.0
+                    p.can_paint = self._is_ally_territory((p.x, p.y))
+                    rescuer = rescuers[0]
+                    rescuer.revives += 1
+                    self._ff_dirty = True
+                    events.append(
+                        {
+                            "kind": "PLAYER_REVIVED",
+                            "player_id": p.player_id,
+                            "rescuer_id": rescuer.player_id,
+                            "x": p.x,
+                            "y": p.y,
+                            "method": "teammate",
+                            "mode": "rescue",
+                        }
+                    )
+            else:
+                p.revive_progress = 0.0
+
         # 2. Standing POI capture & per-POI AI spawn timers
         living_by_poi: dict[int, list[GDPlayerState]] = {}
         for p in self.players:
@@ -1826,6 +2075,8 @@ class GroundDefenseMatch:
         ally_unit_count = sum(1 for u in self.units if u.team == "ALLY")
         poi_enemy_count = sum(1 for u in self.units if u.team == "ENEMY" and u.source == "poi")
         stray_enemy_count = sum(1 for u in self.units if u.team == "ENEMY" and u.source == "stray")
+        assassin_cap = max(6, 3 * max(1, len(self.players)))
+        active_assassins = sum(1 for u in self.units if u.is_assassin)
 
         for poi in self.pois:
             if poi.assassin_cooldown > 0.0:
@@ -1860,7 +2111,7 @@ class GroundDefenseMatch:
                         assassin_speed = 2.0 * (1.50 * _SPEED_MULT_BY_DIFF[self.difficulty] * 1.5)
                         target_pid = capturers[0].player_id
                         for src_poi in other_enemy_pois[:3]:
-                            if self.finished:
+                            if self.finished or active_assassins >= assassin_cap:
                                 break
                             if src_poi.assassin_cooldown > 0.0:
                                 continue
@@ -1877,6 +2128,7 @@ class GroundDefenseMatch:
                                     is_assassin=True,
                                     target_player_id=target_pid,
                                 )
+                                active_assassins += 1
                                 events.append(
                                     {
                                         "kind": "ASSASSIN_SPAWNED",
@@ -1951,6 +2203,9 @@ class GroundDefenseMatch:
         if self.finished:
             return events
 
+        # Flush POI-flip tile prunes before Phase 3 pulses / Phase 4 stray spawns
+        self._flush_pending_prunes()
+
         # 3. Per-POI neoplasm pulses: advance constant-speed step progress (with mid-path fallback infection), then launch new pulses
         speed_tps = self._neoplasm_pulse_speed()
         remaining_pulses: list[NeoplasmPulse] = []
@@ -1983,16 +2238,24 @@ class GroundDefenseMatch:
         for pl in self.pulses:
             active_by_poi[pl.poi_id] = active_by_poi.get(pl.poi_id, 0) + 1
 
-        for poi in self.pois:
-            if poi.owner != "ENEMY":
-                continue
+        launched_this_tick = 0
+        enemy_pulse_pois = [p for p in self.pois if p.owner == "ENEMY"]
+        for poi in enemy_pulse_pois:
             if poi.pulse_cooldown > 0.0:
                 poi.pulse_cooldown = max(0.0, poi.pulse_cooldown - dt)
-            active_for_poi = active_by_poi.get(poi.id, 0)
-            if active_for_poi < pulse_cap and poi.pulse_cooldown <= 0.0:
-                if self._launch_neoplasm_pulse(poi, cur):
-                    active_by_poi[poi.id] = active_for_poi + 1
-                poi.pulse_cooldown = pulse_cd
+        if enemy_pulse_pois:
+            start_rr = self._pulse_rr_offset % len(enemy_pulse_pois)
+            ordered_pulse_pois = enemy_pulse_pois[start_rr:] + enemy_pulse_pois[:start_rr]
+            self._pulse_rr_offset = (start_rr + 1) % len(enemy_pulse_pois)
+            for poi in ordered_pulse_pois:
+                if launched_this_tick >= _MAX_NEW_PULSES_PER_TICK or len(self.pulses) >= _MAX_GLOBAL_ACTIVE_PULSES:
+                    break
+                active_for_poi = active_by_poi.get(poi.id, 0)
+                if active_for_poi < pulse_cap and poi.pulse_cooldown <= 0.0:
+                    if self._launch_neoplasm_pulse(poi, cur):
+                        active_by_poi[poi.id] = active_for_poi + 1
+                        launched_this_tick += 1
+                    poi.pulse_cooldown = pulse_cd
 
         # 4. Stray infected-tile batch spawn (Level 1 CAPTURER only, Ally-POI & player scaled, 50% stratified frontline / 50% random, every 45..60s)
         self._stray_spawn_timer -= dt
@@ -2038,10 +2301,26 @@ class GroundDefenseMatch:
                     rand_spots = [self.rng.choice(all_enemy_tiles) for _ in range(rand_count)]
 
                 spawned_count = 0
-                for sx, sy in front_spots + rand_spots:
+                for sx, sy in front_spots:
                     if self.finished:
                         break
                     unit = self._spawn_unit(team="ENEMY", x=sx, y=sy, level=1, role="CAPTURER", source="stray")
+                    self._resolve_unit_interactions(unit, events)
+                    stray_enemy_count += 1
+                    spawned_count += 1
+                for sx, sy in rand_spots:
+                    if self.finished:
+                        break
+                    unit = self._spawn_unit(
+                        team="ENEMY",
+                        x=sx,
+                        y=sy,
+                        level=1,
+                        role="CAPTURER",
+                        source="stray",
+                        flanker=True,
+                        target_poi_id=self._pick_flanker_target_poi_id(),
+                    )
                     self._resolve_unit_interactions(unit, events)
                     stray_enemy_count += 1
                     spawned_count += 1
@@ -2079,27 +2358,46 @@ class GroundDefenseMatch:
             if len(self.red_coins) < red_coin_cap:
                 self._spawn_red_coin()
 
-        # 6. Refresh multi-source BFS flow fields & step active AI units in O(1) each
+        # 6. Refresh multi-source BFS flow fields & step active AI units in O(1) each with spatial indexing
         if self.units:
             self._refresh_flow_fields(dt)
-            for unit in list(self.units):
-                if unit not in self.units or self.finished:
-                    continue
-                unit.move_accum += dt * unit.speed
-                while unit.move_accum >= 1.0 and unit in self.units and not self.finished:
-                    unit.move_accum -= 1.0
-                    if unit.team == "ALLY":
-                        self._step_unit_on_field(unit, self._ff_ally_targets)
-                    elif unit.is_assassin:
-                        self._step_unit_on_field(unit, self._get_assassin_field(unit))
-                    else:
-                        if unit.role == "ATTACKER":
-                            field = self._ff_living_players if self._ff_living_players is not None else self._ff_non_enemy_pois
+            by_pos: dict[tuple[int, int], list[AIUnit]] = {}
+            for u in self.units:
+                by_pos.setdefault((u.x, u.y), []).append(u)
+            self._units_by_pos = by_pos
+            self._dead_uids.clear()
+            try:
+                for unit in self.units:
+                    if unit.uid in self._dead_uids or self.finished:
+                        continue
+                    unit.move_accum += dt * unit.speed
+                    while unit.move_accum >= 1.0 and unit.uid not in self._dead_uids and not self.finished:
+                        unit.move_accum -= 1.0
+                        old_pos = (unit.x, unit.y)
+                        if unit.team == "ALLY":
+                            self._step_unit_on_field(unit, self._ff_ally_targets)
+                        elif unit.is_assassin:
+                            self._step_unit_on_field(unit, self._get_assassin_field(unit))
+                        elif unit.role == "CAPTURER" and unit.flanker:
+                            self._step_unit_on_field(unit, self._get_flanker_field(unit))
                         else:
-                            field = self._ff_non_enemy_pois
-                        self._step_unit_on_field(unit, field)
-                    self._resolve_unit_interactions(unit, events)
+                            if unit.role == "ATTACKER":
+                                field = self._ff_living_players if self._ff_living_players is not None else self._ff_non_enemy_pois
+                            else:
+                                field = self._ff_non_enemy_pois
+                            self._step_unit_on_field(unit, field)
+                        new_pos = (unit.x, unit.y)
+                        if new_pos != old_pos:
+                            self._index_move_unit(unit, old_pos, new_pos)
+                        self._resolve_unit_interactions(unit, events)
+            finally:
+                if self._dead_uids:
+                    dead = self._dead_uids
+                    self.units = [u for u in self.units if u.uid not in dead]
+                self._dead_uids.clear()
+                self._units_by_pos = None
 
+        self._flush_pending_prunes()
         self._check_end_conditions()
         return events
 
@@ -2186,14 +2484,18 @@ class GroundDefenseMatch:
         full_pulses: bool = False,
     ) -> dict[str, Any]:
         ally_added = [[x, y] for x, y in sorted(self._delta_ally_added)]
-        ally_removed = [[x, y] for x, y in sorted(self._delta_ally_removed)]
         enemy_added = [[x, y] for x, y in sorted(self._delta_enemy_added)]
-        enemy_removed = [[x, y] for x, y in sorted(self._delta_enemy_removed)]
+        ally_removed_pts = sorted(self._delta_ally_removed)[:_MAX_REMOVED_DELTA_PER_PAYLOAD]
+        enemy_removed_pts = sorted(self._delta_enemy_removed)[:_MAX_REMOVED_DELTA_PER_PAYLOAD]
+        ally_removed = [[x, y] for x, y in ally_removed_pts]
+        enemy_removed = [[x, y] for x, y in enemy_removed_pts]
         if clear_deltas:
             self._delta_ally_added.clear()
-            self._delta_ally_removed.clear()
             self._delta_enemy_added.clear()
-            self._delta_enemy_removed.clear()
+            if ally_removed_pts:
+                self._delta_ally_removed.difference_update(ally_removed_pts)
+            if enemy_removed_pts:
+                self._delta_enemy_removed.difference_update(enemy_removed_pts)
 
         active_pulse_ids: set[int] = set()
         serialized_pulses: list[list[Any]] = []
@@ -2225,6 +2527,7 @@ class GroundDefenseMatch:
                     "hp": round(p.hp, 1),
                     "lives": p.lives,
                     "knocked_out": p.knocked_out,
+                    "revive_progress": round(p.revive_progress, 2),
                     "aim_dir": p.aim_dir,
                     "reload_cd": round(p.reload_cd, 2),
                     "yellow_coins": int(p.yellow_coins),

@@ -6,10 +6,14 @@ import ctypes
 import math
 import os
 import queue
+import struct
 import sys
 import threading
 import time
+import traceback
+from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -249,7 +253,398 @@ GD_LOW_HP_MAX_OPACITY = 0.81
 GD_LOW_HP_CREEP_SPREAD_PCT = 52
 GD_LOW_HP_MIN_SPREAD_PCT = 12.0
 GD_LOW_HP_HEARTBEAT_PULSE = False
-_GD_VIGNETTE_CACHE_MAX = 16
+_GD_VIGNETTE_CACHE_MAX = 32
+_GD_VIGNETTE_GRAD_STEPS = 64
+
+# Teammate stand-on revive bar & downed player indicator
+GD_TEAMMATE_REVIVE_SEC = 3.0
+GD_REVIVE_BAR_COLOR = (250, 204, 21)
+GD_REVIVE_BAR_WIDTH_PX = 50
+
+# Shop & Revive Hover Tooltips + 20% Screen Darken (300ms fade-in)
+GD_TOOLTIP_FADE_SEC = 0.30
+GD_TOOLTIP_DIM_ALPHA = 51  # round(0.20 * 255)
+GD_HOVER_TOOLTIPS: dict[str, dict[str, Any]] = {
+    "btn_medkit": {
+        "title": "FIELD MEDKIT",
+        "tag": "[1] · 100Y + 1R",
+        "desc": "DEPLOYS A 5X5 HEALING RANGE AT THE NEAREST FLAG, LASTS FOR 10 SECONDS.",
+        "accent": TEXT_SUCCESS,
+    },
+    "btn_buy_ally": {
+        "title": "ALLY REINFORCEMENT",
+        "tag": "[2] · 200Y · x6",
+        "desc": "DEPLOY 6 ALLY COMBAT UNITS ON BLUE TILES AT YOUR DISPOSAL.",
+        "accent": TEXT_ACCENT,
+    },
+    "btn_gd_revive": {
+        "title": "INSTANT SELF-REVIVE",
+        "tag": "CLICK · -1 HEART",
+        "desc": "INSTANTLY REVIVES YOU AT AN ALLY FLAG, BUT CONSUMES -1 LIFE.",
+        "accent": TEXT_WARN,
+    },
+}
+
+# Post-Game Territory Timelapse & Zero-Dep GIF89a Export
+TIMELAPSE_SNAPSHOT_INTERVAL_SEC = 1.0
+TIMELAPSE_FLOOD_FRAMES = 16
+TIMELAPSE_SPEEDS: tuple[int, ...] = (1, 2, 3, 5, 10, 20)
+TIMELAPSE_DEFAULT_SPEED = 5
+TIMELAPSE_GIF_SIZE = 512
+
+
+def _timelapse_gif_palette() -> list[tuple[int, int, int]]:
+    """Fixed 16-color (4-bit) GIF89a palette matching GD & 9-player Tiles Coloring."""
+    pal: list[tuple[int, int, int]] = [
+        FLOOR_BG,                     # 0: dark floor
+        WALL_WHITE,                   # 1: white walls / border
+        gd_gfx.GD_ALLY_TILE_RGB,      # 2: GD Ally blue tile
+        gd_gfx.GD_ENEMY_GREEN_BASE,   # 3: GD Enemy green tile
+    ]
+    for slot_idx in range(9):
+        pal.append(slot_info(slot_idx)["rgb"])  # 4..12: player slots 0..8 (4 = cyan / Ally flag)
+    pal.extend([
+        gd_gfx.GD_ENEMY_OUTLINE,      # 13: GD Enemy flag bright green
+        gd_gfx.GD_NEUTRAL_FLAG,       # 14: GD Neutral flag red
+        BG_PANEL,                     # 15: HUD bar panel background
+    ])
+    return pal[:16]
+
+
+def _lzw_encode_gif(indices: bytes | bytearray, min_code_size: int = 4) -> bytes:
+    """Pure-Python GIF89a LZW compressor returning length-prefixed sub-blocks + 0x00 terminator."""
+    clear_code = 1 << min_code_size
+    eoi_code = clear_code + 1
+    code_size = min_code_size + 1
+    next_code = eoi_code + 1
+    table: dict[int, int] = {}
+
+    raw_bytes = bytearray()
+    bit_buf = 0
+    bit_count = 0
+
+    def _emit(code: int) -> None:
+        nonlocal bit_buf, bit_count
+        bit_buf |= code << bit_count
+        bit_count += code_size
+        while bit_count >= 8:
+            raw_bytes.append(bit_buf & 0xFF)
+            bit_buf >>= 8
+            bit_count -= 8
+
+    _emit(clear_code)
+    if indices:
+        prefix = indices[0]
+        for idx_i in range(1, len(indices)):
+            sym = indices[idx_i]
+            key = (prefix << 8) | sym
+            found = table.get(key)
+            if found is not None:
+                prefix = found
+            else:
+                _emit(prefix)
+                if next_code < 4096:
+                    table[key] = next_code
+                    if next_code == (1 << code_size) and code_size < 12:
+                        code_size += 1
+                    next_code += 1
+                else:
+                    _emit(clear_code)
+                    table.clear()
+                    code_size = min_code_size + 1
+                    next_code = eoi_code + 1
+                prefix = sym
+        _emit(prefix)
+    _emit(eoi_code)
+    if bit_count > 0:
+        raw_bytes.append(bit_buf & 0xFF)
+
+    out = bytearray()
+    out.append(min_code_size)
+    pos = 0
+    total = len(raw_bytes)
+    while pos < total:
+        chunk_len = min(255, total - pos)
+        out.append(chunk_len)
+        out.extend(raw_bytes[pos:pos + chunk_len])
+        pos += chunk_len
+    out.append(0)
+    return bytes(out)
+
+
+def encode_gif89a(
+    width: int,
+    height: int,
+    palette: list[tuple[int, int, int]],
+    frames: list[tuple[bytes | bytearray, int]],
+    loop: bool = True,
+) -> bytes:
+    """Encode indexed 4-bit frames into a standards-compliant animated GIF89a byte stream."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    out = bytearray(b"GIF89a")
+    # Global color table flag=1, color res=7 (3 bits), sort=0, size=3 -> 2^(3+1) = 16 colors
+    out.extend(struct.pack("<HHBBB", w, h, 0xF3, 0, 0))
+    for i in range(16):
+        rgb = palette[i] if i < len(palette) else (0, 0, 0)
+        out.append(_clamp_u8(rgb[0]))
+        out.append(_clamp_u8(rgb[1]))
+        out.append(_clamp_u8(rgb[2]))
+    if loop:
+        # NETSCAPE2.0 infinite loop application extension
+        out.extend(b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00")
+    for pix, delay_cs in frames:
+        d_cs = max(2, min(65535, int(delay_cs)))
+        # Graphic Control Extension (no disposal needed; full opaque frame overwrite)
+        out.extend(struct.pack("<BBBBHBB", 0x21, 0xF9, 4, 0x04, d_cs, 0, 0))
+        # Image Descriptor (full canvas)
+        out.extend(struct.pack("<BHHHHB", 0x2C, 0, 0, w, h, 0))
+        out.extend(_lzw_encode_gif(pix, min_code_size=4))
+    out.append(0x3B)
+    return bytes(out)
+
+
+def _rasterize_timelapse_frame_indices(
+    frame: dict[str, Any],
+    walls: list[list[int]],
+    size: int = TIMELAPSE_GIF_SIZE,
+    show_walls: bool = True,
+    show_pois: bool = True,
+    show_bar: bool = True,
+) -> tuple[bytearray, int, int]:
+    """Rasterize one territory timelapse frame into a 4-bit palette index buffer."""
+    w = max(32, int(size))
+    bar_h = 24 if show_bar else 0
+    h = w + bar_h
+    buf = bytearray(w * h)  # default 0 = FLOOR_BG
+
+    n = max(1, int(frame.get("grid_size", 25)))
+    gm = str(frame.get("gamemode", protocol.MODE_GROUND))
+    edges = [round(i * w / n) for i in range(n + 1)]
+
+    def _fill_rect(x0: int, y0: int, x1: int, y1: int, cidx: int) -> None:
+        rx0 = max(0, min(w, x0))
+        rx1 = max(rx0, min(w, x1))
+        ry0 = max(0, min(h, y0))
+        ry1 = max(ry0, min(h, y1))
+        rw = rx1 - rx0
+        if rw <= 0 or ry1 <= ry0:
+            return
+        row_seg = bytes([cidx]) * rw
+        for ry in range(ry0, ry1):
+            base = ry * w + rx0
+            buf[base:base + rw] = row_seg
+
+    if gm == protocol.MODE_GROUND:
+        ally_tiles = frame.get("ally") or ()
+        enemy_tiles = frame.get("enemy") or ()
+        for tx, ty in ally_tiles:
+            if 0 <= tx < n and 0 <= ty < n:
+                _fill_rect(edges[tx], edges[ty], edges[tx + 1], edges[ty + 1], 2)
+        for tx, ty in enemy_tiles:
+            if 0 <= tx < n and 0 <= ty < n:
+                _fill_rect(edges[tx], edges[ty], edges[tx + 1], edges[ty + 1], 3)
+        if show_pois:
+            for poi in frame.get("pois") or ():
+                if len(poi) < 4:
+                    continue
+                px, py, owner, rad = int(poi[0]), int(poi[1]), str(poi[2]).upper(), int(poi[3])
+                ox0 = edges[max(0, px - rad)]
+                oy0 = edges[max(0, py - rad)]
+                ox1 = edges[min(n, px + rad + 1)]
+                oy1 = edges[min(n, py + rad + 1)]
+                pcol = 4 if owner == "ALLY" else (13 if owner == "ENEMY" else 14)
+                # Outline POI zone + center flag marker
+                _fill_rect(ox0, oy0, ox1, oy0 + 2, pcol)
+                _fill_rect(ox0, oy1 - 2, ox1, oy1, pcol)
+                _fill_rect(ox0, oy0, ox0 + 2, oy1, pcol)
+                _fill_rect(ox1 - 2, oy0, ox1, oy1, pcol)
+                if 0 <= px < n and 0 <= py < n:
+                    cx = (edges[px] + edges[px + 1]) // 2
+                    cy = (edges[py] + edges[py + 1]) // 2
+                    fr = max(3, (edges[px + 1] - edges[px]) // 3)
+                    _fill_rect(cx - fr, cy - fr, cx + fr, cy + fr, pcol)
+                    _fill_rect(cx - fr, cy - fr, cx - fr + 2, cy + fr + 2, 1)
+    else:
+        painted = frame.get("painted") or {}
+        for (tx, ty), slot in painted.items():
+            if 0 <= tx < n and 0 <= ty < n:
+                cidx = 4 + (int(slot) % 9)
+                _fill_rect(edges[tx], edges[ty], edges[tx + 1], edges[ty + 1], cidx)
+
+    if show_walls and walls:
+        cell_px = w / n
+        lw = max(1, min(3, round(cell_px * 0.10)))
+        half = lw // 2
+        h_rows = min(n, len(walls))
+        for y in range(h_rows):
+            row = walls[y]
+            w_cols = min(n, len(row))
+            ey0 = edges[y]
+            ey1 = edges[y + 1]
+            for x in range(w_cols):
+                mask = row[x]
+                if not mask:
+                    continue
+                ex0 = edges[x]
+                ex1 = edges[x + 1]
+                if y > 0 and (mask & protocol.WALL_UP):
+                    _fill_rect(ex0 - half, ey0 - half, ex1 - half + lw, ey0 - half + lw, 1)
+                if x > 0 and (mask & protocol.WALL_LEFT):
+                    _fill_rect(ex0 - half, ey0 - half, ex0 - half + lw, ey1 - half + lw, 1)
+        # Outer white border
+        _fill_rect(0, 0, w, 2, 1)
+        _fill_rect(0, w - 2, w, w, 1)
+        _fill_rect(0, 0, 2, w, 1)
+        _fill_rect(w - 2, 0, w, w, 1)
+
+    if show_bar and bar_h > 0:
+        _fill_rect(0, w, w, h, 15)
+        total_tiles = max(1, n * n)
+        bar_y0 = w + 5
+        bar_y1 = h - 5
+        inner_x0 = 6
+        inner_w = max(8, w - 12)
+        _fill_rect(inner_x0 - 1, bar_y0 - 1, inner_x0 + inner_w + 1, bar_y1 + 1, 1)
+        _fill_rect(inner_x0, bar_y0, inner_x0 + inner_w, bar_y1, 0)
+        if gm == protocol.MODE_GROUND:
+            ally_cnt = len(frame.get("ally") or ())
+            enemy_cnt = len(frame.get("enemy") or ())
+            aw = int(round(inner_w * (ally_cnt / total_tiles)))
+            ew = int(round(inner_w * (enemy_cnt / total_tiles)))
+            if aw > 0:
+                _fill_rect(inner_x0, bar_y0, inner_x0 + min(inner_w, aw), bar_y1, 4)
+            if ew > 0:
+                ex_start = max(inner_x0 + aw, inner_x0 + inner_w - ew)
+                _fill_rect(ex_start, bar_y0, inner_x0 + inner_w, bar_y1, 13)
+        else:
+            counts: dict[int, int] = {}
+            for slot in (frame.get("painted") or {}).values():
+                s_i = int(slot) % 9
+                counts[s_i] = counts.get(s_i, 0) + 1
+            cur_x = inner_x0
+            for s_i, cnt in sorted(counts.items(), key=lambda kv: -kv[1]):
+                sw = int(round(inner_w * (cnt / total_tiles)))
+                if sw > 0 and cur_x < inner_x0 + inner_w:
+                    _fill_rect(cur_x, bar_y0, min(inner_x0 + inner_w, cur_x + sw), bar_y1, 4 + s_i)
+                    cur_x += sw
+
+    return (buf, w, h)
+
+
+def export_timelapse_gif(
+    out_path: Path,
+    frames: list[dict[str, Any]],
+    walls: list[list[int]],
+    speed: float = TIMELAPSE_DEFAULT_SPEED,
+    show_walls: bool = True,
+    show_pois: bool = True,
+    show_bar: bool = True,
+    size: int = TIMELAPSE_GIF_SIZE,
+) -> Path:
+    """Export territory timelapse frames to an animated GIF89a file on disk (zero third-party deps)."""
+    if not frames:
+        raise ValueError("No timelapse frames to export.")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    spd = max(0.5, float(speed))
+    # Subsample cleanly if extremely long match (>160 frames) while preserving final Victory Flood intact
+    normal_frames = [f for f in frames if not f.get("is_flood")]
+    flood_frames = [f for f in frames if f.get("is_flood")]
+    max_normal = 120
+    if len(normal_frames) > max_normal:
+        stride = len(normal_frames) / float(max_normal)
+        sampled = [normal_frames[min(len(normal_frames) - 1, int(i * stride))] for i in range(max_normal - 1)]
+        sampled.append(normal_frames[-1])
+        chosen = sampled + flood_frames
+    else:
+        chosen = list(normal_frames) + list(flood_frames)
+
+    gif_frames: list[tuple[bytearray, int]] = []
+    gif_w = size
+    gif_h = size + (24 if show_bar else 0)
+    for idx, fr in enumerate(chosen):
+        pix, fw, fh = _rasterize_timelapse_frame_indices(
+            fr,
+            walls,
+            size=size,
+            show_walls=show_walls,
+            show_pois=show_pois,
+            show_bar=show_bar,
+        )
+        gif_w, gif_h = fw, fh
+        if idx == len(chosen) - 1:
+            delay_cs = 140  # 1.4s hold on final frame before looping
+        elif fr.get("is_flood"):
+            delay_cs = max(4, int(round((10.0 / max(1.0, spd / 2.0)))))
+        else:
+            delay_cs = max(3, int(round(100.0 / spd)))
+        gif_frames.append((pix, delay_cs))
+
+    raw = encode_gif89a(gif_w, gif_h, _timelapse_gif_palette(), gif_frames, loop=True)
+    out_path.write_bytes(raw)
+    return out_path
+
+
+def build_edge_vignette_strips(
+    width: int,
+    height: int,
+    color_rgb: tuple[int, int, int],
+    spread_pct: float,
+    opacity: float = 1.0,
+) -> tuple[pygame.Surface, pygame.Surface, pygame.Surface, pygame.Surface, int, int]:
+    """Build 4 ultra-fast pure-SRCALPHA edge gradient strips (top, bottom, left, right).
+
+    Uses a 64-step 1D RGBA ramp (no 2D Python loops) with opacity pre-baked into the
+    alpha channel so SDL2 stays on its vectorized SRCALPHA fast path (no set_alpha penalty)
+    and never overdraws the transparent screen center.
+    """
+    w = max(1, int(width))
+    h = max(1, int(height))
+    r = _clamp_u8(color_rgb[0])
+    g = _clamp_u8(color_rgb[1])
+    b = _clamp_u8(color_rgb[2])
+    spread_frac = max(0.06, min(0.75, float(spread_pct) / 100.0))
+    op = max(0.0, min(1.0, float(opacity)))
+
+    band_h = max(1, min(h, max(16, int(h * spread_frac * 0.55))))
+    band_w = max(1, min(w, max(16, int(w * spread_frac * 0.55))))
+
+    steps = _GD_VIGNETTE_GRAD_STEPS
+    fwd = bytearray(steps * 4)
+    rev = bytearray(steps * 4)
+    inv_max = 1.0 / float(steps - 1)
+    for i in range(steps):
+        u = i * inv_max
+        a = _clamp_u8(((1.0 - u) ** 2.15) * op * 255.0)
+        off = i * 4
+        fwd[off] = r
+        fwd[off + 1] = g
+        fwd[off + 2] = b
+        fwd[off + 3] = a
+        roff = (steps - 1 - i) * 4
+        rev[roff] = r
+        rev[roff + 1] = g
+        rev[roff + 2] = b
+        rev[roff + 3] = a
+
+    fwd_bytes = bytes(fwd)
+    rev_bytes = bytes(rev)
+    has_disp = pygame.display.get_init() and pygame.display.get_surface() is not None
+
+    def _to_surf(raw: bytes, size: tuple[int, int]) -> pygame.Surface:
+        s = pygame.image.frombuffer(raw, size, "RGBA")
+        return s.convert_alpha() if has_disp else s.copy()
+
+    top_base = _to_surf(fwd_bytes, (1, steps))
+    bot_base = _to_surf(rev_bytes, (1, steps))
+    left_base = _to_surf(fwd_bytes, (steps, 1))
+    right_base = _to_surf(rev_bytes, (steps, 1))
+
+    top_strip = pygame.transform.scale(top_base, (w, band_h))
+    bot_strip = pygame.transform.scale(bot_base, (w, band_h))
+    left_strip = pygame.transform.scale(left_base, (band_w, h))
+    right_strip = pygame.transform.scale(right_base, (band_w, h))
+    return (top_strip, bot_strip, left_strip, right_strip, band_w, band_h)
 
 
 def build_edge_vignette_surface(
@@ -257,56 +652,18 @@ def build_edge_vignette_surface(
     height: int,
     color_rgb: tuple[int, int, int],
     spread_pct: float,
+    opacity: float = 1.0,
 ) -> pygame.Surface:
-    """Pre-bake a smooth radial edge-vignette RGBA surface with corner/edge deepening."""
+    """Backward-compatible single-surface wrapper built from the 4 fast edge strips."""
     w = max(1, int(width))
     h = max(1, int(height))
-    r = _clamp_u8(color_rgb[0])
-    g = _clamp_u8(color_rgb[1])
-    b = _clamp_u8(color_rgb[2])
-    spread_frac = max(0.06, min(0.75, float(spread_pct) / 100.0))
-
-    bw = min(w, 96)
-    bh = min(h, 72)
-    cx = (bw - 1) * 0.5
-    cy = (bh - 1) * 0.5
-    outer_r = max(1.0, math.hypot(cx, cy))
-    inner_r = outer_r * max(0.08, 1.0 - spread_frac * 1.18)
-    inv_span = 1.0 / max(1e-4, outer_r - inner_r)
-    edge_band = max(2.0, min(bw, bh) * spread_frac * 0.85)
-    inv_band = 1.0 / edge_band
-
-    buf = bytearray(bw * bh * 4)
-    idx = 0
-    for py in range(bh):
-        dy = py - cy
-        ey = max(0.0, 1.0 - py * inv_band, 1.0 - (bh - 1 - py) * inv_band)
-        ey_s = 1.0 - ey * 0.48
-        for px in range(bw):
-            dist = math.hypot(px - cx, dy)
-            if dist <= inner_r:
-                rad_a = 0.0
-            else:
-                u = min(1.0, (dist - inner_r) * inv_span)
-                if u <= 0.48:
-                    rad_a = (u / 0.48) * 0.36
-                elif u <= 0.82:
-                    rad_a = 0.36 + ((u - 0.48) / 0.34) * 0.42
-                else:
-                    rad_a = 0.78 + ((u - 0.82) / 0.18) * 0.22
-            ex = max(0.0, 1.0 - px * inv_band, 1.0 - (bw - 1 - px) * inv_band)
-            strip_a = 1.0 - ey_s * (1.0 - ex * 0.48)
-            a_norm = 1.0 - (1.0 - rad_a) * (1.0 - strip_a)
-            buf[idx] = r
-            buf[idx + 1] = g
-            buf[idx + 2] = b
-            buf[idx + 3] = _clamp_u8(a_norm * 255.0)
-            idx += 4
-
-    base = pygame.image.frombuffer(bytes(buf), (bw, bh), "RGBA").copy()
-    if (bw, bh) != (w, h):
-        return pygame.transform.smoothscale(base, (w, h))
-    return base
+    top_s, bot_s, left_s, right_s, bw, bh = build_edge_vignette_strips(w, h, color_rgb, spread_pct, opacity)
+    surf = pygame.Surface((w, h), pygame.SRCALPHA)
+    surf.blit(top_s, (0, 0))
+    surf.blit(bot_s, (0, h - bh))
+    surf.blit(left_s, (0, 0))
+    surf.blit(right_s, (w - bw, 0))
+    return surf
 
 _BLOCKING_MOD_MASK = pygame.KMOD_CTRL | pygame.KMOD_ALT | pygame.KMOD_META
 
@@ -811,6 +1168,8 @@ class MazeBattleApp:
         self.running = True
         self._shutting_down = False
         self.screen = "TITLE"  # TITLE | LOBBY | GAME | LEADERBOARD
+        self._crash_log_path: Path = Path(__file__).resolve().parent / "crash.log"
+        self._last_fault_log_ts: float = -100.0
 
         # Session-wide DEVELOPER unlock state
         self.dev_mode = False
@@ -822,6 +1181,7 @@ class MazeBattleApp:
         self.error_text = ""
         self.status_toast = ""
         self.status_toast_until = 0.0
+        self.status_toast_color: tuple[int, int, int] = TEXT_WARN
         self.copy_feedback_kind = ""
         self.copy_feedback_until = 0.0
         self.show_local_code = False
@@ -847,6 +1207,7 @@ class MazeBattleApp:
         self.lobby_settings: dict[str, Any] = protocol.default_lobby_settings()
 
         # Active match state
+        self._active_match_id: int = 0
         self.gamemode = protocol.MODE_TILES
         self.grid_size = 25
         self.walls: list[list[int]] = []
@@ -946,7 +1307,38 @@ class MazeBattleApp:
         self._gd_low_hp_disp_spread: float = 0.0
         self._gd_low_hp_disp_sev: float = 0.0
         self._gd_low_hp_last_ts: float | None = None
-        self._gd_vignette_cache: dict[tuple[int, int, int, str], pygame.Surface] = {}
+        self._gd_vignette_cache: dict[
+            tuple[int, int, int, int, str],
+            tuple[pygame.Surface, pygame.Surface, pygame.Surface, pygame.Surface, int, int],
+        ] = {}
+        self._gd_hover_tooltip_cid: str | None = None
+        self._gd_hover_tooltip_started_at: float = 0.0
+        self._gd_hover_tooltip_alpha_t: float = 0.0
+        self._last_gd_tooltip_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_tooltip_dim_alpha: int = 0
+
+        # Post-game 2-page Leaderboard, Territory Timelapse & GIF export state
+        self._tl_frames: list[dict[str, Any]] = []
+        self._tl_walls: list[list[int]] = []
+        self._tl_grid_size: int = 25
+        self._tl_gamemode: str = protocol.MODE_TILES
+        self._tl_last_snap_at: float = -10.0
+        self._tl_match_start_at: float = 0.0
+        self._tl_page: int = 0
+        self._tl_playing: bool = True
+        self._tl_speed: int = TIMELAPSE_DEFAULT_SPEED
+        self._tl_show_walls: bool = True
+        self._tl_show_pois: bool = True
+        self._tl_cursor: float = 0.0
+        self._tl_last_tick_at: float | None = None
+        self._tl_dragging_scrub: bool = False
+        self._tl_scrub_rect: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._tl_exporting_gif: bool = False
+        self._tl_last_gif_path: str = ""
+        self._tl_cached_key: tuple[Any, ...] | None = None
+        self._tl_cached_surf: pygame.Surface | None = None
+        self._cached_postgame_lobby: dict[str, Any] | None = None
+        self._timelapse_dir: Path = Path(__file__).resolve().parent / "timelapses"
 
         # Pre-match 3-second countdown + red YOU callout fade state
         self._countdown_end_at: float = 0.0
@@ -1057,6 +1449,8 @@ class MazeBattleApp:
         self._mm_bg_key = None
         self._mm_dirty = True
         self._gd_vignette_cache.clear()
+        self._tl_cached_key = None
+        self._tl_cached_surf = None
 
     def _desktop_fallback_size(self) -> tuple[int, int]:
         fb_w, fb_h = self._windowed_size
@@ -1169,12 +1563,42 @@ class MazeBattleApp:
         self.lobby_players = []
         self.room_code = ""
         self.local_room_code = ""
+        self._active_match_id = 0
+        self.walls = []
+        self.painted.clear()
+        self.fruits = []
+        self.game_players = []
+        self.fruit_spawn_anims.clear()
+        self.fruit_collect_anims.clear()
+        self._painted_dirty_queue.clear()
         self._lb_anim_state.clear()
         self._lb_last_render_t = None
         self._reset_move_prediction()
         self._clear_held_inputs()
         self._reset_gd_state()
+        self._reset_timelapse()
+        self._cached_postgame_lobby = None
+        self._invalidate_render_caches()
         self._sync_camera_from_settings(reset_live=True)
+
+    def _reset_timelapse(self) -> None:
+        self._tl_frames = []
+        self._tl_walls = []
+        self._tl_grid_size = self.grid_size
+        self._tl_gamemode = self.gamemode
+        self._tl_last_snap_at = -10.0
+        self._tl_match_start_at = 0.0
+        self._tl_page = 0
+        self._tl_playing = True
+        self._tl_speed = TIMELAPSE_DEFAULT_SPEED
+        self._tl_show_walls = True
+        self._tl_show_pois = True
+        self._tl_cursor = 0.0
+        self._tl_last_tick_at = None
+        self._tl_dragging_scrub = False
+        self._tl_scrub_rect = pygame.Rect(0, 0, 0, 0)
+        self._tl_cached_key = None
+        self._tl_cached_surf = None
 
     def _reset_move_prediction(self) -> None:
         self._move_seq = 0
@@ -1195,6 +1619,7 @@ class MazeBattleApp:
         self._lmb_shoot_next_at = 0.0
         self._settings_dragging_slider = None
         self._lobby_settings_dragging_sb = False
+        self._tl_dragging_scrub = False
 
     def _clear_gd_damage_indicators(self) -> None:
         self._gd_hit_flash_active = False
@@ -1244,6 +1669,11 @@ class MazeBattleApp:
         self._gd_last_hurt_sfx_at = -10.0
         self._gd_last_mouse_aim_pos = None
         self._clear_gd_damage_indicators()
+        self._gd_hover_tooltip_cid = None
+        self._gd_hover_tooltip_started_at = 0.0
+        self._gd_hover_tooltip_alpha_t = 0.0
+        self._last_gd_tooltip_rect = pygame.Rect(0, 0, 0, 0)
+        self._last_gd_tooltip_dim_alpha = 0
         self._gd_tutorial_active = False
         self._gd_tutorial_slide_idx = 0
         self._gd_tutorial_slide_started_at = 0.0
@@ -1268,15 +1698,51 @@ class MazeBattleApp:
         if pygame.get_init():
             pygame.quit()
 
+    def _log_nonfatal_fault(self, context: str, exc: BaseException, now: float | None = None) -> None:
+        """Rate-limited fault logger to crash.log + non-fatal warning toast to keep host sessions alive."""
+        ts = time.monotonic() if now is None else float(now)
+        if (ts - self._last_fault_log_ts) < 2.0:
+            return
+        self._last_fault_log_ts = ts
+        try:
+            iso_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            header = (
+                f"=== Maze Battle Non-Fatal UI Fault ({iso_now}) [{context}] ===\n"
+                f"App: {protocol.APP_VERSION} | Screen: {self.screen} | Match: {self._active_match_id}\n"
+            )
+            tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            with self._crash_log_path.open("a", encoding="utf-8") as fh:
+                fh.write(header + tb + "\n")
+        except Exception:
+            pass
+        try:
+            self._show_toast(f"Recovered UI error ({context}) — check crash.log", 3.5)
+        except Exception:
+            pass
+
     def run(self) -> None:
         try:
             while self.running:
                 now = time.monotonic()
-                self._process_pygame_events(now)
-                self._drain_worker_queue()
-                self._poll_network_events(now)
-                self.render_frame(now)
-                pygame.display.flip()
+                try:
+                    self._process_pygame_events(now)
+                except Exception as exc:
+                    self._log_nonfatal_fault("EVENTS", exc, now)
+                if not self.running:
+                    break
+                try:
+                    self._drain_worker_queue()
+                except Exception as exc:
+                    self._log_nonfatal_fault("WORKER", exc, now)
+                try:
+                    self._poll_network_events(now)
+                except Exception as exc:
+                    self._log_nonfatal_fault("NETWORK", exc, now)
+                try:
+                    self.render_frame(now)
+                    pygame.display.flip()
+                except Exception as exc:
+                    self._log_nonfatal_fault("RENDER", exc, now)
                 self.clock.tick(60)
         finally:
             self.shutdown()
@@ -1285,9 +1751,15 @@ class MazeBattleApp:
     # Actions (Host, Join, Settings, Copy/Paste, Secret Unlock)
     # ------------------------------------------------------------------
 
-    def _show_toast(self, message: str, duration: float = 3.5) -> None:
+    def _show_toast(
+        self,
+        message: str,
+        duration: float = 3.5,
+        color: tuple[int, int, int] = TEXT_WARN,
+    ) -> None:
         self.status_toast = message
         self.status_toast_until = time.monotonic() + duration
+        self.status_toast_color = color
 
     def _is_text_input_focused(self) -> bool:
         return self.screen == "TITLE" and self.focused_id in ("input_username", "input_room_code")
@@ -1418,6 +1890,17 @@ class MazeBattleApp:
                 op_id, status, payload = self._worker_queue.get_nowait()
             except queue.Empty:
                 break
+
+            if status == "GIF_OK":
+                self._tl_exporting_gif = False
+                saved_path = str(payload)
+                self._tl_last_gif_path = saved_path
+                self._show_toast(f"GIF SAVED: {Path(saved_path).name}", 4.5, color=TEXT_SUCCESS)
+                continue
+            if status == "GIF_ERR":
+                self._tl_exporting_gif = False
+                self._show_toast(f"GIF EXPORT FAILED: {payload}", 4.0, color=TEXT_ERROR)
+                continue
 
             if op_id != self._op_seq or self._shutting_down:
                 if status == "HOST_OK":
@@ -1554,47 +2037,69 @@ class MazeBattleApp:
             if not isinstance(pkt, dict):
                 continue
             ptype = pkt.get("type")
-            if ptype == "WELCOME":
-                self._extract_welcome_identity(pkt, self.client)
-            elif ptype == "LOBBY_STATE":
-                self._handle_lobby_state(pkt)
-            elif ptype == "GAME_START":
-                self._handle_game_start(pkt, now)
-            elif ptype == "STATE_UPDATE":
-                self._apply_state_update(pkt, now, initial=False)
-            elif ptype == "GAME_OVER":
-                self.game_over_data = pkt
-                self._esc_confirm_until = 0.0
-                self._reset_move_prediction()
-                self._gd_pulse_paths.clear()
-                self._clear_held_inputs()
-                self._clear_gd_damage_indicators()
-                self._close_gd_tutorial(restore_smooth=False)
-                self._gd_tutorial_auto_ran_match = False
-                gm = pkt.get("gamemode", self.gamemode)
-                board = pkt.get("leaderboard") or []
-                if gm == protocol.MODE_GROUND:
-                    won = str(pkt.get("winner", "")).upper() == "ALLY"
-                    self.sfx.play("win" if won else "defeat")
-                else:
-                    won = any(
-                        isinstance(row, dict)
-                        and int(row.get("rank", 99)) == 1
-                        and row.get("player_id") == self.local_player_id
-                        and (gm == protocol.MODE_TILES or bool(row.get("escaped")))
-                        for row in board
-                    )
-                    self.sfx.play("win" if won else "game_over")
-                self.screen = "LEADERBOARD"
-                self.focused_id = "btn_back_lobby" if self.is_host else "btn_leave_end"
-            elif ptype == "ERROR":
-                err = pkt.get("error") if isinstance(pkt.get("error"), dict) else {}
-                msg = err.get("message") or pkt.get("message") or "Server error."
-                self._show_toast(str(msg))
-            elif ptype == "DISCONNECTED":
-                reason = pkt.get("reason") or "Connection closed by host."
-                self._leave_room(f"Disconnected: {reason}")
-                return
+            try:
+                if ptype == "WELCOME":
+                    self._extract_welcome_identity(pkt, self.client)
+                elif ptype == "LOBBY_STATE":
+                    self._handle_lobby_state(pkt)
+                elif ptype == "GAME_START":
+                    self._handle_game_start(pkt, now)
+                elif ptype == "STATE_UPDATE":
+                    self._apply_state_update(pkt, now, initial=False)
+                elif ptype == "GAME_OVER":
+                    if self.gamemode in (protocol.MODE_GROUND, protocol.MODE_TILES):
+                        end_sec = float(pkt.get("duration_sec") or 0.0)
+                        if end_sec <= 0.0 and self.elapsed_ms > 0:
+                            end_sec = self.elapsed_ms / 1000.0
+                        elif end_sec <= 0.0 and self._tl_match_start_at > 0.0:
+                            end_sec = max(0.0, now - self._tl_match_start_at)
+                        self._record_timelapse_snapshot(end_sec, now, is_flood=False)
+                        self._append_victory_flood_frames(pkt, end_sec)
+                    if isinstance(pkt.get("lobby"), dict):
+                        self._cached_postgame_lobby = dict(pkt["lobby"])
+                    self.game_over_data = pkt
+                    self._active_match_id = 0
+                    self._esc_confirm_until = 0.0
+                    self._reset_move_prediction()
+                    self._gd_pulse_paths.clear()
+                    self._clear_held_inputs()
+                    self._clear_gd_damage_indicators()
+                    self._close_gd_tutorial(restore_smooth=False)
+                    self._gd_tutorial_auto_ran_match = False
+                    self._tl_page = 0
+                    self._tl_playing = True
+                    self._tl_speed = TIMELAPSE_DEFAULT_SPEED
+                    self._tl_show_walls = True
+                    self._tl_cursor = 0.0
+                    self._tl_last_tick_at = None
+                    self._tl_cached_key = None
+                    self._tl_cached_surf = None
+                    gm = pkt.get("gamemode", self.gamemode)
+                    board = pkt.get("leaderboard") or []
+                    if gm == protocol.MODE_GROUND:
+                        won = str(pkt.get("winner", "")).upper() == "ALLY"
+                        self.sfx.play("win" if won else "defeat")
+                    else:
+                        won = any(
+                            isinstance(row, dict)
+                            and int(row.get("rank", 99)) == 1
+                            and row.get("player_id") == self.local_player_id
+                            and (gm == protocol.MODE_TILES or bool(row.get("escaped")))
+                            for row in board
+                        )
+                        self.sfx.play("win" if won else "game_over")
+                    self.screen = "LEADERBOARD"
+                    self.focused_id = "btn_back_lobby"
+                elif ptype == "ERROR":
+                    err = pkt.get("error") if isinstance(pkt.get("error"), dict) else {}
+                    msg = err.get("message") or pkt.get("message") or "Server error."
+                    self._show_toast(str(msg))
+                elif ptype == "DISCONNECTED":
+                    reason = pkt.get("reason") or "Connection closed by host."
+                    self._leave_room(f"Disconnected: {reason}")
+                    return
+            except Exception as exc:
+                self._log_nonfatal_fault(f"PACKET:{ptype}", exc, now)
 
     def _handle_lobby_state(self, pkt: dict[str, Any]) -> None:
         if isinstance(pkt.get("room_code"), str):
@@ -1619,22 +2124,192 @@ class MazeBattleApp:
         self.is_host = self.host is not None or any(
             p.get("player_id") == self.local_player_id and p.get("is_host") for p in self.lobby_players
         )
+        if self.screen == "LEADERBOARD":
+            self._cached_postgame_lobby = dict(pkt)
+            return
         if self.screen != "LOBBY":
-            self._clear_held_inputs()
-            self._clear_gd_damage_indicators()
-            if self.screen == "GAME":
-                self._esc_confirm_until = 0.0
-                self._reset_move_prediction()
-                self._countdown_end_at = 0.0
-                self._go_flash_until = 0.0
-                self._you_callout_fade_end = 0.0
-                self._lb_anim_state.clear()
-                self._lb_last_render_t = None
-                self._reset_gd_state()
+            self._cached_postgame_lobby = None
+            self._reset_match_state_for_lobby()
             self.screen = "LOBBY"
             self.focused_id = "btn_copy_code"
 
+    def _reset_match_state_for_lobby(self) -> None:
+        self._clear_held_inputs()
+        self._clear_gd_damage_indicators()
+        self._active_match_id = 0
+        self._esc_confirm_until = 0.0
+        self._reset_move_prediction()
+        self._countdown_end_at = 0.0
+        self._go_flash_until = 0.0
+        self._you_callout_fade_end = 0.0
+        self._lb_anim_state.clear()
+        self._lb_last_render_t = None
+        self._reset_gd_state()
+        self._reset_timelapse()
+        self.walls = []
+        self.painted.clear()
+        self.fruits = []
+        self.game_players = []
+        self.fruit_spawn_anims.clear()
+        self.fruit_collect_anims.clear()
+        self._painted_dirty_queue.clear()
+        self._invalidate_render_caches()
+
+    def _record_timelapse_snapshot(self, elapsed_sec: float, now: float, is_flood: bool = False) -> None:
+        if self.gamemode not in (protocol.MODE_GROUND, protocol.MODE_TILES):
+            return
+        self._tl_last_snap_at = float(now)
+        n = max(1, int(self.grid_size))
+        if self.gamemode == protocol.MODE_GROUND:
+            pois_snap: list[tuple[int, int, str, int]] = []
+            for p in self.gd_pois:
+                if not isinstance(p, dict):
+                    continue
+                rad = (
+                    max(0, int(p["radius"]))
+                    if "radius" in p
+                    else (max(0, int(p["span"]) // 2) if "span" in p else (2 if p.get("is_center") else 1))
+                )
+                pois_snap.append((int(p.get("x", 0)), int(p.get("y", 0)), str(p.get("owner", "NEUTRAL")).upper(), rad))
+            self._tl_frames.append({
+                "t": max(0.0, float(elapsed_sec)),
+                "is_flood": bool(is_flood),
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": n,
+                "ally": frozenset(self.gd_ally_tiles),
+                "enemy": frozenset(self.gd_enemy_tiles),
+                "pois": pois_snap,
+            })
+        else:
+            self._tl_frames.append({
+                "t": max(0.0, float(elapsed_sec)),
+                "is_flood": bool(is_flood),
+                "gamemode": protocol.MODE_TILES,
+                "grid_size": n,
+                "painted": dict(self.painted),
+            })
+
+    def _append_victory_flood_frames(self, pkt: dict[str, Any], end_sec: float) -> None:
+        """Append 16 progressive multi-source BFS wave frames filling remaining tiles with victor color."""
+        if not self._tl_frames or self.gamemode not in (protocol.MODE_GROUND, protocol.MODE_TILES):
+            return
+        reason = str(pkt.get("reason", "")).strip().upper()
+        if any(tok in reason for tok in ("ABORT", "LEFT", "DISCONNECT")):
+            return
+
+        n = max(1, int(self._tl_grid_size or self.grid_size))
+        walls = self._tl_walls if self._tl_walls else self.walls
+        base_frame = self._tl_frames[-1]
+
+        def _can_pass(x0: int, y0: int, d_name: str) -> bool:
+            dx, dy = protocol.DIRECTIONS[d_name]
+            nx, ny = x0 + dx, y0 + dy
+            if not (0 <= nx < n and 0 <= ny < n):
+                return False
+            bit = protocol.DIR_WALL_BITS[d_name]
+            if 0 <= y0 < len(walls) and 0 <= x0 < len(walls[y0]):
+                return (walls[y0][x0] & bit) == 0
+            return True
+
+        def _bfs_distances(seeds: set[tuple[int, int]], targets: set[tuple[int, int]]) -> list[tuple[int, int]]:
+            if not targets:
+                return []
+            dist: dict[tuple[int, int], int] = {}
+            q: deque[tuple[int, int]] = deque()
+            start_seeds = seeds if seeds else {(n // 2, n // 2)}
+            for s in start_seeds:
+                if 0 <= s[0] < n and 0 <= s[1] < n and s not in dist:
+                    dist[s] = 0
+                    q.append(s)
+            while q:
+                cx, cy = q.popleft()
+                cd = dist[(cx, cy)]
+                for d_name, (dx, dy) in protocol.DIRECTIONS.items():
+                    if not _can_pass(cx, cy, d_name):
+                        continue
+                    nb = (cx + dx, cy + dy)
+                    if nb not in dist:
+                        dist[nb] = cd + 1
+                        q.append(nb)
+            max_d = max(dist.values(), default=0) + 1
+            ordered = sorted(
+                targets,
+                key=lambda pt: (dist.get(pt, max_d + abs(pt[0] - n // 2) + abs(pt[1] - n // 2)), pt[1], pt[0]),
+            )
+            return ordered
+
+        if self.gamemode == protocol.MODE_GROUND:
+            winner_raw = str(pkt.get("winner", "")).strip().upper()
+            if winner_raw == "ALLY" or reason == "ALLY_VICTORY":
+                victor = "ALLY"
+            elif winner_raw == "ENEMY" or reason in ("ENEMY_VICTORY", "SQUAD_WIPED"):
+                victor = "ENEMY"
+            else:
+                return
+
+            cur_ally = set(base_frame.get("ally") or ())
+            cur_enemy = set(base_frame.get("enemy") or ())
+            base_pois = list(base_frame.get("pois") or ())
+            seeds = set(cur_ally if victor == "ALLY" else cur_enemy)
+            for px, py, owner, rad in base_pois:
+                if owner == victor:
+                    for dy_p in range(-rad, rad + 1):
+                        for dx_p in range(-rad, rad + 1):
+                            if 0 <= px + dx_p < n and 0 <= py + dy_p < n:
+                                seeds.add((px + dx_p, py + dy_p))
+            all_cells = {(x, y) for y in range(n) for x in range(n)}
+            targets = all_cells - (cur_ally if victor == "ALLY" else cur_enemy)
+            ordered = _bfs_distances(seeds, targets)
+            total_t = len(ordered)
+            for step in range(1, TIMELAPSE_FLOOD_FRAMES + 1):
+                take = total_t if step == TIMELAPSE_FLOOD_FRAMES else int(round(total_t * (step / float(TIMELAPSE_FLOOD_FRAMES))))
+                batch = set(ordered[:take])
+                if victor == "ALLY":
+                    next_ally = cur_ally | batch
+                    next_enemy = cur_enemy - batch
+                else:
+                    next_enemy = cur_enemy | batch
+                    next_ally = cur_ally - batch
+                next_pois = [
+                    (px, py, victor if step == TIMELAPSE_FLOOD_FRAMES else owner, rad)
+                    for (px, py, owner, rad) in base_pois
+                ]
+                self._tl_frames.append({
+                    "t": end_sec + step * 0.15,
+                    "is_flood": True,
+                    "gamemode": protocol.MODE_GROUND,
+                    "grid_size": n,
+                    "ally": frozenset(next_ally),
+                    "enemy": frozenset(next_enemy),
+                    "pois": next_pois,
+                })
+        else:
+            board = pkt.get("leaderboard") or []
+            winner_row = next((r for r in board if isinstance(r, dict) and int(r.get("rank", 99)) == 1), None)
+            if winner_row is None:
+                return
+            victor_slot = int(winner_row.get("slot", 0))
+            cur_painted = dict(base_frame.get("painted") or {})
+            seeds = {pos for pos, sl in cur_painted.items() if int(sl) == victor_slot}
+            all_cells = {(x, y) for y in range(n) for x in range(n)}
+            dark_targets = all_cells - set(cur_painted.keys())
+            ordered = _bfs_distances(seeds, dark_targets)
+            total_t = len(ordered)
+            for step in range(1, TIMELAPSE_FLOOD_FRAMES + 1):
+                take = total_t if step == TIMELAPSE_FLOOD_FRAMES else int(round(total_t * (step / float(TIMELAPSE_FLOOD_FRAMES))))
+                next_painted = dict(cur_painted)
+                for pt in ordered[:take]:
+                    next_painted[pt] = victor_slot
+                self._tl_frames.append({
+                    "t": end_sec + step * 0.15,
+                    "is_flood": True,
+                    "gamemode": protocol.MODE_TILES,
+                    "grid_size": n,
+                    "painted": next_painted,
+                })
+
     def _handle_game_start(self, pkt: dict[str, Any], now: float) -> None:
+        self._active_match_id = int(pkt.get("match_id", 0) or 0)
         self.gamemode = pkt.get("gamemode", protocol.MODE_TILES)
         self.grid_size = int(pkt.get("grid_size", 25))
         self.walls = pkt.get("walls", [])
@@ -1668,6 +2343,12 @@ class MazeBattleApp:
         self._lb_last_render_t = None
         self._clear_held_inputs()
         self._reset_gd_state()
+        self._reset_timelapse()
+        self._cached_postgame_lobby = None
+        self._tl_walls = [list(r) for r in self.walls]
+        self._tl_grid_size = self.grid_size
+        self._tl_gamemode = self.gamemode
+        self._tl_match_start_at = now
         self._sync_camera_from_settings(reset_live=True)
 
         if self.gamemode == protocol.MODE_GROUND:
@@ -1695,18 +2376,28 @@ class MazeBattleApp:
             self._last_countdown_int = None
             self._countdown_go_played = True
 
+        self.screen = "GAME"
+        self.focused_id = None
         state = pkt.get("state")
         if isinstance(state, dict):
             self._apply_state_update(state, now, initial=True)
         for f in self.fruits:
             self.fruit_spawn_anims[(int(f["x"]), int(f["y"]))] = now
+        self._record_timelapse_snapshot(0.0, now, is_flood=False)
 
-        self.screen = "GAME"
-        self.focused_id = None
         if cd <= 0.0:
             self.sfx.play("game_start")
 
     def _apply_state_update(self, pkt: dict[str, Any], now: float, initial: bool = False) -> None:
+        if not initial and self.screen != "GAME":
+            return
+        raw_mid = pkt.get("match_id")
+        if raw_mid is not None and self._active_match_id > 0:
+            try:
+                if int(raw_mid) != self._active_match_id:
+                    return
+            except (TypeError, ValueError):
+                return
         sseq = int(pkt.get("state_seq", 0) or 0)
         if sseq > 0:
             if sseq <= self._last_state_seq:
@@ -1896,6 +2587,13 @@ class MazeBattleApp:
                 self.fruit_spawn_anims[coord] = now
             for coord in prev_fruit_coords - new_coords - collected_this_tick:
                 self.fruit_collect_anims.append((coord[0], coord[1], now, protocol.FRUIT_RGB))
+            if (
+                self.gamemode in (protocol.MODE_GROUND, protocol.MODE_TILES)
+                and now >= self._countdown_end_at
+                and (now - self._tl_last_snap_at) >= TIMELAPSE_SNAPSHOT_INTERVAL_SEC
+            ):
+                snap_t = (self.elapsed_ms / 1000.0) if self.elapsed_ms > 0 else max(0.0, now - self._tl_match_start_at)
+                self._record_timelapse_snapshot(snap_t, now, is_flood=False)
 
     def _gd_unit_render_pos(self, m: dict[str, Any], now: float) -> tuple[float, float]:
         dur = float(m.get("dur", 0.0))
@@ -2661,10 +3359,18 @@ class MazeBattleApp:
             if event.type == pygame.VIDEORESIZE:
                 if self._is_fullscreen:
                     continue
-                self.win_w = max(840, event.w)
-                self.win_h = max(640, event.h)
+                new_w = max(840, int(event.w))
+                new_h = max(640, int(event.h))
+                try:
+                    surf = pygame.display.set_mode((new_w, new_h), pygame.RESIZABLE)
+                except pygame.error as exc:
+                    self._log_nonfatal_fault("VIDEORESIZE", exc, now)
+                    continue
+                sw, sh = surf.get_size()
+                self.surface = surf
+                self.win_w = max(840, sw) if sw > 0 else new_w
+                self.win_h = max(640, sh) if sh > 0 else new_h
                 self._windowed_size = (self.win_w, self.win_h)
-                self.surface = pygame.display.set_mode((self.win_w, self.win_h), pygame.RESIZABLE)
                 self._apply_win32_hwnd_icon()
                 self._invalidate_render_caches()
             elif event.type == pygame.MOUSEMOTION:
@@ -2674,6 +3380,8 @@ class MazeBattleApp:
                         self._apply_settings_slider_at(self._settings_dragging_slider, event.pos[0])
                 elif self.screen == "LOBBY" and self._lobby_settings_dragging_sb:
                     self._update_lobby_scrollbar_drag(event.pos[1])
+                elif self.screen == "LEADERBOARD" and self._tl_page == 1 and self._tl_dragging_scrub:
+                    self._scrub_timelapse_at(event.pos[0])
                 else:
                     self._handle_mouse_motion(event.pos, now)
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -2741,6 +3449,7 @@ class MazeBattleApp:
             self._lmb_shoot_held = False
             self._settings_dragging_slider = None
             self._lobby_settings_dragging_sb = False
+            self._tl_dragging_scrub = False
 
     def _handle_keyup(self, event: pygame.event.Event) -> None:
         if event.key in self._held_move_keys:
@@ -2837,6 +3546,13 @@ class MazeBattleApp:
                 self._lobby_settings_dragging_sb = True
                 self._lobby_settings_drag_offset = self._lobby_settings_sb_thumb_rect.height // 2
                 self._update_lobby_scrollbar_drag(pos[1])
+                return
+
+        if self.screen == "LEADERBOARD" and self._tl_page == 1 and self._tl_scrub_rect.width > 0:
+            if self._tl_scrub_rect.inflate(4, 12).collidepoint(pos):
+                self._tl_dragging_scrub = True
+                self._tl_playing = False
+                self._scrub_timelapse_at(pos[0])
                 return
 
         if self._gd_tutorial_active and self._last_gd_tutorial_card_rect.collidepoint(pos):
@@ -3013,6 +3729,16 @@ class MazeBattleApp:
             if not ctrl_held and event.unicode:
                 self._feed_secret_char(event.unicode)
             return
+
+        if self.screen == "LEADERBOARD" and not self._settings_open:
+            if self._has_timelapse() and event.key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_TAB):
+                self.sfx.play("button")
+                self._set_timelapse_page(1 if self._tl_page == 0 else 0, now)
+                return
+            if self._tl_page == 1 and event.key == pygame.K_SPACE:
+                self.sfx.play("button")
+                self._toggle_timelapse_play(now)
+                return
 
         if event.key == pygame.K_TAB:
             self._cycle_focus(backwards=bool(mods & pygame.KMOD_SHIFT))
@@ -3642,7 +4368,7 @@ class MazeBattleApp:
             self.controls.clear()
             self._render_settings_modal(now)
 
-        # Transient toast notification overlay (errors / settings messages)
+        # Transient toast notification overlay (errors / settings / saved GIF messages)
         if self.status_toast and now < self.status_toast_until:
             eff_sz = self._scaled_font_size(13)
             font = self.fonts.get(eff_sz, bold=False)
@@ -3650,14 +4376,16 @@ class MazeBattleApp:
             tw, _ = font.size(msg)
             box_w = min(tw + 32, max(120, self.win_w - 24))
             t_rect = pygame.Rect((self.win_w - box_w) // 2, self.win_h - 46, box_w, 32)
-            pygame.draw.rect(self.surface, (28, 16, 20), t_rect)
-            pygame.draw.rect(self.surface, TEXT_WARN, t_rect, 1)
+            t_col = tuple(_clamp_u8(c) for c in self.status_toast_color)
+            t_bg = (14, 28, 20) if t_col == TEXT_SUCCESS else (28, 16, 20)
+            pygame.draw.rect(self.surface, t_bg, t_rect)
+            pygame.draw.rect(self.surface, t_col, t_rect, 1)
             self._draw_text(
                 msg,
                 t_rect.centerx,
                 t_rect.centery,
                 size=13,
-                color=TEXT_WARN,
+                color=t_col,
                 bold=False,
                 align="midcenter",
                 max_width=t_rect.width - 16,
@@ -5984,7 +6712,8 @@ class MazeBattleApp:
                     xr = max(4, player_r + 2)
                     pygame.draw.line(self.surface, TEXT_ERROR, (cx - xr, cy - xr), (cx + xr, cy + xr), 2)
                     pygame.draw.line(self.surface, TEXT_ERROR, (cx + xr, cy - xr), (cx - xr, cy + xr), 2)
-                    self._draw_text("KO", cx, max(draw_by + 2, cy - player_r - 13), size=10, color=TEXT_ERROR, bold=False, align="center")
+                    rev_prog = max(0.0, float(p.get("revive_progress", 0.0) or 0.0))
+                    self._draw_gd_ko_revive_indicator(cx, cy, player_r, draw_by, rev_prog, now)
                 else:
                     draw_player_shape(
                         self.surface,
@@ -6059,9 +6788,177 @@ class MazeBattleApp:
         # 14b. Damage Hit Flash & Low-HP Creeping Red Vignette (over arena/HUD edges, below tutorial/settings)
         self._render_gd_damage_overlay(me, now)
 
+        # 14c. Shop & [ REVIVE ] Hover Tooltips + 20% Screen Darken (300ms fade-in, below tutorial/settings)
+        self._render_gd_hover_tooltip(now)
+
         # 15. Animated Guided Camera-Zoom Tutorial Overlay (purely local, non-blocking)
         if self._gd_tutorial_active:
             self._render_gd_tutorial_overlay(draw_bx, draw_by, scaled_px, viewport_rect, hud_bottom, n, me, now)
+
+    def _draw_gd_ko_revive_indicator(
+        self,
+        cx: int,
+        cy: int,
+        player_r: int,
+        min_y: int,
+        revive_progress: float,
+        now: float,
+    ) -> None:
+        """Draw either the 3s solid_neon #facc15 (50px) revive bar or REVIVE + 3 pulsing 'v' chevrons."""
+        bar_col = GD_REVIVE_BAR_COLOR
+        if revive_progress > 0.0:
+            frac = max(0.0, min(1.0, float(revive_progress) / GD_TEAMMATE_REVIVE_SEC))
+            bar_w = GD_REVIVE_BAR_WIDTH_PX
+            bar_h = 8
+            bar_x = cx - bar_w // 2
+            bar_y = max(min_y + 16, cy - player_r - 16)
+            # Crisp dark backing pill + REVIVING label above bar
+            lbl_font = self.fonts.get(self._scaled_font_size(9), bold=True)
+            lbl_surf = lbl_font.render("REVIVING", True, bar_col)
+            pill_w = max(bar_w + 6, lbl_surf.get_width() + 8)
+            pill_h = lbl_surf.get_height() + 4
+            pill_rect = pygame.Rect(cx - pill_w // 2, max(min_y + 2, bar_y - pill_h - 2), pill_w, pill_h)
+            pill_ov = pygame.Surface((pill_rect.width, pill_rect.height), pygame.SRCALPHA)
+            pill_ov.fill((8, 10, 16, 220))
+            self.surface.blit(pill_ov, pill_rect.topleft)
+            self.surface.blit(lbl_surf, lbl_surf.get_rect(center=pill_rect.center))
+            # Soft neon outer halo + solid_neon #facc15 fill + crisp white leading edge
+            halo = pygame.Surface((bar_w + 6, bar_h + 6), pygame.SRCALPHA)
+            pygame.draw.rect(halo, (bar_col[0], bar_col[1], bar_col[2], 95), halo.get_rect(), 2)
+            self.surface.blit(halo, (bar_x - 3, bar_y - 3))
+            bar_rect = pygame.Rect(bar_x, bar_y, bar_w, bar_h)
+            pygame.draw.rect(self.surface, (10, 12, 18), bar_rect)
+            inner_w = max(0, bar_w - 2)
+            fill_w = max(1 if frac > 0.0 else 0, int(round(inner_w * frac)))
+            if fill_w > 0:
+                pygame.draw.rect(self.surface, bar_col, pygame.Rect(bar_x + 1, bar_y + 1, fill_w, bar_h - 2))
+                lead_x = bar_x + 1 + max(0, fill_w - 2)
+                pygame.draw.rect(self.surface, BORDER_BRIGHT, pygame.Rect(lead_x, bar_y + 1, min(2, fill_w), bar_h - 2))
+            pygame.draw.rect(self.surface, BORDER_BRIGHT, bar_rect, 1)
+        else:
+            # 3 stacked downward 'v' chevron arrows gently pulsing downward in #facc15 + larger REVIVE text above
+            bottom_tip_y = cy - player_r - 5
+            arrow_depth = 4
+            arrow_half_w = 6
+            arrow_step = 7
+            top_shoulder_y = bottom_tip_y - arrow_depth - 2 * arrow_step
+            rev_font = self.fonts.get(self._scaled_font_size(15), bold=True)
+            rev_surf = rev_font.render("REVIVE", True, bar_col)
+            rev_shadow = rev_font.render("REVIVE", True, (8, 10, 16))
+            rev_rect = rev_surf.get_rect(midbottom=(cx, top_shoulder_y - 4))
+            self.surface.blit(rev_shadow, (rev_rect.x + 1, rev_rect.y + 1))
+            self.surface.blit(rev_surf, rev_rect)
+            for idx_a in range(3):
+                # Traveling wave moving top (0) -> bottom (2), bottom tip points directly at player
+                wave = 0.5 + 0.5 * math.sin(now * 6.5 - idx_a * 1.15)
+                bright = 0.38 + 0.62 * wave
+                col = (
+                    _clamp_u8(bar_col[0] * bright),
+                    _clamp_u8(bar_col[1] * bright),
+                    _clamp_u8(bar_col[2] * bright),
+                )
+                ay = top_shoulder_y + idx_a * arrow_step
+                pygame.draw.line(self.surface, col, (cx - arrow_half_w, ay), (cx, ay + arrow_depth), 2)
+                pygame.draw.line(self.surface, col, (cx, ay + arrow_depth), (cx + arrow_half_w, ay), 2)
+
+    def _render_gd_hover_tooltip(self, now: float) -> None:
+        """Render 20%-dim non-blocking hover tooltip for Shop & [ REVIVE ] buttons (300ms fade-in)."""
+        if self._settings_open or self._gd_tutorial_active or self.screen != "GAME" or self.gamemode != protocol.MODE_GROUND:
+            self._gd_hover_tooltip_cid = None
+            self._gd_hover_tooltip_alpha_t = 0.0
+            self._last_gd_tooltip_rect = pygame.Rect(0, 0, 0, 0)
+            self._last_gd_tooltip_dim_alpha = 0
+            return
+
+        hovered_ctrl: UIControl | None = None
+        for ctrl in reversed(self.controls):
+            if ctrl.cid in GD_HOVER_TOOLTIPS and ctrl.rect.collidepoint(self.mouse_pos):
+                hovered_ctrl = ctrl
+                break
+
+        if hovered_ctrl is None:
+            self._gd_hover_tooltip_cid = None
+            self._gd_hover_tooltip_alpha_t = 0.0
+            self._last_gd_tooltip_rect = pygame.Rect(0, 0, 0, 0)
+            self._last_gd_tooltip_dim_alpha = 0
+            return
+
+        if self._gd_hover_tooltip_cid is None:
+            self._gd_hover_tooltip_started_at = float(now)
+        self._gd_hover_tooltip_cid = hovered_ctrl.cid
+
+        elapsed = max(0.0, float(now) - self._gd_hover_tooltip_started_at)
+        t = 1.0 if GD_TOOLTIP_FADE_SEC <= 0.0 else max(0.0, min(1.0, elapsed / GD_TOOLTIP_FADE_SEC))
+        self._gd_hover_tooltip_alpha_t = t
+        dim_alpha = _clamp_u8(round(GD_TOOLTIP_DIM_ALPHA * t))
+        self._last_gd_tooltip_dim_alpha = dim_alpha
+
+        spec = GD_HOVER_TOOLTIPS[hovered_ctrl.cid]
+        accent = tuple(_clamp_u8(c) for c in spec["accent"])
+
+        # Snapshot hovered button pixels so it stays crisp & bright ABOVE the 20% screen dim layer
+        surf_bounds = self.surface.get_rect()
+        btn_clip = hovered_ctrl.rect.clip(surf_bounds)
+        btn_snap = self.surface.subsurface(btn_clip).copy() if btn_clip.width > 0 and btn_clip.height > 0 else None
+
+        if dim_alpha > 0:
+            dim_ov = pygame.Surface((self.win_w, self.win_h), pygame.SRCALPHA)
+            dim_ov.fill((0, 0, 0, dim_alpha))
+            self.surface.blit(dim_ov, (0, 0))
+
+        if btn_snap is not None:
+            self.surface.blit(btn_snap, btn_clip.topleft)
+            pygame.draw.rect(self.surface, accent, hovered_ctrl.rect, 2)
+
+        # Build crisp Silkscreen retro tooltip card
+        pad = 12
+        card_w = min(312, max(230, self.win_w - 32))
+        title_font = self.fonts.get(self._scaled_font_size(12), bold=True)
+        tag_font = self.fonts.get(self._scaled_font_size(10), bold=True)
+        desc_font = self.fonts.get(self._scaled_font_size(11), bold=False)
+
+        title_s = title_font.render(str(spec["title"]), True, TEXT_PRIMARY)
+        tag_s = tag_font.render(str(spec["tag"]), True, accent)
+        tag_pill_w = tag_s.get_width() + 10
+        tag_pill_h = tag_s.get_height() + 4
+        header_h = max(title_s.get_height(), tag_pill_h) + 6
+
+        desc_lines = self._wrap_text_lines(str(spec["desc"]), desc_font, card_w - pad * 2)
+        line_h = desc_font.get_height() + 4
+        card_h = pad + header_h + 8 + len(desc_lines) * line_h + pad
+
+        bounds = pygame.Rect(12, 12, max(card_w, self.win_w - 24), max(card_h, self.win_h - 24))
+        if hovered_ctrl.cid == "btn_gd_revive":
+            cand = pygame.Rect(hovered_ctrl.rect.right - card_w, hovered_ctrl.rect.bottom + 10, card_w, card_h)
+        else:
+            cand = pygame.Rect(hovered_ctrl.rect.left, hovered_ctrl.rect.top - card_h - 10, card_w, card_h)
+        card_rect = cand.clamp(bounds)
+        if card_rect.colliderect(hovered_ctrl.rect):
+            alt = pygame.Rect(hovered_ctrl.rect.right + 12, hovered_ctrl.rect.top, card_w, card_h).clamp(bounds)
+            if not alt.colliderect(hovered_ctrl.rect):
+                card_rect = alt
+        self._last_gd_tooltip_rect = card_rect
+
+        card_alpha = _clamp_u8(round(255.0 * t))
+        if card_alpha > 0:
+            card_surf = pygame.Surface((card_rect.width, card_rect.height), pygame.SRCALPHA)
+            card_surf.fill((11, 14, 21, 246))
+            pygame.draw.rect(card_surf, (accent[0], accent[1], accent[2], 255), card_surf.get_rect(), 2)
+            # Title + Hotkey/Cost Pill + Divider + Wrapped Description
+            card_surf.blit(title_s, (pad, pad + (header_h - 6 - title_s.get_height()) // 2))
+            pill_r = pygame.Rect(card_rect.width - pad - tag_pill_w, pad, tag_pill_w, tag_pill_h)
+            pygame.draw.rect(card_surf, (accent[0], accent[1], accent[2], 34), pill_r)
+            pygame.draw.rect(card_surf, (accent[0], accent[1], accent[2], 220), pill_r, 1)
+            card_surf.blit(tag_s, tag_s.get_rect(center=pill_r.center))
+            div_y = pad + header_h
+            pygame.draw.line(card_surf, (44, 54, 70, 255), (pad, div_y), (card_rect.width - pad, div_y), 1)
+            dy = div_y + 8
+            for line in desc_lines:
+                ls = desc_font.render(line, True, (206, 216, 232))
+                card_surf.blit(ls, (pad, dy))
+                dy += line_h
+            card_surf.set_alpha(card_alpha)
+            self.surface.blit(card_surf, card_rect.topleft)
 
     def _compute_gd_hit_peak_alpha(self, damage: float) -> float:
         dmg = max(0.0, float(damage))
@@ -6150,11 +7047,17 @@ class MazeBattleApp:
 
         return (self._gd_low_hp_disp_alpha, self._gd_low_hp_disp_spread, self._gd_low_hp_disp_sev)
 
-    def _get_cached_vignette_surface(self, spread_pct: float, tone: str) -> pygame.Surface:
+    def _get_cached_vignette_strips(
+        self,
+        spread_pct: float,
+        opacity: float,
+        tone: str,
+    ) -> tuple[pygame.Surface, pygame.Surface, pygame.Surface, pygame.Surface, int, int]:
         w = max(1, int(self.win_w))
         h = max(1, int(self.win_h))
-        spread_bucket = max(8, min(60, int(round(float(spread_pct) / 4.0) * 4)))
-        key = (w, h, spread_bucket, tone)
+        spread_bucket = max(12, min(52, int(round(float(spread_pct) / 6.0) * 6)))
+        alpha_bucket = max(1, min(16, int(round(max(0.0, min(1.0, float(opacity))) * 16.0))))
+        key = (w, h, spread_bucket, alpha_bucket, tone)
         cached = self._gd_vignette_cache.get(key)
         if cached is not None:
             return cached
@@ -6162,9 +7065,21 @@ class MazeBattleApp:
             oldest_key = next(iter(self._gd_vignette_cache))
             self._gd_vignette_cache.pop(oldest_key, None)
         color = GD_HIT_FLASH_COLOR if tone == "flash" else GD_LOW_HP_CREEP_COLOR
-        surf = build_edge_vignette_surface(w, h, color, float(spread_bucket))
-        self._gd_vignette_cache[key] = surf
-        return surf
+        strips = build_edge_vignette_strips(w, h, color, float(spread_bucket), alpha_bucket / 16.0)
+        self._gd_vignette_cache[key] = strips
+        return strips
+
+    def _blit_vignette_strips(
+        self,
+        strips: tuple[pygame.Surface, pygame.Surface, pygame.Surface, pygame.Surface, int, int],
+    ) -> None:
+        top_s, bot_s, left_s, right_s, bw, bh = strips
+        w = max(1, int(self.win_w))
+        h = max(1, int(self.win_h))
+        self.surface.blit(top_s, (0, 0))
+        self.surface.blit(bot_s, (0, h - bh))
+        self.surface.blit(left_s, (0, 0))
+        self.surface.blit(right_s, (w - bw, 0))
 
     def _render_gd_damage_overlay(self, me: dict[str, Any] | None, now: float) -> None:
         if self.screen != "GAME" or self.gamemode != protocol.MODE_GROUND:
@@ -6177,14 +7092,10 @@ class MazeBattleApp:
         hit_alpha = self._sample_gd_hit_flash_alpha(now)
 
         if creep_alpha > 0.002 and creep_spread > 0.5:
-            creep_surf = self._get_cached_vignette_surface(creep_spread, "creep")
-            creep_surf.set_alpha(_clamp_u8(creep_alpha * 255.0))
-            self.surface.blit(creep_surf, (0, 0))
+            self._blit_vignette_strips(self._get_cached_vignette_strips(creep_spread, creep_alpha, "creep"))
 
         if hit_alpha > 0.002:
-            flash_surf = self._get_cached_vignette_surface(float(GD_HIT_FLASH_SPREAD_PCT), "flash")
-            flash_surf.set_alpha(_clamp_u8(hit_alpha * 255.0))
-            self.surface.blit(flash_surf, (0, 0))
+            self._blit_vignette_strips(self._get_cached_vignette_strips(float(GD_HIT_FLASH_SPREAD_PCT), hit_alpha, "flash"))
 
     def _wrap_text_lines(self, text: str, font: pygame.font.Font, max_width: int) -> list[str]:
         words = text.split(" ")
@@ -6518,7 +7429,9 @@ class MazeBattleApp:
         self._last_gd_medkit_rect = med_rect
         self._last_gd_ally_btn_rect = ally_rect
         self._last_gd_hearts_top = hearts_y
-        coin_y_est = shop_y - (22 if large_hud else 18)
+        coin_font_h = self.fonts.get(self._scaled_font_size(coin_font_sz), bold=False).get_height()
+        coin_y = shop_y - coin_r - (10 if large_hud else 8)
+        coin_text_y = coin_y - coin_r - 6 - coin_font_h
         status_left = hud_x - 4
         status_top = hearts_y - 4
         status_right = max(bar_outer.right + 4, ally_rect.right + 2)
@@ -6530,12 +7443,12 @@ class MazeBattleApp:
             max(16, status_bottom - status_top),
         )
         self._last_gd_shop_hud_rect = med_rect.union(ally_rect)
-        # Keep coins visually inside status spotlight (coins sit just above shop cards)
+        # Keep coins visually inside status spotlight (coins sit cleanly above shop cards)
         coins_block = pygame.Rect(
             med_rect.left - 2,
-            coin_y_est - (32 if large_hud else 26),
+            coin_text_y - 4,
             max(16, ally_rect.right - med_rect.left + 4),
-            (coin_y_est + coin_r + 4) - (coin_y_est - (32 if large_hud else 26)),
+            (coin_y + coin_r + 4) - (coin_text_y - 4),
         )
         self._last_gd_status_hud_rect = self._last_gd_status_hud_rect.union(coins_block)
 
@@ -6595,15 +7508,36 @@ class MazeBattleApp:
 
         self._draw_text("KO" if show_ko else f"{hp_pct}%", bar_outer.centerx, bar_outer.bottom + (6 if large_hud else 5), size=pct_font_sz, color=TEXT_ERROR if show_ko else hp_col, bold=False, align="center")
 
-        # Coins neatly stacked directly above Dual Shop beside the HP bar
+        # Coins neatly stacked directly above Dual Shop beside the HP bar (measured height -> zero overlap!)
         y_coins = int(me.get("yellow_coins", 0)) if me else 0
         r_coins = int(me.get("red_coins", 0)) if me else 0
-        coin_y = shop_y - (22 if large_hud else 18)
-        self._draw_text(str(y_coins), med_rect.centerx, coin_y - (22 if large_hud else 17), size=coin_font_sz, color=TEXT_WARN, bold=False, align="center")
+        coin_txt_max_w = max(32, card_w + shop_gap - 4)
+        y_txt_rect = self._draw_text(
+            str(y_coins),
+            med_rect.centerx,
+            coin_text_y,
+            size=coin_font_sz,
+            color=TEXT_WARN,
+            bold=False,
+            align="center",
+            max_width=coin_txt_max_w,
+        )
         gd_gfx.draw_pixel_coin(self.surface, med_rect.centerx, coin_y, coin_r, "yellow")
+        y_icon_rect = pygame.Rect(med_rect.centerx - coin_r, coin_y - coin_r, coin_r * 2, coin_r * 2)
 
-        self._draw_text(str(r_coins), ally_rect.centerx, coin_y - (22 if large_hud else 17), size=coin_font_sz, color=protocol.FRUIT_RGB, bold=False, align="center")
+        r_txt_rect = self._draw_text(
+            str(r_coins),
+            ally_rect.centerx,
+            coin_text_y,
+            size=coin_font_sz,
+            color=protocol.FRUIT_RGB,
+            bold=False,
+            align="center",
+            max_width=coin_txt_max_w,
+        )
         gd_gfx.draw_pixel_coin(self.surface, ally_rect.centerx, coin_y, coin_r, "red")
+        r_icon_rect = pygame.Rect(ally_rect.centerx - coin_r, coin_y - coin_r, coin_r * 2, coin_r * 2)
+        self._last_gd_coin_rects = (y_txt_rect, y_icon_rect, r_txt_rect, r_icon_rect)
 
         # Dual Shop Cards (Medkit + Reinforcement) positioned right beside the HP bar at bottom-left
         med_cd = max(0.0, float(me.get("medkit_cd", 0.0))) if me else 0.0
@@ -6901,10 +7835,135 @@ class MazeBattleApp:
         self.surface.blit(scaled, scaled.get_rect(center=(cx, cy)))
 
     # ------------------------------------------------------------------
-    # Screen 4: End-Game Leaderboard Screen
+    # Screen 4: Individual 2-Page End-Game Leaderboard & Territory Timelapse
     # ------------------------------------------------------------------
 
+    def _has_timelapse(self) -> bool:
+        return bool(self._tl_frames) and self._tl_gamemode in (protocol.MODE_GROUND, protocol.MODE_TILES)
+
+    def _set_timelapse_page(self, page: int, now: float | None = None) -> None:
+        if page == 1 and not self._has_timelapse():
+            self._tl_page = 0
+            return
+        self._tl_page = 1 if page == 1 else 0
+        self._tl_last_tick_at = time.monotonic() if now is None else float(now)
+        if self._tl_page == 1 and len(self._tl_frames) > 0:
+            if self._tl_cursor >= len(self._tl_frames) - 1:
+                self._tl_cursor = 0.0
+                self._tl_playing = True
+
+    def _toggle_timelapse_play(self, now: float | None = None) -> None:
+        if not self._tl_frames:
+            return
+        if not self._tl_playing and self._tl_cursor >= len(self._tl_frames) - 1:
+            self._tl_cursor = 0.0
+        self._tl_playing = not self._tl_playing
+        self._tl_last_tick_at = time.monotonic() if now is None else float(now)
+
+    def _scrub_timelapse_at(self, mouse_x: int) -> None:
+        if not self._tl_frames or self._tl_scrub_rect.width <= 0:
+            return
+        frac = max(0.0, min(1.0, (mouse_x - self._tl_scrub_rect.left) / float(self._tl_scrub_rect.width)))
+        self._tl_cursor = frac * max(0, len(self._tl_frames) - 1)
+
+    def _start_gif_export(self) -> None:
+        if self._tl_exporting_gif or not self._tl_frames:
+            return
+        self._tl_exporting_gif = True
+        frames_copy = list(self._tl_frames)
+        walls_copy = [list(r) for r in self._tl_walls]
+        speed_val = int(self._tl_speed)
+        show_walls = bool(self._tl_show_walls)
+        show_pois = bool(self._tl_show_pois)
+        ts_str = datetime.now().strftime("%Y%m%d-%H%M%S")
+        out_path = self._timelapse_dir / f"maze-battle-timelapse-{ts_str}-{speed_val}x.gif"
+
+        def _worker() -> None:
+            try:
+                saved = export_timelapse_gif(
+                    out_path=out_path,
+                    frames=frames_copy,
+                    walls=walls_copy,
+                    speed=float(speed_val),
+                    show_walls=show_walls,
+                    show_pois=show_pois,
+                    show_bar=True,
+                    size=TIMELAPSE_GIF_SIZE,
+                )
+                self._worker_queue.put((0, "GIF_OK", str(saved)))
+            except Exception as exc:
+                self._worker_queue.put((0, "GIF_ERR", str(exc)))
+
+        threading.Thread(target=_worker, daemon=True, name="maze-gif-export").start()
+
+    def _render_timelapse_map_surface(self, frame_idx: int, board_px: int) -> pygame.Surface:
+        key = (frame_idx, board_px, self._tl_show_walls, self._tl_show_pois, len(self._tl_frames))
+        if self._tl_cached_key == key and self._tl_cached_surf is not None:
+            return self._tl_cached_surf
+
+        frame = self._tl_frames[frame_idx]
+        n = max(1, int(frame.get("grid_size", self._tl_grid_size or 25)))
+        gm = str(frame.get("gamemode", self._tl_gamemode))
+        surf = pygame.Surface((board_px, board_px))
+        surf.fill(FLOOR_BG)
+        edges = [round(i * board_px / n) for i in range(n + 1)]
+
+        if gm == protocol.MODE_GROUND:
+            for tx, ty in frame.get("ally") or ():
+                if 0 <= tx < n and 0 <= ty < n:
+                    pygame.draw.rect(
+                        surf,
+                        gd_gfx.GD_ALLY_TILE_RGB,
+                        pygame.Rect(edges[tx], edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]),
+                    )
+            for tx, ty in frame.get("enemy") or ():
+                if 0 <= tx < n and 0 <= ty < n:
+                    pygame.draw.rect(
+                        surf,
+                        gd_gfx.GD_ENEMY_GREEN_BASE,
+                        pygame.Rect(edges[tx], edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]),
+                    )
+        else:
+            for (tx, ty), slot in (frame.get("painted") or {}).items():
+                if 0 <= tx < n and 0 <= ty < n:
+                    col = slot_info(int(slot))["rgb"]
+                    pygame.draw.rect(
+                        surf,
+                        col,
+                        pygame.Rect(edges[tx], edges[ty], edges[tx + 1] - edges[tx], edges[ty + 1] - edges[ty]),
+                    )
+
+        if self._tl_show_walls and self._tl_walls:
+            wall_surf = build_wall_surface(self._tl_walls, n, board_px)
+            surf.blit(wall_surf, (0, 0))
+        else:
+            pygame.draw.rect(surf, BORDER_DEFAULT, pygame.Rect(0, 0, board_px, board_px), 2)
+
+        if gm == protocol.MODE_GROUND and self._tl_show_pois:
+            for px, py, owner, rad in frame.get("pois") or ():
+                ox0 = edges[max(0, px - rad)]
+                oy0 = edges[max(0, py - rad)]
+                ox1 = edges[min(n, px + rad + 1)]
+                oy1 = edges[min(n, py + rad + 1)]
+                pcol = gd_gfx.GD_ALLY_OUTLINE if owner == "ALLY" else (gd_gfx.GD_ENEMY_OUTLINE if owner == "ENEMY" else gd_gfx.GD_NEUTRAL_FLAG)
+                pygame.draw.rect(surf, pcol, pygame.Rect(ox0, oy0, max(2, ox1 - ox0), max(2, oy1 - oy0)), 2)
+                if 0 <= px < n and 0 <= py < n:
+                    fcx = (edges[px] + edges[px + 1]) // 2
+                    fcy = (edges[py] + edges[py + 1]) // 2
+                    fr = max(3, min(8, (edges[px + 1] - edges[px]) // 3))
+                    pygame.draw.line(surf, WALL_WHITE, (fcx - fr // 2, fcy - fr), (fcx - fr // 2, fcy + fr), 2)
+                    pygame.draw.polygon(surf, pcol, [(fcx - fr // 2 + 1, fcy - fr), (fcx + fr, fcy - fr // 3), (fcx - fr // 2 + 1, fcy + fr // 3)])
+
+        self._tl_cached_key = key
+        self._tl_cached_surf = surf
+        return surf
+
     def _render_leaderboard(self, now: float) -> None:
+        if self._tl_page == 1 and self._has_timelapse():
+            self._render_leaderboard_timelapse(now)
+            return
+        self._tl_page = 0
+
         self._draw_top_bar("MATCH RESULTS")
         data = self.game_over_data or {}
         gm = data.get("gamemode", self.gamemode)
@@ -6930,7 +7989,7 @@ class MazeBattleApp:
 
         table_w = min(920, self.win_w - 64)
         table_x = cx - table_w // 2
-        table_h = max(320, self.win_h - 238)
+        table_h = max(300, self.win_h - 238)
         table_rect = pygame.Rect(table_x, 150, table_w, table_h)
         self._draw_panel(table_rect, panel_title)
 
@@ -6971,7 +8030,6 @@ class MazeBattleApp:
                 self._draw_text(str(int(entry.get("pois_captured", 0))), c_bases, r_rect.centery, size=fsz, color=TEXT_SUCCESS, bold=True, align="midright")
                 self._draw_text(str(int(entry.get("revives", 0))), c_rev, r_rect.centery, size=fsz, color=protocol.FRUIT_RGB, bold=True, align="midright")
         elif len(entries) > 5 and table_rect.height < len(entries) * 46 + 64:
-            # Compact 2-column grid for small window heights with 6..9 players
             cols = 2
             rows_per_col = (len(entries) + 1) // 2
             gap_x, gap_y = 12, 8
@@ -7001,30 +8059,249 @@ class MazeBattleApp:
                 r_rect = pygame.Rect(table_rect.x + 18, ry, table_rect.width - 36, row_h)
                 self._draw_leaderboard_row(r_rect, entry, idx, gm, compact=False)
 
-        # Bottom Actions
+        # Page 1 Bottom Actions: [ LEAVE ROOM ] | [ VIEW TERRITORY TIMELAPSE -> ] (button only!) | [ RETURN TO LOBBY ]
         by = self.win_h - 68
+        leave_w = 186 if table_w < 840 else 204
+        ret_w = 224 if table_w < 840 else 248
         self._add_button(
             "btn_leave_end",
-            pygame.Rect(table_x, by, 210, 46),
+            pygame.Rect(table_x, by, leave_w, 46),
             "[ LEAVE ROOM ]",
             self._leave_room,
             accent=TEXT_ERROR,
-            font_size=15,
+            font_size=14 if table_w < 840 else 15,
         )
-        if self.is_host:
+        if self._has_timelapse():
+            tl_lbl = "[ VIEW TERRITORY TIMELAPSE -> ]"
+            tl_fsz = 12 if table_w < 840 else 13
+            max_mid_w = max(180, table_w - leave_w - ret_w - 24)
+            tl_w = min(max_mid_w, self._measure_btn_width(tl_lbl, tl_fsz, min_w=240))
+            tl_x = table_x + leave_w + (table_w - leave_w - ret_w - tl_w) // 2
             self._add_button(
-                "btn_back_lobby",
-                pygame.Rect(table_x + table_w - 260, by, 260, 46),
-                "[ BACK TO LOBBY ]",
-                self._on_click_return_lobby,
-                accent=TEXT_SUCCESS,
-                font_size=16,
+                "btn_view_timelapse",
+                pygame.Rect(tl_x, by, tl_w, 46),
+                tl_lbl,
+                lambda t=now: self._set_timelapse_page(1, t),
+                accent=TEXT_ACCENT,
+                font_size=tl_fsz,
             )
+        self._add_button(
+            "btn_back_lobby",
+            pygame.Rect(table_x + table_w - ret_w, by, ret_w, 46),
+            "[ RETURN TO LOBBY ]",
+            self._on_click_return_lobby,
+            accent=TEXT_SUCCESS,
+            font_size=14 if table_w < 840 else 15,
+        )
+
+    def _render_leaderboard_timelapse(self, now: float) -> None:
+        self._draw_top_bar("TERRITORY TIMELAPSE")
+        total_frames = len(self._tl_frames)
+        if total_frames <= 0:
+            self._tl_page = 0
+            return
+
+        # Advance playback smoothly according to selected speed (1x..20x; default 5x)
+        if self._tl_last_tick_at is None:
+            dt = 0.0
         else:
-            wait_r = pygame.Rect(table_x + table_w - 300, by, 300, 46)
-            pygame.draw.rect(self.surface, BG_PANEL, wait_r)
-            pygame.draw.rect(self.surface, BORDER_DIM, wait_r, 1)
-            self._draw_text("WAITING FOR HOST...", wait_r.centerx, wait_r.centery, size=14, color=TEXT_MUTED, align="midcenter")
+            dt = max(0.0, min(0.1, float(now) - self._tl_last_tick_at))
+        self._tl_last_tick_at = float(now)
+        if self._tl_playing and not self._tl_dragging_scrub and total_frames > 1:
+            cur_idx_pre = max(0, min(total_frames - 1, int(self._tl_cursor)))
+            is_flood_cur = bool(self._tl_frames[cur_idx_pre].get("is_flood"))
+            rate_fps = max(8.0, float(self._tl_speed) * 2.2) if is_flood_cur else float(self._tl_speed)
+            self._tl_cursor += dt * rate_fps
+            if self._tl_cursor >= total_frames - 1:
+                self._tl_cursor = float(total_frames - 1)
+                self._tl_playing = False
+
+        frame_idx = max(0, min(total_frames - 1, int(round(self._tl_cursor))))
+        frame = self._tl_frames[frame_idx]
+        is_flood = bool(frame.get("is_flood"))
+        gm = str(frame.get("gamemode", self._tl_gamemode))
+        n = max(1, int(frame.get("grid_size", self._tl_grid_size or 25)))
+        total_tiles = max(1, n * n)
+
+        cx = self.win_w // 2
+        panel_w = min(920, self.win_w - 48)
+        panel_x = cx - panel_w // 2
+
+        # Top telemetry strip: MM:SS clock + VICTORY SWEEP badge + Territory % stacked bar
+        top_y = 62
+        strip_h = 34
+        strip_r = pygame.Rect(panel_x, top_y, panel_w, strip_h)
+        pygame.draw.rect(self.surface, BG_PANEL, strip_r)
+        pygame.draw.rect(self.surface, BORDER_DIM, strip_r, 1)
+
+        t_sec = max(0, int(round(float(frame.get("t", 0.0)))))
+        clock_txt = f"{t_sec // 60:02d}:{t_sec % 60:02d}"
+        self._draw_text(clock_txt, strip_r.x + 12, strip_r.centery, size=14, color=TEXT_PRIMARY, bold=True, align="midleft")
+
+        bar_left = strip_r.x + 88
+        if is_flood:
+            badge_r = pygame.Rect(bar_left, strip_r.y + 5, 136, 24)
+            pygame.draw.rect(self.surface, (36, 28, 10), badge_r)
+            pygame.draw.rect(self.surface, TEXT_WARN, badge_r, 1)
+            self._draw_text("VICTORY SWEEP", badge_r.centerx, badge_r.centery, size=10, color=TEXT_WARN, bold=True, align="midcenter")
+            bar_left = badge_r.right + 10
+
+        pct_right_w = 196 if gm == protocol.MODE_GROUND else 120
+        bar_rect = pygame.Rect(bar_left, strip_r.y + 9, max(80, strip_r.right - pct_right_w - bar_left - 10), 16)
+        pygame.draw.rect(self.surface, FLOOR_BG, bar_rect)
+        if gm == protocol.MODE_GROUND:
+            ally_cnt = len(frame.get("ally") or ())
+            enemy_cnt = len(frame.get("enemy") or ())
+            ally_pct = (ally_cnt * 100.0) / total_tiles
+            enemy_pct = (enemy_cnt * 100.0) / total_tiles
+            aw = int(round(bar_rect.width * (ally_cnt / total_tiles)))
+            ew = int(round(bar_rect.width * (enemy_cnt / total_tiles)))
+            if aw > 0:
+                pygame.draw.rect(self.surface, TEXT_ACCENT, pygame.Rect(bar_rect.x, bar_rect.y, min(bar_rect.width, aw), bar_rect.height))
+            if ew > 0:
+                ex0 = max(bar_rect.x + aw, bar_rect.right - ew)
+                pygame.draw.rect(self.surface, gd_gfx.GD_ENEMY_OUTLINE, pygame.Rect(ex0, bar_rect.y, max(0, bar_rect.right - ex0), bar_rect.height))
+            pct_str = f"A {ally_pct:.0f}% | E {enemy_pct:.0f}%"
+            pct_col = TEXT_ACCENT if ally_pct >= enemy_pct else gd_gfx.GD_ENEMY_OUTLINE
+        else:
+            painted_map = frame.get("painted") or {}
+            counts: dict[int, int] = {}
+            for sl in painted_map.values():
+                s_i = int(sl) % 9
+                counts[s_i] = counts.get(s_i, 0) + 1
+            cur_x = bar_rect.x
+            for s_i, cnt in sorted(counts.items(), key=lambda kv: -kv[1]):
+                sw = int(round(bar_rect.width * (cnt / total_tiles)))
+                if sw > 0 and cur_x < bar_rect.right:
+                    pygame.draw.rect(self.surface, slot_info(s_i)["rgb"], pygame.Rect(cur_x, bar_rect.y, min(bar_rect.right - cur_x, sw), bar_rect.height))
+                    cur_x += sw
+            cov_pct = (len(painted_map) * 100.0) / total_tiles
+            pct_str = f"{cov_pct:.0f}% PAINTED"
+            pct_col = TEXT_WARN
+        pygame.draw.rect(self.surface, BORDER_DEFAULT, bar_rect, 1)
+        self._draw_text(pct_str, strip_r.right - 10, strip_r.centery, size=11, color=pct_col, bold=True, align="midright")
+
+        # Bottom controls & hint geometry so the animated map fits cleanly at 840x640 and 1120x820+
+        hint_y = self.win_h - 18
+        nav_y = self.win_h - 74
+        scrub_y = nav_y - 24
+        ctrl_y = scrub_y - 40
+        map_top = strip_r.bottom + 10
+        map_avail_h = max(160, ctrl_y - 10 - map_top)
+        board_px = min(panel_w, map_avail_h)
+        bx = cx - board_px // 2
+        by = map_top + max(0, (map_avail_h - board_px) // 2)
+
+        map_surf = self._render_timelapse_map_surface(frame_idx, board_px)
+        self.surface.blit(map_surf, (bx, by))
+
+        # Playback / Speed / Walls / GIF Controls Row
+        compact = panel_w < 820
+        ctrl_h = 32
+        gap = 6
+        play_w = 88 if compact else 100
+        spd_w = 36 if compact else 42
+        walls_w = 114 if compact else 128
+        gif_w = 148 if compact else 166
+        total_ctrl_w = play_w + gap + len(TIMELAPSE_SPEEDS) * (spd_w + 4) + gap + walls_w + gap + gif_w
+        cx_btn = max(panel_x, cx - total_ctrl_w // 2)
+
+        self._add_button(
+            "btn_tl_play",
+            pygame.Rect(cx_btn, ctrl_y, play_w, ctrl_h),
+            "[ PAUSE ]" if self._tl_playing else "[ PLAY ]",
+            lambda t=now: self._toggle_timelapse_play(t),
+            accent=TEXT_WARN if self._tl_playing else TEXT_SUCCESS,
+            font_size=11 if compact else 12,
+        )
+        cx_btn += play_w + gap
+
+        for spd in TIMELAPSE_SPEEDS:
+            self._add_button(
+                f"btn_tl_speed_{spd}",
+                pygame.Rect(cx_btn, ctrl_y, spd_w, ctrl_h),
+                f"{spd}x",
+                lambda s=spd: setattr(self, "_tl_speed", s),
+                selected=(self._tl_speed == spd),
+                accent=TEXT_ACCENT,
+                font_size=11,
+            )
+            cx_btn += spd_w + 4
+        cx_btn += gap
+
+        self._add_button(
+            "btn_tl_walls",
+            pygame.Rect(cx_btn, ctrl_y, walls_w, ctrl_h),
+            "[ WALLS: ON ]" if self._tl_show_walls else "[ WALLS: OFF ]",
+            lambda: (
+                setattr(self, "_tl_show_walls", not self._tl_show_walls),
+                setattr(self, "_tl_cached_key", None),
+            ),
+            selected=self._tl_show_walls,
+            accent=TEXT_ACCENT,
+            font_size=11,
+        )
+        cx_btn += walls_w + gap
+
+        self._add_button(
+            "btn_tl_gif",
+            pygame.Rect(cx_btn, ctrl_y, gif_w, ctrl_h),
+            "[ SAVING GIF... ]" if self._tl_exporting_gif else "[ DOWNLOAD GIF ]",
+            self._start_gif_export,
+            enabled=(not self._tl_exporting_gif),
+            accent=TEXT_SUCCESS,
+            font_size=11 if compact else 12,
+        )
+
+        # Interactive Timeline Scrubber Bar
+        scrub_rect = pygame.Rect(panel_x, scrub_y, panel_w, 12)
+        self._tl_scrub_rect = scrub_rect
+        pygame.draw.rect(self.surface, BG_INPUT, scrub_rect)
+        # Highlight Victory Flood tail region in subtle gold
+        flood_start_idx = next((i for i, f in enumerate(self._tl_frames) if f.get("is_flood")), None)
+        if flood_start_idx is not None and total_frames > 1:
+            fx0 = scrub_rect.x + int(round(scrub_rect.width * (flood_start_idx / float(total_frames - 1))))
+            pygame.draw.rect(self.surface, (52, 42, 14), pygame.Rect(fx0, scrub_rect.y + 1, max(1, scrub_rect.right - fx0), scrub_rect.height - 2))
+        prog_frac = (frame_idx / float(total_frames - 1)) if total_frames > 1 else 1.0
+        fill_w = max(0, int(round(scrub_rect.width * prog_frac)))
+        if fill_w > 0:
+            pygame.draw.rect(self.surface, TEXT_WARN if is_flood else TEXT_ACCENT, pygame.Rect(scrub_rect.x, scrub_rect.y + 1, fill_w, scrub_rect.height - 2))
+        pygame.draw.rect(self.surface, BORDER_DEFAULT, scrub_rect, 1)
+        knob_x = scrub_rect.x + fill_w
+        knob_r = pygame.Rect(knob_x - 5, scrub_rect.centery - 9, 10, 18)
+        pygame.draw.rect(self.surface, BORDER_BRIGHT, knob_r)
+        pygame.draw.rect(self.surface, BG_MAIN, knob_r, 1)
+
+        # Bottom Navigation Row: [ <- BACK TO STANDINGS ] | [ RETURN TO LOBBY ]
+        back_w = 248 if not compact else 224
+        ret_w = 236 if not compact else 210
+        self._add_button(
+            "btn_tl_back",
+            pygame.Rect(panel_x, nav_y, back_w, 42),
+            "[ <- BACK TO STANDINGS ]",
+            lambda t=now: self._set_timelapse_page(0, t),
+            accent=TEXT_ACCENT,
+            font_size=13 if not compact else 12,
+        )
+        self._add_button(
+            "btn_back_lobby",
+            pygame.Rect(panel_x + panel_w - ret_w, nav_y, ret_w, 42),
+            "[ RETURN TO LOBBY ]",
+            self._on_click_return_lobby,
+            accent=TEXT_SUCCESS,
+            font_size=14 if not compact else 13,
+        )
+
+        # Keyboard Hint Footer (SHOWN ONLY ON PAGE 2!)
+        self._draw_text(
+            "KEYS: [<- / -> / TAB] SWITCH PAGE · [SPACE] PLAY / PAUSE TIMELAPSE",
+            cx,
+            hint_y,
+            size=10,
+            color=TEXT_MUTED,
+            bold=False,
+            align="midcenter",
+        )
 
     def _draw_leaderboard_row(
         self,
@@ -7072,9 +8349,19 @@ class MazeBattleApp:
             self._draw_text(f"{s_meta['color_name']} {s_meta['shape']}", r_rect.x + 448, r_rect.centery, size=13, color=s_meta["rgb"], bold=True, align="midleft")
             self._draw_text(val_str, r_rect.right - 16, r_rect.centery, size=17, color=val_col, bold=True, align="midright")
 
+    def _enter_lobby_from_postgame(self) -> None:
+        cached = self._cached_postgame_lobby
+        self._cached_postgame_lobby = None
+        self._reset_match_state_for_lobby()
+        self.screen = "LOBBY"
+        self.focused_id = "btn_copy_code"
+        if isinstance(cached, dict):
+            self._handle_lobby_state(cached)
+
     def _on_click_return_lobby(self) -> None:
         if self.client is not None and self.is_host:
             try:
                 self.client.send_return_lobby()
             except Exception as exc:
                 self._show_toast(str(exc))
+        self._enter_lobby_from_postgame()

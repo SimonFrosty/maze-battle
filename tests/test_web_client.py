@@ -228,7 +228,8 @@ function dispatchWindowWheel(deltaY, target = null) {{
 let fakeNowMs = 1000;
 function setNowSec(sec) {{ fakeNowMs = Number(sec) * 1000; }}
 const performance = {{ now: () => fakeNowMs }};
-const requestAnimationFrame = () => nextRafId++;
+let lastRafCallback = null;
+const requestAnimationFrame = (cb) => {{ lastRafCallback = cb; return nextRafId++; }};
 const cancelAnimationFrame = (id) => {{ cancelledRafs.push(id); }};
 const WebSocket = {{ OPEN: 1, CONNECTING: 0 }};
 
@@ -245,8 +246,11 @@ Promise.resolve((async () => {{
 {test_body_js}
 }})()).then((__result) => {{
   clearInterval(state.pingTimer);
+  clearInterval(state.wsKeepaliveTimer);
   clearTimeout(state.handshakeTimer);
   clearTimeout(state.rtcTimeout);
+  clearTimeout(state.rtcDisconnectTimer);
+  clearTimeout(state.reviveDebounceTimer);
   console.log(JSON.stringify(__result));
   process.exit(0);
 }}).catch((err) => {{
@@ -974,7 +978,8 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_4_7_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_4_8_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.4.7", self.html, "Stale v1.4.7 string still present in docs/index.html")
         self.assertNotIn("v1.4.6", self.html, "Stale v1.4.6 string still present in docs/index.html")
         self.assertNotIn("v1.4.5", self.html, "Stale v1.4.5 string still present in docs/index.html")
         self.assertNotIn("v1.4.4", self.html, "Stale v1.4.4 string still present in docs/index.html")
@@ -989,9 +994,9 @@ class WebClientTests(unittest.TestCase):
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.7</title>", self.html)
-        self.assertIn("WEB CLIENT v1.4.7", self.html)
-        self.assertIn("WEB CLIENT v1.4.7 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.8</title>", self.html)
+        self.assertIn("WEB CLIENT v1.4.8", self.html)
+        self.assertIn("WEB CLIENT v1.4.8 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
         self.assertIn('placeholder="MB2-XXXXXX"', self.html)
 
         res = _run_node_eval(
@@ -1090,7 +1095,7 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.4.7")
+        self.assertEqual(res["appVersion"], "v1.4.8")
         self.assertEqual(res["pulseSpeeds"], {"EASY": 3.0, "MEDIUM": 4.0, "HARD": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
@@ -5174,20 +5179,54 @@ class WebClientTests(unittest.TestCase):
             const creepNearZero = sampleGdLowHpCreep(0.01, false);
             const creepWhenKo = sampleGdLowHpCreep(10, true);
 
-            // Verify steady across time (zero pulse) & renders visibly onto #gd-hit-overlay
+            // Verify steady across time (zero pulse), GPU CSS opacity + scale transform, and zero redundant DOM writes at steady HP!
             state.gdHitFlashAnim = null;
             state.gdDisplayHp.set("p1", 15);
             state.gamePlayers[0].hp = 15;
             renderGdHitOverlay(20000);
+            const lowHpCssOpacity = Number(el.gdLowHpLayer.style.opacity);
+            const lowHpCssTransform = String(el.gdLowHpLayer.style.transform || "");
             const steadyT1 = { ...state.gdLastOverlayState, hidden: el.gdHitOverlay.classList.contains("hidden") };
+
+            // Track DOM style writes on steady second frame (must be 0 writes when delta < 0.005!)
+            let steadyOpacityWrites = 0;
+            const origLowStyle = el.gdLowHpLayer.style;
+            el.gdLowHpLayer.style = new Proxy(origLowStyle, {
+              set(target, prop, val) {
+                if (prop === "opacity" || prop === "transform") steadyOpacityWrites += 1;
+                target[prop] = val;
+                return true;
+              },
+            });
             renderGdHitOverlay(20500);
+            el.gdLowHpLayer.style = origLowStyle;
             const steadyT2 = { ...state.gdLastOverlayState, hidden: el.gdHitOverlay.classList.contains("hidden") };
+
+            // Verify critical HP (2%) creeps transform closer to scale(1.000) than mild low HP (40%)
+            state.gdDisplayHp.set("p1", 40);
+            renderGdHitOverlay(20600);
+            const scaleAt40 = state.gdLastOverlayState.creepScale;
+            state.gdDisplayHp.set("p1", 2);
+            renderGdHitOverlay(20700);
+            const scaleAt2 = state.gdLastOverlayState.creepScale;
+
+            // Verify hit flash updates #gd-hit-flash-layer opacity directly without any Canvas2D drawGdVignettePass!
+            const canvasDrawRemoved = typeof drawGdVignettePass === "undefined";
+            triggerGdHitFlash(25, 20800);
+            renderGdHitOverlay(20855);
+            const hitLayerCssOpacity = Number(el.gdHitFlashLayer.style.opacity);
+            state.gdHitFlashAnim = null;
 
             // Healing back above 49% eases/clears creep cleanly to 0 and hides overlay
             state.gdDisplayHp.set("p1", 75);
             state.gamePlayers[0].hp = 75;
             renderGdHitOverlay(21000);
-            const afterHeal = { ...state.gdLastOverlayState, hidden: el.gdHitOverlay.classList.contains("hidden") };
+            const afterHeal = {
+              ...state.gdLastOverlayState,
+              hidden: el.gdHitOverlay.classList.contains("hidden"),
+              lowOp: el.gdLowHpLayer.style.opacity,
+              hitOp: el.gdHitFlashLayer.style.opacity,
+            };
 
             // 6. Clears cleanly on KO, GAME_OVER, GAME_START, LOBBY_STATE, and cleanupConnection
             state.gdDisplayHp.set("p1", 12);
@@ -5251,6 +5290,13 @@ class WebClientTests(unittest.TestCase):
               creepWhenKo,
               steadyT1,
               steadyT2,
+              lowHpCssOpacity,
+              lowHpCssTransform,
+              steadyOpacityWrites,
+              scaleAt40,
+              scaleAt2,
+              canvasDrawRemoved,
+              hitLayerCssOpacity,
               afterHeal,
               visibleBeforeKo,
               afterKoCleared,
@@ -5308,8 +5354,17 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["creepWhenKo"]["alpha"], 0)
         self.assertFalse(res["steadyT1"]["hidden"])
         self.assertAlmostEqual(res["steadyT1"]["creepAlpha"], res["steadyT2"]["creepAlpha"], places=6)
+        self.assertAlmostEqual(res["lowHpCssOpacity"], res["steadyT1"]["creepAlpha"], places=2)
+        self.assertTrue(res["lowHpCssTransform"].startswith("scale("))
+        self.assertEqual(res["steadyOpacityWrites"], 0)
+        self.assertGreater(res["scaleAt40"], res["scaleAt2"])
+        self.assertLessEqual(res["scaleAt2"], 1.02)
+        self.assertTrue(res["canvasDrawRemoved"])
+        self.assertGreater(res["hitLayerCssOpacity"], 0.35)
         self.assertEqual(res["afterHeal"]["creepAlpha"], 0)
         self.assertTrue(res["afterHeal"]["hidden"])
+        self.assertEqual(res["afterHeal"]["lowOp"], "0")
+        self.assertEqual(res["afterHeal"]["hitOp"], "0")
 
         # Clean clears on KO / GAME_OVER / LOBBY_STATE
         self.assertTrue(res["visibleBeforeKo"])
@@ -5317,9 +5372,736 @@ class WebClientTests(unittest.TestCase):
         self.assertTrue(res["afterGameOverCleared"])
         self.assertTrue(res["afterLobbyCleared"])
 
-        # CSS layering check: pointer-events: none and z-index: 30 (strictly below tutorial 48 & settings 70)
-        self.assertIn('id="gd-hit-overlay"', self.html)
+        # GPU-composited CSS overlay layering checks (zero <canvas> vignette, pointer-events: none, z-index: 30)
+        self.assertIn('<div id="gd-hit-overlay"', self.html)
+        self.assertIn('id="gd-low-hp-layer"', self.html)
+        self.assertIn('id="gd-hit-flash-layer"', self.html)
+        self.assertNotIn('<canvas id="gd-hit-overlay"', self.html)
         self.assertRegex(self.html, r"\.gd-hit-overlay\s*\{[^}]*pointer-events:\s*none;[^}]*z-index:\s*30;")
+        self.assertRegex(self.html, r"\.gd-low-hp-layer\s*\{[^}]*will-change:\s*opacity,\s*transform;")
+        self.assertRegex(self.html, r"\.gd-hit-flash-layer\s*\{[^}]*will-change:\s*opacity;")
+
+    def test_connection_and_multi_game_hardening(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const origSetInterval = globalThis.setInterval;
+            const origClearInterval = globalThis.clearInterval;
+            const origSetTimeout = globalThis.setTimeout;
+            const origClearTimeout = globalThis.clearTimeout;
+            const intervals = new Map();
+            const timeouts = new Map();
+            let fakeTimerId = 100;
+
+            globalThis.setInterval = (fn, ms) => {
+              const id = fakeTimerId++;
+              intervals.set(id, { fn, ms });
+              return id;
+            };
+            globalThis.clearInterval = (id) => { intervals.delete(id); };
+            globalThis.setTimeout = (fn, ms) => {
+              const id = fakeTimerId++;
+              timeouts.set(id, { fn, ms });
+              return id;
+            };
+            globalThis.clearTimeout = (id) => { timeouts.delete(id); };
+
+            const dcSent = [];
+            const fastDcSent = [];
+            class FakeRTCPeerConnection {
+              constructor() {
+                this.connectionState = "new";
+                this.closed = false;
+                this.channels = [];
+              }
+              createDataChannel(label) {
+                const dc = {
+                  label,
+                  readyState: "connecting",
+                  send(raw) {
+                    if (label === "maze-fast") fastDcSent.push(JSON.parse(raw));
+                    else dcSent.push(JSON.parse(raw));
+                  },
+                  close() { this.readyState = "closed"; },
+                };
+                this.channels.push(dc);
+                return dc;
+              }
+              async createOffer() { return { type: "offer", sdp: "v=0" }; }
+              async setLocalDescription() {}
+              close() { this.closed = true; this.connectionState = "closed"; }
+            }
+            globalThis.RTCPeerConnection = FakeRTCPeerConnection;
+
+            // 1. 25s WS-only keepalive fires on WS even while WebRTC P2P is open, and clears on cleanupConnection
+            state.isLoopbackConn = false;
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: true, room_code: "MB2-HRD123", webrtc: true });
+            const pc = state.rtcPc;
+            const dcRel = state.rtcDc;
+            const dcFast = state.rtcFastDc;
+            dcRel.readyState = "open";
+            dcFast.readyState = "open";
+            pc.connectionState = "connected";
+            dcRel.onopen();
+            dcFast.onopen();
+
+            const keepaliveEntry = intervals.get(state.wsKeepaliveTimer);
+            const keepaliveMs = keepaliveEntry ? keepaliveEntry.ms : null;
+            sentPackets.length = 0;
+            dcSent.length = 0;
+            fastDcSent.length = 0;
+            setNowSec(25.0);
+            keepaliveEntry.fn();
+            const keepaliveWsPkts = sentPackets.slice();
+            const keepaliveDcCount = dcSent.length + fastDcSent.length;
+
+            // 2. WebRTC "disconnected" immediately routes sendPacket() over WS (no DC black-hole) + 2500ms teardown timer
+            sentPackets.length = 0;
+            dcSent.length = 0;
+            fastDcSent.length = 0;
+            pc.connectionState = "disconnected";
+            pc.onconnectionstatechange();
+            const modeWhileDisconnected = state.transportMode;
+            const disconnectTimerMs = timeouts.get(state.rtcDisconnectTimer) ? timeouts.get(state.rtcDisconnectTimer).ms : null;
+
+            sendPacket({ type: "MOVE_POS", x: 3, y: 3, seq: 1, steps: [[3, 3]] });
+            sendPacket({ type: "SHOOT", direction: "RIGHT", x: 3, y: 3 });
+            const wsCountWhileRtcDisconnected = sentPackets.length;
+            const dcCountWhileRtcDisconnected = dcSent.length + fastDcSent.length;
+
+            // Recovery to "connected" before 2.5s cancels teardown timer cleanly
+            pc.connectionState = "connected";
+            pc.onconnectionstatechange();
+            const timerClearedOnRecovery = state.rtcDisconnectTimer === null && !pc.closed;
+            const modeAfterRecovery = state.transportMode;
+
+            // Staying "disconnected" for 2.5s triggers teardownRtc()
+            pc.connectionState = "disconnected";
+            pc.onconnectionstatechange();
+            const tdTimer = timeouts.get(state.rtcDisconnectTimer);
+            tdTimer.fn();
+            const pcClosedAfter2500ms = pc.closed && state.rtcPc === null;
+
+            // 3. Stale match_id & non-GAME screen gate for STATE_UPDATE
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            const makeStart = (matchId, x0 = 2) => ({
+              type: "GAME_START",
+              match_id: matchId,
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                match_id: matchId,
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p1", username: "Host", slot: 0, x: x0, y: 2, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+            handleGameStart(makeStart(2, 2));
+            const activeMatchIdSet = state.activeMatchId;
+            // Stale match_id=1 update MUST be ignored
+            applyStateUpdate({
+              match_id: 1,
+              players: [{ player_id: "p1", username: "Host", slot: 0, x: 9, y: 9, hp: 10, lives: 1, knocked_out: false }],
+              events: [],
+            }, false);
+            const hpAfterStaleMatchId = state.gamePlayers[0].hp;
+            // Matching match_id=2 update applies cleanly
+            applyStateUpdate({
+              match_id: 2,
+              players: [{ player_id: "p1", username: "Host", slot: 0, x: 2, y: 2, hp: 80, lives: 2, knocked_out: false }],
+              events: [],
+            }, false);
+            const hpAfterValidMatchId = state.gamePlayers[0].hp;
+
+            // Non-GAME screen (LEADERBOARD / LOBBY) rejects STATE_UPDATE
+            handleGameOver({ type: "GAME_OVER", gamemode: MODE_GROUND, reason: "ALLY_VICTORY", winner: "ALLY", duration_sec: 10, leaderboard: [] });
+            const activeMatchIdAfterGameOver = state.activeMatchId;
+            applyStateUpdate({
+              players: [{ player_id: "p1", username: "Host", slot: 0, x: 7, y: 7, hp: 5, lives: 0, knocked_out: true }],
+              events: [],
+            }, false);
+            const hpIgnoredOffGameScreen = state.gamePlayers[0].hp;
+
+            // 4. 7-9 player TILES_COLORING start disabled + host gamemode switch guard
+            const sevenPlayers = Array.from({ length: 7 }, (_, i) => ({
+              player_id: `p${i + 1}`, username: `P${i + 1}`, slot: i, is_host: i === 0,
+            }));
+            applyLobbyState({
+              type: "LOBBY_STATE",
+              room_code: "MB2-HRD123",
+              players: sevenPlayers,
+              settings: { ...defaultSettings(), gamemode: MODE_TILES },
+              dev_mode: false,
+            }, true);
+            const tiles7StartDisabled = el.btnStartMatch.disabled;
+
+            // Switch to 7-player ESCAPE_MASTER (cap 9) -> Start enabled; attempting to switch back to TILES (cap 6) blocked with toast!
+            applyLobbyState({
+              type: "LOBBY_STATE",
+              room_code: "MB2-HRD123",
+              players: sevenPlayers,
+              settings: { ...defaultSettings(), gamemode: MODE_ESCAPE },
+              dev_mode: false,
+            });
+            const escape7StartDisabled = el.btnStartMatch.disabled;
+            sentPackets.length = 0;
+            el.toast.textContent = "";
+            sendLobbySettingsUpdate({ gamemode: MODE_TILES });
+            const blockedTilesSwitchGamemode = state.lobbySettings.gamemode;
+            const blockedTilesSwitchPkts = sentPackets.length;
+            const blockedTilesSwitchToast = el.toast.textContent;
+
+            // 5. btnRevive 500ms debounce + outgoing 80/s rate guard (drops AIM spam, NEVER drops reliable SHOOT/REVIVE)
+            handleGameStart(makeStart(3, 4));
+            state.gamePlayers[0].knocked_out = true;
+            state.gamePlayers[0].lives = 2;
+            renderHud();
+            sentPackets.length = 0;
+            el.btnRevive.click();
+            const reviveDisabledImmediately = el.btnRevive.disabled;
+            el.btnRevive.click(); // debounced!
+            const reviveSentCount = sentPackets.filter((p) => p.type === "REVIVE").length;
+            const reviveTimer = timeouts.get(state.reviveDebounceTimer);
+            const reviveDebounceMs = reviveTimer ? reviveTimer.ms : null;
+            if (reviveTimer) reviveTimer.fn();
+            const reviveReenabledAfter500ms = !el.btnRevive.disabled;
+
+            // Exhaust 80/s budget with 100 AIM packets at same timestamp -> AIM drops after 80, but SHOOT still succeeds!
+            setNowSec(40.0);
+            state.outBudgetTokens = OUTGOING_RATE_LIMIT_PER_SEC;
+            state.outBudgetLastMs = 40000;
+            sentPackets.length = 0;
+            let aimAccepted = 0;
+            for (let i = 0; i < 100; i++) {
+              if (sendPacket({ type: "AIM", direction: i % 2 === 0 ? "LEFT" : "RIGHT" })) aimAccepted += 1;
+            }
+            const shootAfterExhaustedBudget = sendPacket({ type: "SHOOT", direction: "RIGHT", x: 4, y: 2 });
+
+            // 6. handleIncomingRawFrame & startGameLoop tick() fault isolation
+            const origErr = console.error;
+            const loggedErrors = [];
+            console.error = (...args) => { loggedErrors.push(args.map(String).join(" ")); };
+
+            // Throwing inside handleServerPacket via raw frame does not crash caller
+            const savedApplyLobby = applyLobbyState;
+            let rawFrameSurvived = true;
+            try {
+              // Corrupt lobbySettings getter or throw from a packet handler path
+              const origPlayers = state.lobbyPlayers;
+              handleIncomingRawFrame(JSON.stringify({ type: "GAME_START", grid_size: 10, walls: Array.from({ length: 10 }, () => Array(10).fill(0)) }));
+              // Also force an explicit throw in renderDevConsole during PONG
+              const origRenderDev = renderDevConsole;
+              renderDevConsole = () => { throw new Error("boom-pkt"); };
+              handleIncomingRawFrame(JSON.stringify({ type: "PONG", t: 39990 }));
+              renderDevConsole = origRenderDev;
+              state.lobbyPlayers = origPlayers;
+            } catch (e) {
+              rawFrameSurvived = false;
+            }
+
+            // Throwing inside drawMazeFrame during tick() STILL schedules next requestAnimationFrame in finally!
+            handleGameStart(makeStart(4, 4));
+            const rafBeforeFault = state.rafId;
+            const origDraw = drawMazeFrame;
+            drawMazeFrame = () => { throw new Error("boom-frame"); };
+            let tickSurvived = true;
+            try {
+              lastRafCallback();
+            } catch (e) {
+              tickSurvived = false;
+            }
+            drawMazeFrame = origDraw;
+            const rafAfterFault = state.rafId;
+
+            console.error = origErr;
+
+            // Cleanup clears wsKeepaliveTimer and activeMatchId
+            const keepaliveIdBeforeCleanup = state.wsKeepaliveTimer;
+            cleanupConnection();
+            const keepaliveClearedOnCleanup = state.wsKeepaliveTimer === null && !intervals.has(keepaliveIdBeforeCleanup);
+            const activeMatchIdClearedOnCleanup = state.activeMatchId === 0;
+
+            globalThis.setInterval = origSetInterval;
+            globalThis.clearInterval = origClearInterval;
+            globalThis.setTimeout = origSetTimeout;
+            globalThis.clearTimeout = origClearTimeout;
+
+            return {
+              keepaliveMs,
+              keepaliveWsPkts,
+              keepaliveDcCount,
+              modeWhileDisconnected,
+              disconnectTimerMs,
+              wsCountWhileRtcDisconnected,
+              dcCountWhileRtcDisconnected,
+              timerClearedOnRecovery,
+              modeAfterRecovery,
+              pcClosedAfter2500ms,
+              activeMatchIdSet,
+              hpAfterStaleMatchId,
+              hpAfterValidMatchId,
+              activeMatchIdAfterGameOver,
+              hpIgnoredOffGameScreen,
+              tiles7StartDisabled,
+              escape7StartDisabled,
+              blockedTilesSwitchGamemode,
+              blockedTilesSwitchPkts,
+              blockedTilesSwitchToast,
+              reviveDisabledImmediately,
+              reviveSentCount,
+              reviveDebounceMs,
+              reviveReenabledAfter500ms,
+              aimAccepted,
+              shootAfterExhaustedBudget,
+              rawFrameSurvived,
+              tickSurvived,
+              rafAdvancedAfterFault: rafAfterFault > rafBeforeFault,
+              loggedErrorCount: loggedErrors.length,
+              keepaliveClearedOnCleanup,
+              activeMatchIdClearedOnCleanup,
+            };
+            """,
+        )
+        self.assertEqual(res["keepaliveMs"], 25000)
+        self.assertEqual(len(res["keepaliveWsPkts"]), 1)
+        self.assertEqual(res["keepaliveWsPkts"][0]["type"], "PING")
+        self.assertTrue(res["keepaliveWsPkts"][0]["ws_keepalive"])
+        self.assertEqual(res["keepaliveDcCount"], 0)
+
+        self.assertEqual(res["modeWhileDisconnected"], "RELAY")
+        self.assertEqual(res["disconnectTimerMs"], 2500)
+        self.assertEqual(res["wsCountWhileRtcDisconnected"], 2)
+        self.assertEqual(res["dcCountWhileRtcDisconnected"], 0)
+        self.assertTrue(res["timerClearedOnRecovery"])
+        self.assertEqual(res["modeAfterRecovery"], "P2P-UDP")
+        self.assertTrue(res["pcClosedAfter2500ms"])
+
+        self.assertEqual(res["activeMatchIdSet"], 2)
+        self.assertEqual(res["hpAfterStaleMatchId"], 100)
+        self.assertEqual(res["hpAfterValidMatchId"], 80)
+        self.assertEqual(res["activeMatchIdAfterGameOver"], 0)
+        self.assertEqual(res["hpIgnoredOffGameScreen"], 80)
+
+        self.assertTrue(res["tiles7StartDisabled"])
+        self.assertFalse(res["escape7StartDisabled"])
+        self.assertEqual(res["blockedTilesSwitchGamemode"], protocol.MODE_ESCAPE)
+        self.assertEqual(res["blockedTilesSwitchPkts"], 0)
+        self.assertIn("6 players", res["blockedTilesSwitchToast"])
+
+        self.assertTrue(res["reviveDisabledImmediately"])
+        self.assertEqual(res["reviveSentCount"], 1)
+        self.assertEqual(res["reviveDebounceMs"], 500)
+        self.assertTrue(res["reviveReenabledAfter500ms"])
+        self.assertEqual(res["aimAccepted"], 80)
+        self.assertTrue(res["shootAfterExhaustedBudget"])
+
+        self.assertTrue(res["rawFrameSurvived"])
+        self.assertTrue(res["tickSurvived"])
+        self.assertTrue(res["rafAdvancedAfterFault"])
+        self.assertGreaterEqual(res["loggedErrorCount"], 2)
+        self.assertTrue(res["keepaliveClearedOnCleanup"])
+        self.assertTrue(res["activeMatchIdClearedOnCleanup"])
+
+    def test_phase_b_timelapse_victory_flood_gif_and_individual_return_to_lobby(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 10 }, () => Array(10).fill(0));
+            applyUserSettings({ ...defaultUserSettings(), showGdTutorial: false }, true);
+            handleServerPacket({ type: "WELCOME", player_id: "p2", is_host: false, room_code: "MB2-TL1234" });
+
+            // 1. Start GD match -> records initial t=0 snapshot; then 1.0s interval snapshots
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: {
+                difficulty: "MEDIUM",
+                pois: [
+                  { id: 0, x: 1, y: 5, radius: 1, owner: "ALLY", hp: 100 },
+                  { id: 1, x: 8, y: 5, radius: 1, owner: "ENEMY", hp: 100 },
+                ],
+                ally_tiles: [[2, 5]],
+                enemy_tiles: [[7, 5]],
+              },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p2", username: "Guest", slot: 1, x: 1, y: 5, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [{ id: 0, x: 1, y: 5, radius: 1, owner: "ALLY", hp: 100 }, { id: 1, x: 8, y: 5, radius: 1, owner: "ENEMY", hp: 100 }], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+            const snapsAfterStart = state.timelapseSnapshots.length;
+
+            // Update at +0.5s (< 1.0s interval) -> no new snapshot yet
+            setNowSec(10.5);
+            applyStateUpdate({ elapsed_ms: 500, gd: { ally_added: [[3, 5]] }, events: [] }, false);
+            const snapsAtHalfSec = state.timelapseSnapshots.length;
+
+            // Update at +1.0s -> records 2nd snapshot; +2.0s -> records 3rd snapshot
+            setNowSec(11.0);
+            applyStateUpdate({ elapsed_ms: 1000, gd: { ally_added: [[4, 5]] }, events: [] }, false);
+            setNowSec(12.0);
+            applyStateUpdate({ elapsed_ms: 2000, gd: { ally_added: [[5, 5]] }, events: [] }, false);
+            const snapsAt2Sec = state.timelapseSnapshots.length;
+
+            // 2. GAME_OVER with embedded lobby -> captures final match snapshot + appends 16 BFS Victory Flood frames!
+            setNowSec(12.5);
+            handleGameOver({
+              type: "GAME_OVER",
+              gamemode: MODE_GROUND,
+              reason: "ALLY_VICTORY",
+              winner: "ALLY",
+              duration_sec: 12.5,
+              leaderboard: [
+                { rank: 1, player_id: "p2", username: "Guest", slot: 1, kills: 12, tiles_cleansed: 40, pois_captured: 2, revives: 1 },
+              ],
+              lobby: {
+                type: "LOBBY_STATE",
+                room_code: "MB2-TL1234",
+                players: [
+                  { player_id: "p1", username: "Host", slot: 0, is_host: true },
+                  { player_id: "p2", username: "Guest", slot: 1, is_host: false },
+                ],
+                settings: { ...defaultSettings(), gamemode: MODE_GROUND },
+                dev_mode: false,
+              },
+            });
+
+            const matchSnapCnt = state.timelapseMatchSnapCount;
+            const totalSnapCnt = state.timelapseSnapshots.length;
+            const floodWaveCnt = totalSnapCnt - matchSnapCnt;
+            const finalFloodSnap = state.timelapseSnapshots[totalSnapCnt - 1];
+            const defaultSpeed = state.timelapseSpeed;
+            const speedButtons = el.tlSpeedGroup.children.map((b) => Number(b.getAttribute("data-speed")));
+            const viewBtnVisible = !el.btnViewTimelapse.classList.contains("hidden");
+            const page1HiddenInitially = el.lbPageStandings.classList.contains("hidden");
+            const page2HiddenInitially = el.lbPageTimelapse.classList.contains("hidden");
+
+            // 3. Switch to Page 2 (Timelapse), toggle WALLS ON -> OFF, test ArrowLeft/Right/Tab/Space
+            el.btnViewTimelapse.click();
+            const onPage2 = state.timelapsePage === 2 && !el.lbPageTimelapse.classList.contains("hidden") && el.lbPageStandings.classList.contains("hidden");
+            const wallsLabelBefore = el.btnTlWalls.textContent;
+            el.btnTlWalls.click();
+            const wallsLabelAfter = el.btnTlWalls.textContent;
+            const showWallsAfterToggle = state.timelapseShowWalls;
+            el.btnTlWalls.click(); // back ON
+
+            // Space pauses playback on Page 2
+            dispatchWindowKey("Space", " ", false);
+            const pausedAfterSpace = !state.timelapsePlaying;
+            // ArrowLeft returns to Page 1; Tab toggles back to Page 2
+            dispatchWindowKey("ArrowLeft", "ArrowLeft", false);
+            const backOnPage1 = state.timelapsePage === 1;
+            dispatchWindowKey("Tab", "Tab", false);
+            const toggledToPage2 = state.timelapsePage === 2;
+
+            // 4. Verify real GIF89a export bytes (header GIF89a, NETSCAPE2.0 loop, 0x3B trailer)
+            const gifBytes = await downloadTimelapseGif();
+            const gifHeader = String.fromCharCode(...gifBytes.slice(0, 6));
+            const gifTrailer = gifBytes[gifBytes.length - 1];
+            const gifStr = Array.from(gifBytes.slice(0, 200)).map((b) => String.fromCharCode(b)).join("");
+            const gifHasNetscape = gifStr.includes("NETSCAPE2.0");
+            const gifWidth = gifBytes[6] | (gifBytes[7] << 8);
+
+            // 5. ANY LOBBY_STATE (with OR without post_game_ready, e.g. host UPDATE_SETTINGS / join) MUST NOT yank user off LEADERBOARD!
+            applyLobbyState({
+              type: "LOBBY_STATE",
+              post_game_ready: true,
+              room_code: "MB2-TL1234",
+              players: [
+                { player_id: "p1", username: "Host", slot: 0, is_host: true },
+                { player_id: "p2", username: "Guest", slot: 1, is_host: false },
+                { player_id: "p3", username: "Newcomer", slot: 2, is_host: false },
+              ],
+              settings: { ...defaultSettings(), gamemode: MODE_GROUND },
+              dev_mode: false,
+            });
+            const stayedOnLeaderboard = state.screen === "LEADERBOARD" && state.timelapsePage === 2;
+            const cachedPlayersUpdated = state.lobbyPlayers.length === 3;
+
+            // Regular LOBBY_STATE (without post_game_ready, e.g. host changed difficulty) also stays on LEADERBOARD!
+            applyLobbyState({
+              type: "LOBBY_STATE",
+              room_code: "MB2-TL1234",
+              players: [
+                { player_id: "p1", username: "Host", slot: 0, is_host: true },
+                { player_id: "p2", username: "Guest", slot: 1, is_host: false },
+                { player_id: "p3", username: "Newcomer", slot: 2, is_host: false },
+              ],
+              settings: { ...defaultSettings(), gamemode: MODE_GROUND, gd_difficulty: "HARD" },
+              dev_mode: false,
+            });
+            const stayedOnRegularLobbyUpdate = state.screen === "LEADERBOARD" && state.timelapsePage === 2 && state.lobbySettings.gd_difficulty === "HARD";
+
+            // 5b. Mid-export GAME_START aborts async downloadTimelapseGif() cleanly returning null!
+            const exportPromise = downloadTimelapseGif();
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 10,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "HARD", pois: [], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [{ player_id: "p2", username: "Guest", slot: 1, x: 1, y: 5, hp: 100, lives: 2, knocked_out: false }],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+            const midExportAbortedResult = await exportPromise;
+            const midExportFlagCleared = !state.timelapseEncodingGif && state.screen === "GAME";
+
+            // Return to LEADERBOARD state to test individual [ RETURN TO LOBBY ] clicks
+            state.screen = "LEADERBOARD";
+
+            // 6. Guest clicking [ RETURN TO LOBBY ] switches locally to LOBBY without sending RETURN_LOBBY
+            sentPackets.length = 0;
+            el.btnTlReturnLobby.click();
+            const guestReturnedToLobby = state.screen === "LOBBY" && state.lobbyPlayers.length === 3;
+            const guestSentReturnPkt = sentPackets.some((p) => p.type === "RETURN_LOBBY");
+
+            // 7. Host clicking [ RETURN TO LOBBY ] sends RETURN_LOBBY and switches to LOBBY
+            state.isHost = true;
+            state.screen = "LEADERBOARD";
+            sentPackets.length = 0;
+            el.btnReturnLobby.click();
+            const hostReturnedToLobby = state.screen === "LOBBY";
+            const hostSentReturnPkt = sentPackets.some((p) => p.type === "RETURN_LOBBY");
+
+            return {
+              snapsAfterStart,
+              snapsAtHalfSec,
+              snapsAt2Sec,
+              matchSnapCnt,
+              floodWaveCnt,
+              finalFloodCounts: finalFloodSnap.counts,
+              finalFloodFlag: finalFloodSnap.isVictoryFlood,
+              defaultSpeed,
+              speedButtons,
+              viewBtnVisible,
+              page1HiddenInitially,
+              page2HiddenInitially,
+              onPage2,
+              wallsLabelBefore,
+              wallsLabelAfter,
+              showWallsAfterToggle,
+              pausedAfterSpace,
+              backOnPage1,
+              toggledToPage2,
+              gifHeader,
+              gifTrailer,
+              gifHasNetscape,
+              gifWidth,
+              gifLen: gifBytes.length,
+              stayedOnLeaderboard,
+              cachedPlayersUpdated,
+              stayedOnRegularLobbyUpdate,
+              midExportAbortedResult,
+              midExportFlagCleared,
+              guestReturnedToLobby,
+              guestSentReturnPkt,
+              hostReturnedToLobby,
+              hostSentReturnPkt,
+            };
+            """,
+        )
+        self.assertEqual(res["snapsAfterStart"], 1)
+        self.assertEqual(res["snapsAtHalfSec"], 1)
+        self.assertEqual(res["snapsAt2Sec"], 3)
+        self.assertEqual(res["matchSnapCnt"], 4)
+        self.assertEqual(res["floodWaveCnt"], 16)
+        self.assertTrue(res["finalFloodFlag"])
+        self.assertEqual(res["finalFloodCounts"], [100, 0, 0])
+        self.assertEqual(res["defaultSpeed"], 5)
+        self.assertEqual(res["speedButtons"], [1, 2, 3, 5, 10, 20])
+        self.assertTrue(res["viewBtnVisible"])
+        self.assertFalse(res["page1HiddenInitially"])
+        self.assertTrue(res["page2HiddenInitially"])
+        self.assertTrue(res["onPage2"])
+        self.assertEqual(res["wallsLabelBefore"], "[ WALLS: ON ]")
+        self.assertEqual(res["wallsLabelAfter"], "[ WALLS: OFF ]")
+        self.assertFalse(res["showWallsAfterToggle"])
+        self.assertTrue(res["pausedAfterSpace"])
+        self.assertTrue(res["backOnPage1"])
+        self.assertTrue(res["toggledToPage2"])
+        self.assertEqual(res["gifHeader"], "GIF89a")
+        self.assertEqual(res["gifTrailer"], 0x3B)
+        self.assertTrue(res["gifHasNetscape"])
+        self.assertEqual(res["gifWidth"], 512)
+        self.assertGreater(res["gifLen"], 200)
+        self.assertTrue(res["stayedOnLeaderboard"])
+        self.assertTrue(res["cachedPlayersUpdated"])
+        self.assertTrue(res["stayedOnRegularLobbyUpdate"])
+        self.assertIsNone(res["midExportAbortedResult"])
+        self.assertTrue(res["midExportFlagCleared"])
+        self.assertTrue(res["guestReturnedToLobby"])
+        self.assertFalse(res["guestSentReturnPkt"])
+        self.assertTrue(res["hostReturnedToLobby"])
+        self.assertTrue(res["hostSentReturnPkt"])
+
+        # Exact layout guards: NO top page tab bar, NO banner wrapper, Page-2-only key hint
+        self.assertNotIn("[ PAGE 1: STANDINGS ]", self.html)
+        self.assertNotIn("TERRITORY TIMELAPSE READY", self.html)
+        page1_idx = self.html.index('id="lb-page-standings"')
+        page2_idx = self.html.index('id="lb-page-timelapse"')
+        hint_idx = self.html.index('id="tl-key-hint"')
+        self.assertGreater(hint_idx, page2_idx)
+        self.assertLess(page1_idx, page2_idx)
+
+    def test_phase_b_downed_revive_bar_chevrons_and_hover_tooltips(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const walls = Array.from({ length: 12 }, () => Array(12).fill(0));
+            applyUserSettings({ ...defaultUserSettings(), showGdTutorial: false }, true);
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: false, room_code: "MB2-REV123" });
+            setNowSec(10.0);
+            handleGameStart({
+              type: "GAME_START",
+              gamemode: MODE_GROUND,
+              grid_size: 12,
+              walls,
+              start_tile: null,
+              exit_tile: null,
+              duration_sec: 0,
+              countdown_sec: 0,
+              initial_painted: [],
+              gd_init: { difficulty: "MEDIUM", pois: [{ id: 0, x: 2, y: 2, radius: 1, owner: "ALLY", hp: 100 }], ally_tiles: [], enemy_tiles: [] },
+              state: {
+                remaining_sec: 0,
+                elapsed_ms: 0,
+                players: [
+                  { player_id: "p1", username: "Med", slot: 0, x: 4, y: 4, hp: 100, lives: 2, knocked_out: false, revive_progress: 0 },
+                  { player_id: "p2", username: "WaitKO", slot: 1, x: 5, y: 4, hp: 0, lives: 1, knocked_out: true, revive_progress: 0 },
+                  { player_id: "p3", username: "RevKO", slot: 2, x: 6, y: 4, hp: 0, lives: 1, knocked_out: true, revive_progress: 1.5 },
+                ],
+                fruits: [],
+                waves_left: 0,
+                unpainted_left: 0,
+                events: [],
+                gd: { pois: [{ id: 0, x: 2, y: 2, radius: 1, owner: "ALLY", hp: 100 }], units: [], pulses: [], red_coins: [], heal_bubbles: [] },
+              },
+            });
+
+            // 1. Downed indicators: p2 waiting (REVIVE + 3 stacked chevrons), p3 reviving (50px #facc15 bar @ 50%)
+            drawMazeFrame();
+            const koIndicators = state.gdLastKoIndicators.slice();
+
+            // 2. Hover tooltips on #btn-medkit, #btn-buy-ally, and #btn-revive + 20% dim backdrop
+            const triggerHover = (node, evt) => {
+              for (const fn of (node.listeners[evt] || [])) fn({});
+            };
+            el.btnMedkit.classList.remove("hidden");
+            el.btnBuyAlly.classList.remove("hidden");
+            el.btnRevive.classList.remove("hidden");
+
+            triggerHover(el.btnMedkit, "mouseenter");
+            const medTip = {
+              title: el.gdTooltipTitle.textContent,
+              tag: el.gdTooltipTag.textContent,
+              desc: el.gdTooltipDesc.textContent,
+              dimVisible: el.gdTooltipDim.classList.contains("is-visible"),
+              tipVisible: el.gdHoverTooltip.classList.contains("is-visible"),
+              elevated: el.btnMedkit.classList.contains("is-tooltip-elevated"),
+            };
+            triggerHover(el.btnMedkit, "mouseleave");
+            const clearedOnLeave = !el.gdTooltipDim.classList.contains("is-visible") && !el.btnMedkit.classList.contains("is-tooltip-elevated");
+
+            triggerHover(el.btnBuyAlly, "mouseenter");
+            const allyTip = {
+              title: el.gdTooltipTitle.textContent,
+              tag: el.gdTooltipTag.textContent,
+              desc: el.gdTooltipDesc.textContent,
+              elevated: el.btnBuyAlly.classList.contains("is-tooltip-elevated"),
+            };
+
+            triggerHover(el.btnRevive, "mouseenter");
+            const revTip = {
+              title: el.gdTooltipTitle.textContent,
+              tag: el.gdTooltipTag.textContent,
+              desc: el.gdTooltipDesc.textContent,
+              elevated: el.btnRevive.classList.contains("is-tooltip-elevated"),
+            };
+
+            // Opening Settings modal clears hover tooltip cleanly
+            openSettingsModal("audio");
+            const clearedOnSettings = !el.gdTooltipDim.classList.contains("is-visible") && !el.gdHoverTooltip.classList.contains("is-visible");
+            closeSettingsModal(false);
+
+            return { koIndicators, medTip, clearedOnLeave, allyTip, revTip, clearedOnSettings };
+            """,
+        )
+        by_pid = {item["player_id"]: item for item in res["koIndicators"]}
+        self.assertEqual(by_pid["p2"]["mode"], "waiting")
+        self.assertEqual(by_pid["p2"]["label"], "REVIVE")
+        self.assertEqual(by_pid["p2"]["chevronCount"], 3)
+        self.assertEqual(by_pid["p2"]["color"], "#facc15")
+
+        self.assertEqual(by_pid["p3"]["mode"], "reviving")
+        self.assertEqual(by_pid["p3"]["barWidth"], 50)
+        self.assertEqual(by_pid["p3"]["color"], "#facc15")
+        self.assertAlmostEqual(by_pid["p3"]["fraction"], 0.5, places=3)
+
+        self.assertEqual(res["medTip"]["title"], "FIELD MEDKIT")
+        self.assertEqual(res["medTip"]["tag"], "[1] · 100Y + 1R")
+        self.assertEqual(res["medTip"]["desc"], "DEPLOYS A 5X5 HEALING RANGE AT THE NEAREST FLAG, LASTS FOR 10 SECONDS.")
+        self.assertTrue(res["medTip"]["dimVisible"])
+        self.assertTrue(res["medTip"]["tipVisible"])
+        self.assertTrue(res["medTip"]["elevated"])
+        self.assertTrue(res["clearedOnLeave"])
+
+        self.assertEqual(res["allyTip"]["title"], "ALLY REINFORCEMENT")
+        self.assertEqual(res["allyTip"]["tag"], "[2] · 200Y · x6")
+        self.assertEqual(res["allyTip"]["desc"], "DEPLOY 6 ALLY COMBAT UNITS ON BLUE TILES AT YOUR DISPOSAL.")
+        self.assertTrue(res["allyTip"]["elevated"])
+
+        self.assertEqual(res["revTip"]["title"], "INSTANT SELF-REVIVE")
+        self.assertEqual(res["revTip"]["tag"], "CLICK · -1 HEART")
+        self.assertEqual(res["revTip"]["desc"], "INSTANTLY REVIVES YOU AT AN ALLY FLAG, BUT CONSUMES -1 LIFE.")
+        self.assertTrue(res["revTip"]["elevated"])
+        self.assertTrue(res["clearedOnSettings"])
+
+        # CSS check: 20% dim backdrop with 300ms fade-in transition & pointer-events: none
+        self.assertRegex(self.html, r"\.gd-tooltip-dim\s*\{[^}]*rgba\(0,\s*0,\s*0,\s*0\.20\)[^}]*pointer-events:\s*none;[^}]*transition:\s*opacity\s+300ms")
+        # Updated KO REVIVE indicator: 15px bold REVIVE + 3 stacked chevrons pointing at downed player
+        self.assertIn('700 15px "Silkscreen", monospace', self.html)
+        # Non-overlapping coin numbers centered cleanly above the 2 shop cards across all font scales
+        self.assertRegex(self.html, r"\.gd-coins-row\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*1fr\s+1fr;")
+        self.assertRegex(self.html, r"\.gd-coin-col\s*\{[^}]*flex-direction:\s*column;[^}]*gap:\s*6px;")
+        self.assertRegex(self.html, r"\.gd-coin-col\s+canvas\s*\{[^}]*display:\s*block;")
 
 
 if __name__ == "__main__":

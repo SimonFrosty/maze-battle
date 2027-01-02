@@ -384,6 +384,10 @@ class NetworkingIntegrationTests(unittest.TestCase):
         for cli in (c1, c2, c3):
             over = wait_for_event(cli, "GAME_OVER")
             self.assertEqual(over["leaderboard"][0]["player_id"], "p1")
+            self.assertIn("lobby", over)
+            self.assertEqual(over["lobby"]["type"], "LOBBY_STATE")
+            self.assertEqual(len(over["lobby"]["players"]), 3)
+            self.assertEqual(over["lobby"]["room_code"], info["room_code"])
 
         # Late join during POST_GAME Leaderboard must be rejected (Quality Finding 2)
         late_post = self._make_client()
@@ -395,6 +399,7 @@ class NetworkingIntegrationTests(unittest.TestCase):
         for cli in (c1, c2, c3):
             lobby = wait_for_event(cli, "LOBBY_STATE")
             self.assertEqual(len(lobby["players"]), 3)
+            self.assertTrue(lobby.get("post_game_ready"))
 
     def test_mid_game_disconnect_escape_master_ends_both_orders(self) -> None:
         host = self._make_host("Alice", use_tunnel=False)
@@ -800,7 +805,7 @@ class NetworkingIntegrationTests(unittest.TestCase):
         for i in range(16):
             c_host.send_aim(dirs[i % 4])
         c_host.send_aim("UP")
-        time.sleep(0.14)
+        time.sleep(0.18)
         aim_updates = [e for e in c_host.poll_events() if e.get("type") == "STATE_UPDATE"]
         self.assertGreaterEqual(len(aim_updates), 1)
         self.assertLessEqual(len(aim_updates), 4, f"AIM burst should not flood STATE_UPDATEs: got {len(aim_updates)}")
@@ -829,8 +834,9 @@ class NetworkingIntegrationTests(unittest.TestCase):
         host._relay_outbox = outbox
         host._relay_ws = object()  # type: ignore[assignment]
 
-        # 1. Enqueue 60 droppable STATE_UPDATE broadcasts -> bounded at maxsize (32), keeping the newest frames!
-        for seq in range(60):
+        # 1. Enqueue more than maxsize droppable STATE_UPDATE broadcasts -> bounded at maxsize (256), keeping the newest frames!
+        total_enq = net_host._RELAY_OUTBOX_MAXSIZE + 28
+        for seq in range(total_enq):
             host._enqueue_relay_envelope(
                 {"relay": "broadcast", "cids": ["c1"], "data": json.dumps({"type": "STATE_UPDATE", "seq": seq})},
                 droppable=True,
@@ -863,7 +869,7 @@ class NetworkingIntegrationTests(unittest.TestCase):
         self.assertTrue(any(env.get("relay") == "kick" and env.get("cid") == "c2" for env in drained))
         self.assertTrue(any(env.get("relay") == "broadcast" and "GAME_OVER" in env.get("data", "") for env in drained))
         seqs = [json.loads(env["data"])["seq"] for env in drained if env.get("relay") == "broadcast" and "STATE_UPDATE" in env.get("data", "")]
-        self.assertEqual(seqs[-1], 59)
+        self.assertEqual(seqs[-1], total_enq - 1)
         self.assertGreaterEqual(seqs[0], 31)
 
         # 3. When queue is completely full of non-droppable critical frames, a droppable STATE_UPDATE is skipped
@@ -1204,6 +1210,7 @@ class _MockRelayServer:
     def __init__(self, max_guests: int = 12) -> None:
         self.max_guests = max_guests
         self.force_guest_status: int | None = None
+        self.reject_host: bool = False
         self.port: int = 0
         self.base_url: str = ""
         self.host_envelopes: list[dict[str, Any]] = []
@@ -1279,6 +1286,8 @@ class _MockRelayServer:
         role = (qs.get("role") or [""])[0]
 
         if role == "host":
+            if self.reject_host:
+                return connection.respond(http.HTTPStatus.SERVICE_UNAVAILABLE, "Relay unavailable\n")
             secret = request.headers.get("X-Host-Secret") or ""
             if len(secret) < 16 or len(secret) > 128:
                 return connection.respond(http.HTTPStatus.UNAUTHORIZED, "Unauthorized\n")
@@ -1608,7 +1617,10 @@ class RelayBridgeIntegrationTests(unittest.TestCase):
 
     def test_relay_unexpected_drop_in_lobby_notifies_host_and_cleans_up_peers(self) -> None:
         relay = self._start_relay()
-        with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": relay.base_url}):
+        with (
+            mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": relay.base_url}),
+            mock.patch.object(net_host, "_RELAY_RECONNECT_BACKOFFS_SEC", (0.05, 0.05)),
+        ):
             host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
             self._hosts.append(host)
             info = host.start(timeout=5.0)
@@ -1620,7 +1632,8 @@ class RelayBridgeIntegrationTests(unittest.TestCase):
             c_guest.connect(info["room_code"], "Bob", timeout=4.0)
             wait_for_event(c_host, "LOBBY_STATE", predicate=lambda e: len(e["players"]) == 2 and e.get("tunnel_active") is True)
 
-            # Drop host's relay WS unexpectedly
+            # Simulate permanent relay loss: reject host reconnect and drop host WS
+            relay.reject_host = True
             relay.drop_host(host.relay_room_id)
 
             lobby_after: dict[str, Any] | None = None
@@ -1646,7 +1659,10 @@ class RelayBridgeIntegrationTests(unittest.TestCase):
 
     def test_relay_mid_game_drop_queues_tunnel_closed_for_return_lobby(self) -> None:
         relay = self._start_relay()
-        with mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": relay.base_url}):
+        with (
+            mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": relay.base_url}),
+            mock.patch.object(net_host, "_RELAY_RECONNECT_BACKOFFS_SEC", (0.05, 0.05)),
+        ):
             host = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=FakeMatch)
             self._hosts.append(host)
             info = host.start(timeout=5.0)
@@ -1665,7 +1681,8 @@ class RelayBridgeIntegrationTests(unittest.TestCase):
             self.assertEqual(host.state, "IN_GAME")
             c_host.poll_events()
 
-            # Drop relay mid-match -> tunnel_active flips False and notice is deferred until RETURN_LOBBY
+            # Simulate permanent relay loss mid-match -> reconnect exhausts, tunnel_active flips False, notice deferred until RETURN_LOBBY
+            relay.reject_host = True
             relay.drop_host(host.relay_room_id)
 
             deadline = time.monotonic() + 2.0

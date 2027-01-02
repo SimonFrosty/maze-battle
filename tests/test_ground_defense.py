@@ -624,50 +624,76 @@ class GroundDefenseMechanicsTests(unittest.TestCase):
 
     def test_player_damage_ko_rescue_revive_and_squad_wipe_defeat(self) -> None:
         match = self._open_match(num_players=2, difficulty=protocol.GD_DIFF_HARD)  # 1 life each
+        t0 = match.start_time
         p1, p2 = match.players[0], match.players[1]
         self.assertEqual(p1.lives, 1)
         p1.x, p1.y = 12, 12
         p2.x, p2.y = 10, 12
+        match.units.clear()
 
-        # Level-3 Enemy hits p1 -> deals 20 + 10*(3-1) = 40 damage & enemy dies
+        # Level-3 Enemy hits p1 -> deals 20 + 5*(3-1) = 30 damage & enemy dies
         e3 = match._spawn_unit(team="ENEMY", x=12, y=12, level=3, role="ATTACKER", source="poi")
         match._resolve_unit_interactions(e3)
-        self.assertEqual(p1.hp, 60.0)
+        self.assertEqual(p1.hp, 70.0)
         self.assertNotIn(e3.uid, {u.uid for u in match.units})
         self.assertFalse(p1.knocked_out)
 
-        # Level-5 Enemy hits p1 -> deals 60 damage -> p1 is knocked out (hp=0)
+        # Level-5 Enemy hits p1 -> deals 40 damage -> 30 HP left
         e5 = match._spawn_unit(team="ENEMY", x=12, y=12, level=5, role="ATTACKER", source="poi")
         match._resolve_unit_interactions(e5)
+        self.assertEqual(p1.hp, 30.0)
+        self.assertFalse(p1.knocked_out)
+
+        # Another Level-3 Enemy hits p1 -> deals 30 damage -> p1 is knocked out (hp=0)
+        e3b = match._spawn_unit(team="ENEMY", x=12, y=12, level=3, role="ATTACKER", source="poi")
+        match._resolve_unit_interactions(e3b)
         self.assertTrue(p1.knocked_out)
         self.assertEqual(p1.hp, 0.0)
         self.assertFalse(match.finished)
 
-        # Teammate p2 walks onto p1 -> free rescue to 50 HP, costs 0 lives!
-        match.apply_move("p2", "RIGHT")
-        evts = match.apply_move("p2", "RIGHT")
+        # Teammate p2 walks onto p1 -> NOT instant; requires 3.0s stand-on revive for full 100 HP & 0 lives!
+        match.apply_move("p2", "RIGHT", now=t0 + 0.15)
+        match.tick(now=t0 + 0.2)
+        match.apply_move("p2", "RIGHT", now=t0 + 0.2)
+        self.assertTrue(p1.knocked_out)
+        match.tick(now=t0 + 1.7)
+        self.assertTrue(p1.knocked_out)
+        self.assertAlmostEqual(p1.revive_progress, 1.5, places=2)
+        evts = match.tick(now=t0 + 3.25)
         self.assertFalse(p1.knocked_out)
-        self.assertEqual(p1.hp, 50.0)
+        self.assertEqual(p1.hp, 100.0)
+        self.assertEqual(p1.revive_progress, 0.0)
         self.assertEqual(p1.lives, 1)
         self.assertEqual(p2.revives, 1)
-        self.assertTrue(any(e["kind"] == "PLAYER_REVIVED" for e in evts))
+        self.assertTrue(
+            any(
+                e["kind"] == "PLAYER_REVIVED"
+                and e["player_id"] == "p1"
+                and e.get("method") == "teammate"
+                and (e.get("x"), e.get("y")) == (12, 12)
+                for e in evts
+            )
+        )
 
-        # Knock out p1 again and self-revive using 1 life -> 100 HP at nearest Ally POI
+        # Knock out p1 again and self-revive using 1 life -> instant 100 HP at nearest Ally POI
         p1.hp = 0.0
         p1.knocked_out = True
-        rev_evts = match.apply_revive("p1")
+        p1.revive_progress = 1.2
+        rev_evts = match.apply_revive("p1", now=t0 + 3.5)
         self.assertTrue(any(e["kind"] == "PLAYER_REVIVED" for e in rev_evts))
         self.assertFalse(p1.knocked_out)
         self.assertEqual(p1.hp, 100.0)
+        self.assertEqual(p1.revive_progress, 0.0)
         self.assertEqual(p1.lives, 0)
         ally_centers = {(poi.x, poi.y) for poi in match.pois if poi.owner == "ALLY"}
         self.assertIn((p1.x, p1.y), ally_centers)
 
         # Knock out both players with 0 lives -> SQUAD_WIPED defeat!
         p2.lives = 0
+        p2.hp = 40.0
         p1.hp = 0.0
         p1.knocked_out = True
-        e_kill = match._spawn_unit(team="ENEMY", x=p2.x, y=p2.y, level=9, role="ATTACKER", source="poi")
+        e_kill = match._spawn_unit(team="ENEMY", x=p2.x, y=p2.y, level=5, role="ATTACKER", source="poi")
         match._resolve_unit_interactions(e_kill)
         self.assertTrue(match.finished)
         self.assertEqual(match.finish_reason, "SQUAD_WIPED")
@@ -2746,6 +2772,220 @@ class GroundDefensePerformanceBenchmarkTests(unittest.TestCase):
         avg_ms = sum(tick_durations_ms) / len(tick_durations_ms)
         self.assertLess(avg_ms, 25.0, f"Average tick too slow: {avg_ms:.2f} ms")
         self.assertLess(max_packet_bytes, 16_384, f"STATE_UPDATE too large: {max_packet_bytes} bytes")
+
+    def test_enemy_contact_damage_rebalance_l1_to_l5_and_constant_25_assassin(self) -> None:
+        match = gd.GroundDefenseMatch(_gd_settings(35, protocol.GD_DIFF_EASY), _make_players(1), seed=71, countdown_sec=0.0)
+        p1 = match.players[0]
+        match.units.clear()
+        p1.x, p1.y = 15, 15
+
+        # Normal enemies L1..L5 deal exactly 20, 25, 30, 35, 40 HP
+        for lvl, expected_dmg in ((1, 20.0), (2, 25.0), (3, 30.0), (4, 35.0), (5, 40.0)):
+            p1.hp = 100.0
+            p1.knocked_out = False
+            u = match._spawn_unit(team="ENEMY", x=15, y=15, level=lvl, role="ATTACKER", source="poi")
+            match._resolve_unit_interactions(u)
+            self.assertAlmostEqual(100.0 - p1.hp, expected_dmg, places=3, msg=f"L{lvl} damage mismatch")
+            self.assertNotIn(u, match.units)
+
+        # 4-Star Assassin always deals constant 25.0 HP regardless of level
+        for lvl in (1, 3, 5):
+            p1.hp = 100.0
+            p1.knocked_out = False
+            assn = match._spawn_unit(
+                team="ENEMY",
+                x=15,
+                y=15,
+                level=lvl,
+                role="ATTACKER",
+                source="assassin",
+                is_assassin=True,
+                target_player_id=p1.player_id,
+            )
+            match._resolve_unit_interactions(assn)
+            self.assertAlmostEqual(100.0 - p1.hp, 25.0, places=3, msg=f"Assassin L{lvl} must deal constant 25 HP")
+            self.assertNotIn(assn, match.units)
+
+    def test_three_second_teammate_stand_on_revive_reset_and_serialization(self) -> None:
+        match = gd.GroundDefenseMatch(_gd_settings(35, protocol.GD_DIFF_MEDIUM), _make_players(2), seed=72, countdown_sec=0.0)
+        for y in range(match.height):
+            for x in range(match.width):
+                match.walls[y][x] = 0
+        match._rebuild_neighbors()
+        match.units.clear()
+        match.pulses.clear()
+        match._stray_spawn_timer = 9999.0
+
+        p1, p2 = match.players[0], match.players[1]
+        p1.x, p1.y = 18, 18
+        p2.x, p2.y = 17, 18
+        p1.hp = 0.0
+        p1.knocked_out = True
+        p1.lives = 2
+        t = match.start_time
+
+        # Step onto p1 -> no instant revive
+        t += 0.1
+        match.tick(now=t)
+        match.apply_move("p2", "RIGHT", now=t)
+        self.assertTrue(p1.knocked_out)
+        self.assertEqual(p1.revive_progress, 0.0)
+
+        # Hold for 1.8s -> revive_progress advances and serializes on STATE_UPDATE
+        t += 1.8
+        match.tick(now=t)
+        self.assertTrue(p1.knocked_out)
+        self.assertAlmostEqual(p1.revive_progress, 1.8, places=2)
+        state_mid = match.get_state_payload()
+        p1_wire = next(pl for pl in state_mid["players"] if pl["player_id"] == "p1")
+        self.assertAlmostEqual(p1_wire["revive_progress"], 1.8, places=2)
+
+        # Teammate steps off -> revive_progress resets immediately to 0.0 on next tick!
+        match.apply_move("p2", "LEFT", now=t + 0.1)
+        t += 0.2
+        match.tick(now=t)
+        self.assertTrue(p1.knocked_out)
+        self.assertEqual(p1.revive_progress, 0.0)
+
+        # Teammate steps back on and holds full 3.0s -> revives at (18, 18), 100 HP, 0 lives consumed!
+        match.apply_move("p2", "RIGHT", now=t + 0.1)
+        t += 3.1
+        evts = match.tick(now=t)
+        self.assertFalse(p1.knocked_out)
+        self.assertEqual((p1.x, p1.y), (18, 18))
+        self.assertEqual(p1.hp, 100.0)
+        self.assertEqual(p1.lives, 2)
+        self.assertEqual(p1.revive_progress, 0.0)
+        self.assertEqual(p2.revives, 1)
+        self.assertTrue(
+            any(
+                e["kind"] == "PLAYER_REVIVED"
+                and e["player_id"] == "p1"
+                and e.get("method") == "teammate"
+                and (e.get("x"), e.get("y")) == (18, 18)
+                for e in evts
+            )
+        )
+
+    def test_backline_flanker_capturers_target_least_defended_and_evade_blue_tiles(self) -> None:
+        match = gd.GroundDefenseMatch(
+            _gd_settings(35, protocol.GD_DIFF_MEDIUM, protocol.DENSITY_SPARSE, 5),
+            _make_players(2),
+            seed=73,
+            countdown_sec=0.0,
+        )
+        for y in range(match.height):
+            for x in range(match.width):
+                match.walls[y][x] = 0
+        match._rebuild_neighbors()
+        match.units.clear()
+        match.pulses.clear()
+        match.ally_tiles.clear()
+        match.enemy_tiles.clear()
+
+        # Place 2 Ally POIs: defended_poi (surrounded by 20 blue tiles) and distant undefended_poi (0 blue tiles)
+        # Turn all other POIs to ENEMY so candidate set is strictly {defended_poi, undefended_poi}
+        defended_poi = match.pois[0]
+        undefended_poi = match.pois[1]
+        enemy_poi = match.pois[2]
+        defended_poi.owner = "ALLY"
+        defended_poi.x, defended_poi.y = 10, 17
+        undefended_poi.owner = "ALLY"
+        undefended_poi.x, undefended_poi.y = 30, 17
+        enemy_poi.owner = "ENEMY"
+        enemy_poi.x, enemy_poi.y = 4, 17
+        for p in match.pois[3:]:
+            p.owner = "ENEMY"
+        match._rebuild_poi_caches()
+
+        # Heavy blue defense around defended_poi (within Chebyshev <= 3)
+        for ty in range(defended_poi.y - 3, defended_poi.y + 4):
+            for tx in range(defended_poi.x - 3, defended_poi.x + 4):
+                if (tx, ty) not in defended_poi.zone_tiles():
+                    match.ally_tiles.add((tx, ty))
+
+        # Seed infected tiles near enemy_poi and trigger a stray batch spawn
+        for x in range(2, 8):
+            for y in range(14, 20):
+                if (x, y) not in match._poi_by_tile:
+                    match.enemy_tiles.add((x, y))
+        match._stray_spawn_timer = 0.01
+        t = match.start_time + 0.05
+        match.tick(now=t)
+
+        strays = [u for u in match.units if u.team == "ENEMY" and u.source == "stray"]
+        flankers = [u for u in strays if u.flanker]
+        frontliners = [u for u in strays if not u.flanker]
+        self.assertGreater(len(flankers), 0, "50% random stray batch must spawn flanker Capturers")
+        self.assertGreater(len(frontliners), 0, "50% frontline stray batch must spawn non-flanker Capturers")
+        # Every flanker MUST pick the distant undefended POI (0 blue tiles) over the nearby defended POI!
+        self.assertTrue(
+            all(u.target_poi_id == undefended_poi.id for u in flankers),
+            f"Flankers should target undefended POI {undefended_poi.id}, got {[u.target_poi_id for u in flankers]}",
+        )
+
+        # Verify weighted Dijkstra evades a vertical blue wall when an open detour exists around it
+        match.units.clear()
+        match.ally_tiles.clear()
+        for y in range(15, 20):
+            match.ally_tiles.add((22, y))  # 5-tile vertical blue barrier at x=22 between x=20 and target x=30
+        match._ff_flanker_cache.clear()
+        flanker = match._spawn_unit(
+            team="ENEMY",
+            x=21,
+            y=17,
+            level=1,
+            role="CAPTURER",
+            source="stray",
+            speed=20.0,
+            flanker=True,
+            target_poi_id=undefended_poi.id,
+        )
+        # Step 1 tile: straight RIGHT is blue (22, 17, weight=35); UP/DOWN detour around y=14/20 is much cheaper!
+        field = match._get_flanker_field(flanker)
+        assert field is not None
+        match._step_unit_on_field(flanker, field)
+        self.assertNotIn((flanker.x, flanker.y), match.ally_tiles, "Flanker should detour around blue Ally tiles")
+
+        # Verify flipping target POI to ENEMY invalidates cache & causes flanker to re-pick another Ally/Neutral POI
+        undefended_poi.owner = "ENEMY"
+        match._ff_flanker_cache.pop(undefended_poi.id, None)
+        match._flanker_rebuilds_this_tick = 0
+        _ = match._get_flanker_field(flanker)
+        self.assertEqual(flanker.target_poi_id, defended_poi.id)
+
+        # Verify territory-signature cache reuse (0 rebuilds when unchanged) and <= 2 rebuilds/tick cap
+        for p in match.pois[:4]:
+            p.owner = "ALLY"
+        match._rebuild_poi_caches()
+        match._ff_flanker_cache.clear()
+        match._flanker_rebuilds_this_tick = 0
+        rebuilds = 0
+        orig_dijkstra = match._build_flanker_dijkstra
+
+        def spy_dijkstra(poi: gd.POIState) -> list[int]:
+            nonlocal rebuilds
+            rebuilds += 1
+            return orig_dijkstra(poi)
+
+        with mock.patch.object(match, "_build_flanker_dijkstra", side_effect=spy_dijkstra):
+            # 4 distinct target POIs in one tick -> capped at <= 2 fresh Dijkstra rebuilds
+            for p in match.pois[:4]:
+                u = match._spawn_unit("ENEMY", 20, 20, 1, "CAPTURER", "stray", flanker=True, target_poi_id=p.id)
+                _ = match._get_flanker_field(u)
+            self.assertEqual(rebuilds, 2)
+
+            # Even after > 1.2s, unchanged territory signature triggers 0 rebuilds for cached POIs
+            match._flanker_rebuilds_this_tick = 0
+            match._last_now += 5.0
+            for p in match.pois[:2]:
+                u = match._spawn_unit("ENEMY", 20, 20, 1, "CAPTURER", "stray", flanker=True, target_poi_id=p.id)
+                _ = match._get_flanker_field(u)
+            self.assertEqual(rebuilds, 2)
+
+        # Verify STATE_UPDATE stays <= 12 KB
+        payload = match.get_state_payload()
+        self.assertLessEqual(len(protocol.encode_packet(payload).encode("utf-8")), 12 * 1024)
 
 
 if __name__ == "__main__":

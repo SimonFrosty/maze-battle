@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.4.7</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.4.8</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -882,20 +882,37 @@
     }
 
     .gd-coins-row {
-      display: flex;
-      align-items: flex-end;
-      justify-content: flex-start;
-      gap: 16px;
-      padding-bottom: 2px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      align-items: end;
+      gap: 6px;
+      width: 100%;
+      padding-bottom: 6px;
     }
 
     .gd-coin-col {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 5px;
-      font-size: calc(15px * var(--font-scale));
+      justify-content: flex-end;
+      gap: 6px;
+      min-width: 0;
+      line-height: 1.15;
+      font-size: clamp(13px, calc(15px * var(--font-scale)), 20px);
       font-weight: var(--weight-body);
+    }
+
+    .gd-coin-col > span {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1.1;
+      flex-shrink: 0;
+    }
+
+    .gd-coin-col canvas {
+      display: block;
+      flex-shrink: 0;
     }
 
     .game-right-col {
@@ -1383,6 +1400,276 @@
       font-weight: var(--weight-body);
     }
 
+    /* Post-Game Page 1 -> Page 2 Standalone Button & Territory Timelapse */
+    .lb-timelapse-btn-row {
+      display: flex;
+      justify-content: center;
+    }
+
+    .tl-layout {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .tl-top-meta {
+      width: 100%;
+      max-width: 580px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .tl-clock {
+      font-family: var(--font-hero);
+      font-size: 14px;
+      color: var(--text-primary);
+      letter-spacing: 0.05em;
+    }
+
+    .tl-sweep-badge {
+      font-size: 11px;
+      font-weight: 700;
+      color: #0a0c10;
+      background: var(--text-warn);
+      border: 1px solid var(--border-bright);
+      padding: 3px 8px;
+      letter-spacing: 0.05em;
+    }
+
+    .tl-frame-tag {
+      font-size: 11px;
+      color: var(--text-muted);
+      background: var(--bg-input);
+      border: 1px solid var(--border-dim);
+      padding: 4px 8px;
+    }
+
+    .tl-territory-wrap {
+      width: 100%;
+      max-width: 580px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .tl-territory-bar {
+      width: 100%;
+      height: 16px;
+      background: #06080c;
+      border: 1px solid var(--border-default);
+      display: flex;
+      overflow: hidden;
+    }
+
+    .tl-territory-seg {
+      height: 100%;
+    }
+
+    .tl-territory-legend {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11px;
+    }
+
+    .tl-legend-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 700;
+    }
+
+    .tl-legend-swatch {
+      width: 10px;
+      height: 10px;
+      display: inline-block;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+    }
+
+    .tl-canvas-frame {
+      background: var(--floor-bg);
+      border: 2px solid var(--border-default);
+      padding: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #tl-canvas {
+      display: block;
+      width: min(460px, calc(100vw - 64px), calc(100dvh - 380px));
+      height: min(460px, calc(100vw - 64px), calc(100dvh - 380px));
+      min-width: 240px;
+      min-height: 240px;
+      image-rendering: pixelated;
+    }
+
+    .tl-controls {
+      width: 100%;
+      max-width: 580px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-dim);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .tl-scrubber-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .tl-scrubber-row input[type="range"] {
+      flex: 1;
+      accent-color: #38bdf8;
+      cursor: pointer;
+      margin: 0;
+    }
+
+    .tl-scrub-end {
+      font-size: 11px;
+      color: var(--text-muted);
+      min-width: 40px;
+      text-align: center;
+    }
+
+    .tl-playback-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .tl-speed-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .tl-gif-progress {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-top: 4px;
+      border-top: 1px solid #1e2633;
+    }
+
+    .tl-gif-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-warn);
+      font-weight: 700;
+    }
+
+    .tl-gif-track {
+      width: 100%;
+      height: 10px;
+      background: #06080c;
+      border: 1px solid var(--text-warn);
+    }
+
+    .tl-gif-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--text-warn);
+    }
+
+    .tl-key-hint {
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin: 0;
+    }
+
+    /* Ground Defense Shop & Revive Hover Tooltips + 20% Dim Backdrop (300ms fade-in) */
+    .gd-tooltip-dim {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.20);
+      opacity: 0;
+      pointer-events: none;
+      z-index: 36;
+      transition: opacity 300ms ease;
+    }
+
+    .gd-tooltip-dim.is-visible {
+      opacity: 1;
+    }
+
+    .gd-hover-tooltip {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 42;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 300ms ease;
+      max-width: 300px;
+      background: rgba(13, 17, 23, 0.96);
+      border: 2px solid var(--text-accent);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.72);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .gd-hover-tooltip.is-visible {
+      opacity: 1;
+    }
+
+    .gd-tooltip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .gd-tooltip-title {
+      font-family: var(--font-head);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-accent);
+    }
+
+    .gd-tooltip-tag {
+      font-size: 10px;
+      color: var(--text-warn);
+      border: 1px solid var(--text-warn);
+      padding: 1px 5px;
+      white-space: nowrap;
+    }
+
+    .gd-tooltip-desc {
+      font-size: 11px;
+      color: var(--text-primary);
+      line-height: 1.45;
+      margin: 0;
+    }
+
+    .is-tooltip-elevated {
+      position: relative;
+      z-index: 40 !important;
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.45);
+    }
+
+    .hud-bar.has-tooltip-focus,
+    .gd-left-hud.has-tooltip-focus {
+      position: relative;
+      z-index: 39 !important;
+    }
+
     /* Settings Modal */
     .settings-backdrop {
       position: fixed;
@@ -1693,7 +1980,7 @@
       }
     }
 
-    /* Ground Defense Damage Hit Flash & Low-HP Creeping Red Vignette (strictly below tutorial/toast/settings) */
+    /* Ground Defense Damage Hit Flash & Low-HP Creeping Red Vignette (GPU-composited, strictly below tutorial/toast/settings) */
     .gd-hit-overlay {
       position: fixed;
       inset: 0;
@@ -1701,6 +1988,43 @@
       height: 100vh;
       pointer-events: none;
       z-index: 30;
+      overflow: hidden;
+      contain: strict;
+    }
+
+    .gd-low-hp-layer,
+    .gd-hit-flash-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0;
+      contain: strict;
+    }
+
+    .gd-low-hp-layer {
+      background: radial-gradient(
+        ellipse at center,
+        rgba(206, 41, 41, 0) 38%,
+        rgba(206, 41, 41, 0.36) 66%,
+        rgba(206, 41, 41, 0.78) 88%,
+        rgba(206, 41, 41, 1) 100%
+      );
+      box-shadow: inset 0 0 110px 26px rgba(206, 41, 41, 0.55);
+      transform-origin: center center;
+      transform: scale(1.22);
+      will-change: opacity, transform;
+    }
+
+    .gd-hit-flash-layer {
+      background: radial-gradient(
+        ellipse at center,
+        rgba(239, 68, 68, 0) 64%,
+        rgba(239, 68, 68, 0.40) 84%,
+        rgba(239, 68, 68, 0.82) 94%,
+        rgba(239, 68, 68, 1) 100%
+      );
+      box-shadow: inset 0 0 56px 12px rgba(239, 68, 68, 0.52);
+      will-change: opacity;
     }
 
     /* Ground Defense Guided Camera-Zoom Tutorial Overlay */
@@ -1848,7 +2172,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.7</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.8</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm btn-accent hidden" id="btn-gd-tutorial" aria-label="Replay Ground Defense Tutorial" title="Ground Defense Guide">[ HOW TO PLAY ]</button>
@@ -1862,7 +2186,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.4.7 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
+        <p class="hero-sub">WEB CLIENT v1.4.8 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
       </div>
 
       <div class="panel">
@@ -2046,26 +2370,101 @@
       </div>
     </section>
 
-    <!-- SCREEN 4: LEADERBOARD -->
+    <!-- SCREEN 4: LEADERBOARD (2-Page Individual Standings & Territory Timelapse) -->
     <section id="screen-leaderboard" class="lb-wrap hidden" aria-label="Match Results">
       <div class="lb-head">
         <h1 id="lb-title">=== MATCH COMPLETE! ===</h1>
         <p class="hero-sub" id="lb-mode">GAMEMODE: TILES COLORING</p>
       </div>
 
-      <div class="panel">
-        <h2 class="panel-title" id="lb-panel-title">[ FINAL LEADERBOARD ]</h2>
-        <div class="lb-table" id="lb-table"></div>
+      <!-- PAGE 1: STANDINGS -->
+      <div id="lb-page-standings">
+        <div class="panel">
+          <h2 class="panel-title" id="lb-panel-title">[ FINAL LEADERBOARD ]</h2>
+          <div class="lb-table" id="lb-table"></div>
+        </div>
+
+        <div class="lb-timelapse-btn-row" id="lb-timelapse-btn-row">
+          <button type="button" class="btn btn-accent hidden" id="btn-view-timelapse">[ VIEW TERRITORY TIMELAPSE &#8594; ]</button>
+        </div>
+
+        <div class="lobby-footer">
+          <button type="button" class="btn btn-danger" id="btn-leave-end">[ LEAVE ROOM ]</button>
+          <div class="lobby-footer-right">
+            <button type="button" class="btn btn-success" id="btn-return-lobby">[ RETURN TO LOBBY ]</button>
+            <div class="waiting-box hidden" id="lb-waiting-msg">WAITING FOR HOST...</div>
+          </div>
+        </div>
       </div>
 
-      <div class="lobby-footer">
-        <button type="button" class="btn btn-danger" id="btn-leave-end">[ LEAVE ROOM ]</button>
-        <div class="waiting-box" id="lb-waiting-msg">WAITING FOR HOST...</div>
+      <!-- PAGE 2: TERRITORY TIMELAPSE -->
+      <div id="lb-page-timelapse" class="hidden">
+        <div class="panel">
+          <h2 class="panel-title" id="tl-panel-title">[ TERRITORY TIMELAPSE ]</h2>
+          <div class="tl-layout">
+            <div class="tl-top-meta">
+              <div class="tl-clock" id="tl-clock">00:00 / 00:00</div>
+              <span class="tl-sweep-badge hidden" id="tl-sweep-badge">VICTORY SWEEP</span>
+              <div class="tl-frame-tag" id="tl-frame-tag">FRAME 1 / 1 · 5x</div>
+            </div>
+
+            <div class="tl-territory-wrap">
+              <div class="tl-territory-bar" id="tl-territory-bar"></div>
+              <div class="tl-territory-legend" id="tl-territory-legend"></div>
+            </div>
+
+            <div class="tl-canvas-frame">
+              <canvas id="tl-canvas" width="490" height="490" aria-label="Match territory timelapse"></canvas>
+            </div>
+
+            <div class="tl-controls">
+              <div class="tl-scrubber-row">
+                <span class="tl-scrub-end" id="tl-scrub-cur">00:00</span>
+                <input type="range" id="tl-scrubber" min="0" max="0" step="1" value="0" aria-label="Timelapse scrubber" />
+                <span class="tl-scrub-end" id="tl-scrub-max">00:00</span>
+              </div>
+              <div class="tl-playback-row">
+                <button type="button" class="btn btn-sm btn-success" id="btn-tl-play-pause">[ PAUSE ]</button>
+                <div class="tl-speed-group" id="tl-speed-group"></div>
+                <button type="button" class="btn btn-sm btn-accent" id="btn-tl-walls">[ WALLS: ON ]</button>
+                <button type="button" class="btn btn-sm btn-warn" id="btn-tl-download-gif">[ DOWNLOAD GIF ]</button>
+              </div>
+              <div class="tl-gif-progress hidden" id="tl-gif-progress">
+                <div class="tl-gif-head">
+                  <span id="tl-gif-label">ENCODING GIF... 0%</span>
+                  <span id="tl-gif-detail">512px</span>
+                </div>
+                <div class="tl-gif-track">
+                  <div class="tl-gif-fill" id="tl-gif-fill"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="lobby-footer">
+          <button type="button" class="btn btn-accent" id="btn-tl-back">[ &#8592; BACK TO STANDINGS ]</button>
+          <button type="button" class="btn btn-success" id="btn-tl-return-lobby">[ RETURN TO LOBBY ]</button>
+        </div>
+
+        <p class="tl-key-hint" id="tl-key-hint">KEYS: [&#8592; / &#8594; / TAB] SWITCH PAGE &#183; [SPACE] PLAY / PAUSE TIMELAPSE</p>
       </div>
     </section>
   </main>
 
-  <canvas id="gd-hit-overlay" class="gd-hit-overlay hidden" aria-hidden="true"></canvas>
+  <div id="gd-hit-overlay" class="gd-hit-overlay hidden" aria-hidden="true">
+    <div id="gd-low-hp-layer" class="gd-low-hp-layer"></div>
+    <div id="gd-hit-flash-layer" class="gd-hit-flash-layer"></div>
+  </div>
+
+  <div id="gd-tooltip-dim" class="gd-tooltip-dim" aria-hidden="true"></div>
+  <div id="gd-hover-tooltip" class="gd-hover-tooltip" role="tooltip" aria-hidden="true">
+    <div class="gd-tooltip-head">
+      <span class="gd-tooltip-title" id="gd-tooltip-title"></span>
+      <span class="gd-tooltip-tag" id="gd-tooltip-tag"></span>
+    </div>
+    <p class="gd-tooltip-desc" id="gd-tooltip-desc"></p>
+  </div>
 
   <div id="gd-tutorial-overlay" class="gd-tut-overlay hidden" role="dialog" aria-modal="false" aria-labelledby="gd-tut-title">
     <div id="gd-tut-spotlight" class="gd-tut-spotlight"></div>
@@ -2114,9 +2513,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.4.7)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.4.8)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.4.7";
+    const APP_VERSION = "v1.4.8";
     const PROTOCOL_VERSION = 1;
     const DEFAULT_RELAY_URL = "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev";
     const MB2_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -2271,6 +2670,31 @@
       pulseSpeedHz: 0.5,
       pulseStrength: 0,
     });
+    const GD_REVIVE_DURATION_SEC = 3.0;
+    const GD_REVIVE_BAR_WIDTH_PX = 50;
+    const GD_REVIVE_NEON_COLOR = "#facc15";
+    const GD_HOVER_TOOLTIPS = Object.freeze({
+      medkit: {
+        title: "FIELD MEDKIT",
+        tag: "[1] · 100Y + 1R",
+        desc: "DEPLOYS A 5X5 HEALING RANGE AT THE NEAREST FLAG, LASTS FOR 10 SECONDS.",
+      },
+      reinforcement: {
+        title: "ALLY REINFORCEMENT",
+        tag: "[2] · 200Y · x6",
+        desc: "DEPLOY 6 ALLY COMBAT UNITS ON BLUE TILES AT YOUR DISPOSAL.",
+      },
+      revive: {
+        title: "INSTANT SELF-REVIVE",
+        tag: "CLICK · -1 HEART",
+        desc: "INSTANTLY REVIVES YOU AT AN ALLY FLAG, BUT CONSUMES -1 LIFE.",
+      },
+    });
+    const TIMELAPSE_SNAPSHOT_INTERVAL_SEC = 1.0;
+    const TIMELAPSE_SPEEDS = [1, 2, 3, 5, 10, 20];
+    const TIMELAPSE_DEFAULT_SPEED = 5;
+    const TIMELAPSE_GIF_RES = 512;
+    const TIMELAPSE_FLOOD_WAVES = 16;
 
     const GD_TUTORIAL_CONFIG = {
       cameraPanSpeed: 7,
@@ -2460,8 +2884,13 @@
     const GO_ANIM_SEC = 0.65;
     const ESC_CONFIRM_MS = 1500;
     const PING_INTERVAL_MS = 2000;
+    const WS_KEEPALIVE_INTERVAL_MS = 25000;
     const RTC_ICE_SERVERS = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
     const RTC_OPEN_TIMEOUT_MS = 6000;
+    const RTC_DISCONNECT_TEARDOWN_MS = 2500;
+    const OUTGOING_RATE_LIMIT_PER_SEC = 80;
+    const DROPPABLE_RATE_LIMIT_TYPES = new Set(["AIM"]);
+    const REVIVE_DEBOUNCE_MS = 500;
     const RTC_SIGNALING_TYPES = new Set(["RTC_OFFER", "RTC_ANSWER", "RTC_ICE", "JOIN"]);
     const FAST_CHANNEL_TYPES = new Set(["MOVE_POS", "MOVE", "AIM", "PING", "PONG"]);
     const PENDING_MOVE_CAP = 16;
@@ -3643,6 +4072,7 @@
 
       ws: null,
       pingTimer: null,
+      wsKeepaliveTimer: null,
       handshakeTimer: null,
       connected: false,
 
@@ -3656,6 +4086,7 @@
       lobbySettings: defaultSettings(),
 
       // Active game state
+      activeMatchId: 0,
       gamemode: MODE_TILES,
       gridSize: 25,
       walls: [],
@@ -3701,7 +4132,11 @@
       rtcDc: null,
       rtcFastDc: null,
       rtcTimeout: null,
+      rtcDisconnectTimer: null,
       rttMs: null,
+      reviveDebounceTimer: null,
+      outBudgetTokens: OUTGOING_RATE_LIMIT_PER_SEC,
+      outBudgetLastMs: 0,
 
       // Client-owned movement, held inputs & ESC double-tap
       moveSeq: 0,
@@ -3777,10 +4212,34 @@
       gdLastHurtSfxAt: 0,
       gdHitFlashAnim: null,
       gdHitOverlayVisible: false,
-      gdLastOverlayState: { hitAlpha: 0, creepAlpha: 0, creepSpreadFrac: 0 },
+      gdLastOverlayState: { hitAlpha: 0, creepAlpha: 0, creepSpreadFrac: 0, creepScale: 1.22 },
+      gdAppliedLowHpOpacity: -1,
+      gdAppliedLowHpScale: -1,
+      gdAppliedHitOpacity: -1,
 
-      // Leaderboard
+      // Leaderboard, Individual Return-to-Lobby & Territory Timelapse
       gameOverData: null,
+      cachedLobbyPacket: null,
+      timelapseMode: MODE_TILES,
+      timelapseGridSize: 25,
+      timelapseWalls: [],
+      timelapsePois: [],
+      timelapseSnapshots: [],
+      timelapseMatchSnapCount: 0,
+      timelapseLastRecordSec: -10,
+      timelapseDurationSec: 0,
+      timelapsePage: 1,
+      timelapsePlaying: true,
+      timelapseSpeed: TIMELAPSE_DEFAULT_SPEED,
+      timelapseShowWalls: true,
+      timelapseFrameFloat: 0,
+      timelapseEndHoldSec: 0,
+      timelapseLastRafMs: 0,
+      timelapseRafId: null,
+      timelapseEncodingGif: false,
+      gdLastKoIndicators: [],
+      gdHoverTooltipKey: null,
+      gdHoverTooltipAnchor: null,
     };
 
     // DOM Elements
@@ -3793,6 +4252,8 @@
       toast: document.getElementById("toast"),
 
       gdHitOverlay: document.getElementById("gd-hit-overlay"),
+      gdLowHpLayer: document.getElementById("gd-low-hp-layer"),
+      gdHitFlashLayer: document.getElementById("gd-hit-flash-layer"),
       gdTutorialOverlay: document.getElementById("gd-tutorial-overlay"),
       gdTutSpotlight: document.getElementById("gd-tut-spotlight"),
       gdTutCard: document.getElementById("gd-tut-card"),
@@ -3889,8 +4350,38 @@
       lbMode: document.getElementById("lb-mode"),
       lbPanelTitle: document.getElementById("lb-panel-title"),
       lbTable: document.getElementById("lb-table"),
+      lbPageStandings: document.getElementById("lb-page-standings"),
+      lbPageTimelapse: document.getElementById("lb-page-timelapse"),
+      btnViewTimelapse: document.getElementById("btn-view-timelapse"),
       btnLeaveEnd: document.getElementById("btn-leave-end"),
+      btnReturnLobby: document.getElementById("btn-return-lobby"),
       lbWaitingMsg: document.getElementById("lb-waiting-msg"),
+      tlPanelTitle: document.getElementById("tl-panel-title"),
+      tlClock: document.getElementById("tl-clock"),
+      tlSweepBadge: document.getElementById("tl-sweep-badge"),
+      tlFrameTag: document.getElementById("tl-frame-tag"),
+      tlTerritoryBar: document.getElementById("tl-territory-bar"),
+      tlTerritoryLegend: document.getElementById("tl-territory-legend"),
+      tlCanvas: document.getElementById("tl-canvas"),
+      tlScrubCur: document.getElementById("tl-scrub-cur"),
+      tlScrubMax: document.getElementById("tl-scrub-max"),
+      tlScrubber: document.getElementById("tl-scrubber"),
+      btnTlPlayPause: document.getElementById("btn-tl-play-pause"),
+      tlSpeedGroup: document.getElementById("tl-speed-group"),
+      btnTlWalls: document.getElementById("btn-tl-walls"),
+      btnTlDownloadGif: document.getElementById("btn-tl-download-gif"),
+      tlGifProgress: document.getElementById("tl-gif-progress"),
+      tlGifLabel: document.getElementById("tl-gif-label"),
+      tlGifDetail: document.getElementById("tl-gif-detail"),
+      tlGifFill: document.getElementById("tl-gif-fill"),
+      btnTlBack: document.getElementById("btn-tl-back"),
+      btnTlReturnLobby: document.getElementById("btn-tl-return-lobby"),
+      tlKeyHint: document.getElementById("tl-key-hint"),
+      gdTooltipDim: document.getElementById("gd-tooltip-dim"),
+      gdHoverTooltip: document.getElementById("gd-hover-tooltip"),
+      gdTooltipTitle: document.getElementById("gd-tooltip-title"),
+      gdTooltipTag: document.getElementById("gd-tooltip-tag"),
+      gdTooltipDesc: document.getElementById("gd-tooltip-desc"),
     };
 
     let toastTimer = null;
@@ -3934,14 +4425,19 @@
       el.topbarTitle.textContent = `MAZE BATTLE // ${subtitles[next] || `WEB CLIENT ${APP_VERSION}`}`;
 
       if (next === "GAME") {
+        stopTimelapseLoop();
         startGameLoop();
       } else {
         stopGameLoop();
         stopGdTutorial(false);
         clearHeldInputs();
         clearGdHitOverlay();
+        hideGdHoverTooltip();
         state.gdDisplayHp.clear();
         state.gdHpAnimLastSec = null;
+        if (next !== "LEADERBOARD") {
+          stopTimelapseLoop();
+        }
       }
       updateGdTutorialButtonVisibility();
       renderDevConsole();
@@ -3973,9 +4469,10 @@
     }
 
     function updateTransportMode() {
-      if (state.rtcFastDc && state.rtcFastDc.readyState === "open") {
+      const rtcDisconnected = Boolean(state.rtcPc && state.rtcPc.connectionState === "disconnected");
+      if (!rtcDisconnected && state.rtcFastDc && state.rtcFastDc.readyState === "open") {
         state.transportMode = "P2P-UDP";
-      } else if (state.rtcDc && state.rtcDc.readyState === "open") {
+      } else if (!rtcDisconnected && state.rtcDc && state.rtcDc.readyState === "open") {
         state.transportMode = "P2P";
       } else {
         state.transportMode = state.isLoopbackConn ? "LOCAL" : "RELAY";
@@ -3983,9 +4480,20 @@
       if (state.screen === "GAME") renderDevConsole();
     }
 
+    function startWsKeepalive() {
+      clearInterval(state.wsKeepaliveTimer);
+      state.wsKeepaliveTimer = setInterval(() => {
+        if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+          sendWsPacket({ type: "PING", t: performance.now(), ws_keepalive: true });
+        }
+      }, WS_KEEPALIVE_INTERVAL_MS);
+    }
+
     function teardownRtc() {
       clearTimeout(state.rtcTimeout);
       state.rtcTimeout = null;
+      clearTimeout(state.rtcDisconnectTimer);
+      state.rtcDisconnectTimer = null;
       if (state.rtcFastDc) {
         const fastDc = state.rtcFastDc;
         state.rtcFastDc = null;
@@ -4028,12 +4536,19 @@
 
     function cleanupConnection() {
       clearInterval(state.pingTimer);
+      clearInterval(state.wsKeepaliveTimer);
       clearTimeout(state.handshakeTimer);
+      clearTimeout(state.reviveDebounceTimer);
       state.pingTimer = null;
+      state.wsKeepaliveTimer = null;
       state.handshakeTimer = null;
+      state.reviveDebounceTimer = null;
       state.busy = false;
       state.connected = false;
       state.escConfirmUntil = 0;
+      state.activeMatchId = 0;
+      state.outBudgetTokens = OUTGOING_RATE_LIMIT_PER_SEC;
+      state.outBudgetLastMs = 0;
 
       teardownRtc();
       state.rttMs = null;
@@ -4062,6 +4577,9 @@
       state.roomCode = "";
       state.localRoomCode = "";
       state.lobbyDevMode = false;
+      state.cachedLobbyPacket = null;
+      resetTimelapseRecording();
+      hideGdHoverTooltip();
       resetMovePrediction();
       stopGdTutorial(false);
       clearHeldInputs();
@@ -4071,6 +4589,7 @@
       el.btnAbortGame.classList.add("hidden");
       el.gameFooter.classList.add("hidden");
       el.btnRevive.classList.add("hidden");
+      el.btnRevive.disabled = false;
       el.gdLeftHud.classList.add("hidden");
       el.gdShopRow.classList.add("hidden");
       el.btnMedkit.classList.add("hidden");
@@ -4102,9 +4621,32 @@
       return true;
     }
 
+    function consumeOutgoingBudget(droppable) {
+      const nowMs = performance.now();
+      if (state.outBudgetLastMs > 0) {
+        const dtSec = Math.max(0, (nowMs - state.outBudgetLastMs) / 1000);
+        state.outBudgetTokens = Math.min(
+          OUTGOING_RATE_LIMIT_PER_SEC,
+          state.outBudgetTokens + dtSec * OUTGOING_RATE_LIMIT_PER_SEC
+        );
+      }
+      state.outBudgetLastMs = nowMs;
+      if (droppable) {
+        if (state.outBudgetTokens < 1) return false;
+        state.outBudgetTokens -= 1;
+        return true;
+      }
+      state.outBudgetTokens = Math.max(0, state.outBudgetTokens - 1);
+      return true;
+    }
+
     function sendPacket(obj) {
+      const isDroppable = Boolean(obj && DROPPABLE_RATE_LIMIT_TYPES.has(obj.type));
+      if (!consumeOutgoingBudget(isDroppable)) return false;
+
       const isSignaling = Boolean(obj && RTC_SIGNALING_TYPES.has(obj.type));
-      if (!isSignaling) {
+      const rtcDisconnected = Boolean(state.rtcPc && state.rtcPc.connectionState === "disconnected");
+      if (!isSignaling && !rtcDisconnected) {
         const isFast = Boolean(obj && FAST_CHANNEL_TYPES.has(obj.type));
         if (isFast && state.rtcFastDc && state.rtcFastDc.readyState === "open") {
           const json = JSON.stringify(obj);
@@ -4147,7 +4689,11 @@
         return;
       }
       if (!pkt || typeof pkt !== "object" || typeof pkt.type !== "string") return;
-      handleServerPacket(pkt);
+      try {
+        handleServerPacket(pkt);
+      } catch (err) {
+        console.error("Failed to handle server packet:", pkt.type, err);
+      }
     }
 
     function startWebRtcUpgrade() {
@@ -4195,6 +4741,19 @@
         if (state.rtcPc !== pc) return;
         if (pc.connectionState === "failed" || pc.connectionState === "closed") {
           teardownRtc();
+        } else if (pc.connectionState === "disconnected") {
+          updateTransportMode();
+          if (!state.rtcDisconnectTimer) {
+            state.rtcDisconnectTimer = setTimeout(() => {
+              if (state.rtcPc === pc && pc.connectionState === "disconnected") {
+                teardownRtc();
+              }
+            }, RTC_DISCONNECT_TEARDOWN_MS);
+          }
+        } else if (pc.connectionState === "connected") {
+          clearTimeout(state.rtcDisconnectTimer);
+          state.rtcDisconnectTimer = null;
+          updateTransportMode();
         }
       };
 
@@ -4336,6 +4895,7 @@
 
       ws.onopen = () => {
         if (state.ws !== ws) return;
+        startWsKeepalive();
         const joinPkt = {
           type: "JOIN",
           username: cleanUser,
@@ -4388,6 +4948,9 @@
           state.pingTimer = setInterval(() => {
             sendPacket({ type: "PING", t: performance.now() });
           }, PING_INTERVAL_MS);
+          if (!state.wsKeepaliveTimer) {
+            startWsKeepalive();
+          }
           if (pkt.webrtc === true && typeof RTCPeerConnection === "function" && !state.isLoopbackConn) {
             startWebRtcUpgrade();
           }
@@ -4443,6 +5006,9 @@
           break;
         }
         case "PONG": {
+          if (pkt.ws_keepalive && (state.transportMode === "P2P" || state.transportMode === "P2P-UDP")) {
+            break;
+          }
           const sentT = Number(pkt.t);
           if (Number.isFinite(sentT)) {
             const sample = Math.max(0, performance.now() - sentT);
@@ -4454,7 +5020,7 @@
       }
     }
 
-    function applyLobbyState(pkt) {
+    function applyLobbyState(pkt, forceEnterLobby = false) {
       if (pkt.room_code) state.roomCode = String(pkt.room_code);
       if (pkt.local_room_code) state.localRoomCode = String(pkt.local_room_code);
       if ("tunnel_active" in pkt) state.tunnelActive = Boolean(pkt.tunnel_active);
@@ -4471,12 +5037,21 @@
         }
       }
       state.lobbyDevMode = Boolean(pkt.dev_mode);
+      state.cachedLobbyPacket = pkt;
       updateDevBadge();
+
+      // Silent background lobby sync while player is still viewing Standings or Timelapse!
+      if (state.screen === "LEADERBOARD" && !forceEnterLobby) {
+        return;
+      }
 
       // Cleanly tear down active match state on Host ABORT_GAME or Return to Lobby
       stopGameLoop();
       stopGdTutorial(false);
       clearHeldInputs();
+      clearTimeout(state.reviveDebounceTimer);
+      state.reviveDebounceTimer = null;
+      state.activeMatchId = 0;
       state.escConfirmUntil = 0;
       resetMovePrediction();
       state.serverCountdown = 0;
@@ -4490,6 +5065,7 @@
       el.btnAbortGame.classList.add("hidden");
       el.gameFooter.classList.add("hidden");
       el.btnRevive.classList.add("hidden");
+      el.btnRevive.disabled = false;
       el.gdLeftHud.classList.add("hidden");
       el.gdShopRow.classList.add("hidden");
       el.btnMedkit.classList.add("hidden");
@@ -4507,6 +5083,15 @@
     // ------------------------------------------------------------------
     function sendLobbySettingsUpdate(patch) {
       if (!state.isHost) return;
+      if (patch && "gamemode" in patch) {
+        const targetCap = maxPlayersForGamemode(patch.gamemode);
+        if (state.lobbyPlayers.length > targetCap) {
+          const gmInfo = GAMEMODE_CATALOG.find((m) => m.id === patch.gamemode);
+          const gmName = gmInfo ? gmInfo.name : String(patch.gamemode);
+          showToast(`${gmName} supports at most ${targetCap} players (${state.lobbyPlayers.length} in lobby).`, 3200);
+          return;
+        }
+      }
       const next = { ...defaultSettings(), ...state.lobbySettings, ...patch };
       if (next.gamemode === MODE_GROUND && Number(next.grid_size) < GD_MIN_GRID) {
         next.grid_size = GD_MIN_GRID;
@@ -4648,7 +5233,7 @@
       el.lobbyWaitingMsg.style.borderColor = "";
       el.lobbyWaitingMsg.classList.toggle("hidden", state.isHost);
       el.btnStartMatch.classList.toggle("hidden", !state.isHost);
-      el.btnStartMatch.disabled = state.lobbyPlayers.length < minP;
+      el.btnStartMatch.disabled = state.lobbyPlayers.length < minP || state.lobbyPlayers.length > cap;
 
       const appendTextRow = (label, value) => {
         const r = document.createElement("div");
@@ -4810,6 +5395,12 @@
         return;
       }
 
+      state.activeMatchId = Number(pkt.match_id) || 0;
+      clearTimeout(state.reviveDebounceTimer);
+      state.reviveDebounceTimer = null;
+      el.btnRevive.disabled = false;
+      state.outBudgetTokens = OUTGOING_RATE_LIMIT_PER_SEC;
+      state.outBudgetLastMs = 0;
       state.gamemode = pkt.gamemode || MODE_TILES;
       state.gridSize = n;
       state.walls = pkt.walls;
@@ -4852,6 +5443,8 @@
       resetCameraState();
       resetLiveLeaderboard();
       resetGdState();
+      resetTimelapseRecording();
+      hideGdHoverTooltip();
 
       if (state.gamemode === MODE_GROUND && pkt.gd_init && typeof pkt.gd_init === "object") {
         const gdi = pkt.gd_init;
@@ -4889,6 +5482,10 @@
       el.btnAbortGame.classList.toggle("hidden", !state.isHost);
       el.gameFooter.classList.toggle("hidden", !state.isHost);
       switchScreen("GAME");
+      if (state.gamemode === MODE_GROUND || state.gamemode === MODE_TILES) {
+        initTimelapseForCurrentMatch();
+        captureTimelapseSnapshot(0, now);
+      }
       updateGdTutorialButtonVisibility();
       renderHud();
       updateLiveLeaderboard(now);
@@ -4908,6 +5505,10 @@
     }
 
     function applyStateUpdate(pkt, initial) {
+      if (!initial && state.screen !== "GAME") return;
+      if (pkt.match_id != null && state.activeMatchId > 0 && Number(pkt.match_id) !== state.activeMatchId) {
+        return;
+      }
       const sseq = Number(pkt.state_seq) || 0;
       if (sseq > 0) {
         if (sseq <= state.lastStateSeq) return;
@@ -5140,7 +5741,12 @@
         }
       }
 
-      if (state.screen === "GAME") renderHud();
+      if (state.screen === "GAME") {
+        renderHud();
+        if (!initial && (state.gamemode === MODE_GROUND || state.gamemode === MODE_TILES) && state.serverCountdown <= 0) {
+          maybeRecordTimelapseSnapshot(now);
+        }
+      }
     }
 
     function resetGdState() {
@@ -5555,6 +6161,7 @@
 
         const canSelfRevive = Boolean(me && me.knocked_out && Number(me.lives || 0) > 0);
         el.btnRevive.classList.toggle("hidden", !canSelfRevive);
+        el.btnRevive.disabled = Boolean(!canSelfRevive || state.reviveDebounceTimer);
 
         // Update Left Ground Defense Vitals HUD
         const maxLives = GD_DIFF_MAX_LIVES[state.gdDifficulty] ?? 2;
@@ -5813,7 +6420,7 @@
       const lc = GD_LOW_HP_CREEP_CONFIG;
       const hp = Number(hpPct);
       if (!lc.enabled || isKo || !Number.isFinite(hp) || hp <= 0 || hp >= lc.startThresholdPct) {
-        return { alpha: 0, spreadFrac: 0, severity: 0 };
+        return { alpha: 0, spreadFrac: 0, severity: 0, scale: 1.22 };
       }
       const thresh = Math.max(1, lc.startThresholdPct);
       const linearSev = Math.max(0, Math.min(1, (thresh - hp) / thresh));
@@ -5821,66 +6428,32 @@
       const alpha = Math.min(0.95, lc.maxOpacity * severity);
       const maxSpread = Math.max(0.15, Math.min(0.75, lc.creepSpreadPct / 100));
       const minSpread = Math.min(0.10, maxSpread * 0.28);
-      const spreadFrac = minSpread + (maxSpread - minSpread) * Math.pow(linearSev, 0.90);
-      return { alpha, spreadFrac, severity };
+      const creepProgress = Math.pow(linearSev, 0.90);
+      const spreadFrac = minSpread + (maxSpread - minSpread) * creepProgress;
+      // GPU-composited scale creeps red edges inward from 1.22 near 49% HP down to 1.00 at critical HP
+      const scale = 1.22 - 0.22 * creepProgress;
+      return { alpha, spreadFrac, severity, scale };
     }
 
     function clearGdHitOverlay() {
       state.gdHitFlashAnim = null;
-      state.gdLastOverlayState = { hitAlpha: 0, creepAlpha: 0, creepSpreadFrac: 0 };
+      state.gdLastOverlayState = { hitAlpha: 0, creepAlpha: 0, creepSpreadFrac: 0, creepScale: 1.22 };
+      if (el.gdLowHpLayer && state.gdAppliedLowHpOpacity !== 0) {
+        el.gdLowHpLayer.style.opacity = "0";
+        state.gdAppliedLowHpOpacity = 0;
+      }
+      if (el.gdLowHpLayer && state.gdAppliedLowHpScale !== 1.22) {
+        el.gdLowHpLayer.style.transform = "scale(1.22)";
+        state.gdAppliedLowHpScale = 1.22;
+      }
+      if (el.gdHitFlashLayer && state.gdAppliedHitOpacity !== 0) {
+        el.gdHitFlashLayer.style.opacity = "0";
+        state.gdAppliedHitOpacity = 0;
+      }
       if (el.gdHitOverlay) {
         el.gdHitOverlay.classList.add("hidden");
-        if (state.gdHitOverlayVisible && el.gdHitOverlay.width > 0 && el.gdHitOverlay.height > 0) {
-          const ctx = el.gdHitOverlay.getContext("2d");
-          if (ctx) ctx.clearRect(0, 0, el.gdHitOverlay.width, el.gdHitOverlay.height);
-        }
       }
       state.gdHitOverlayVisible = false;
-    }
-
-    function drawGdVignettePass(ctx, w, h, r, g, b, strength, spreadFrac) {
-      if (strength <= 0.002 || spreadFrac <= 0.005) return;
-      const cx = w * 0.5;
-      const cy = h * 0.5;
-      const outerR = Math.hypot(cx, cy);
-      const innerR = outerR * Math.max(0.08, 1.0 - spreadFrac * 1.18);
-      if (typeof ctx.createRadialGradient === "function") {
-        const rad = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-        rad.addColorStop(0.0, `rgba(${r}, ${g}, ${b}, 0)`);
-        rad.addColorStop(0.48, `rgba(${r}, ${g}, ${b}, ${(strength * 0.36).toFixed(4)})`);
-        rad.addColorStop(0.82, `rgba(${r}, ${g}, ${b}, ${(strength * 0.78).toFixed(4)})`);
-        rad.addColorStop(1.0, `rgba(${r}, ${g}, ${b}, ${strength.toFixed(4)})`);
-        ctx.fillStyle = rad;
-        ctx.fillRect(0, 0, w, h);
-      }
-
-      const minDim = Math.min(w, h);
-      const edgePx = Math.max(16, Math.round(minDim * spreadFrac * 0.85));
-      const stripAlpha = strength * 0.48;
-
-      const topG = ctx.createLinearGradient(0, 0, 0, edgePx);
-      topG.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${stripAlpha.toFixed(4)})`);
-      topG.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-      ctx.fillStyle = topG;
-      ctx.fillRect(0, 0, w, edgePx);
-
-      const botG = ctx.createLinearGradient(0, h, 0, h - edgePx);
-      botG.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${stripAlpha.toFixed(4)})`);
-      botG.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-      ctx.fillStyle = botG;
-      ctx.fillRect(0, h - edgePx, w, edgePx);
-
-      const leftG = ctx.createLinearGradient(0, 0, edgePx, 0);
-      leftG.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${stripAlpha.toFixed(4)})`);
-      leftG.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-      ctx.fillStyle = leftG;
-      ctx.fillRect(0, 0, edgePx, h);
-
-      const rightG = ctx.createLinearGradient(w, 0, w - edgePx, 0);
-      rightG.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${stripAlpha.toFixed(4)})`);
-      rightG.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-      ctx.fillStyle = rightG;
-      ctx.fillRect(w - edgePx, 0, edgePx, h);
     }
 
     function renderGdHitOverlay(nowMs = performance.now()) {
@@ -5901,51 +6474,62 @@
         hitAlpha,
         creepAlpha: creep.alpha,
         creepSpreadFrac: creep.spreadFrac,
+        creepScale: creep.scale,
       };
 
       if (creep.alpha <= 0.002 && hitAlpha <= 0.002) {
-        if (state.gdHitOverlayVisible && el.gdHitOverlay) {
-          const ctx = el.gdHitOverlay.getContext("2d");
-          if (ctx && el.gdHitOverlay.width > 0 && el.gdHitOverlay.height > 0) {
-            ctx.clearRect(0, 0, el.gdHitOverlay.width, el.gdHitOverlay.height);
+        if (state.gdHitOverlayVisible) {
+          if (el.gdLowHpLayer && state.gdAppliedLowHpOpacity !== 0) {
+            el.gdLowHpLayer.style.opacity = "0";
+            state.gdAppliedLowHpOpacity = 0;
           }
-          el.gdHitOverlay.classList.add("hidden");
+          if (el.gdHitFlashLayer && state.gdAppliedHitOpacity !== 0) {
+            el.gdHitFlashLayer.style.opacity = "0";
+            state.gdAppliedHitOpacity = 0;
+          }
+          if (el.gdHitOverlay) el.gdHitOverlay.classList.add("hidden");
           state.gdHitOverlayVisible = false;
         }
         return;
       }
 
-      const canvas = el.gdHitOverlay;
-      if (!canvas) return;
-      const w = Math.max(1, Math.round(Number(window.innerWidth) || 1280));
-      const h = Math.max(1, Math.round(Number(window.innerHeight) || 720));
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
+      if (!el.gdHitOverlay) return;
       if (!state.gdHitOverlayVisible) {
-        canvas.classList.remove("hidden");
+        el.gdHitOverlay.classList.remove("hidden");
         state.gdHitOverlayVisible = true;
       }
 
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      ctx.clearRect(0, 0, w, h);
-
-      // Layer 1: Steady Low-HP Creeping Red Vignette (NO heartbeat pulse)
-      if (creep.alpha > 0.002) {
-        const [lr, lg, lb] = GD_LOW_HP_CREEP_CONFIG.rgb;
-        const cr = Math.max(0, Math.round(lr * (0.94 - creep.severity * 0.14)));
-        const cg = Math.max(0, Math.round(lg * (0.78 - creep.severity * 0.35)));
-        const cb = Math.max(0, Math.round(lb * (0.78 - creep.severity * 0.35)));
-        drawGdVignettePass(ctx, w, h, cr, cg, cb, creep.alpha, creep.spreadFrac);
+      // Layer 1: GPU-composited Low-HP Creeping Red Vignette (only mutate DOM when delta >= 0.005)
+      const nextCreepOp = creep.alpha <= 0.002 ? 0 : creep.alpha;
+      if (el.gdLowHpLayer) {
+        if (
+          state.gdAppliedLowHpOpacity < 0 ||
+          (nextCreepOp === 0 && state.gdAppliedLowHpOpacity !== 0) ||
+          Math.abs(nextCreepOp - state.gdAppliedLowHpOpacity) >= 0.005
+        ) {
+          el.gdLowHpLayer.style.opacity = nextCreepOp === 0 ? "0" : nextCreepOp.toFixed(3);
+          state.gdAppliedLowHpOpacity = nextCreepOp;
+        }
+        if (
+          nextCreepOp > 0 &&
+          (state.gdAppliedLowHpScale < 0 || Math.abs(creep.scale - state.gdAppliedLowHpScale) >= 0.005)
+        ) {
+          el.gdLowHpLayer.style.transform = `scale(${creep.scale.toFixed(3)})`;
+          state.gdAppliedLowHpScale = creep.scale;
+        }
       }
 
-      // Layer 2: Sharp Damage Hit Flash Edge Vignette on top
-      if (hitAlpha > 0.002) {
-        const [hr, hg, hb] = GD_HIT_FLASH_CONFIG.rgb;
-        const spreadFrac = GD_HIT_FLASH_CONFIG.edgeSpreadPct / 100;
-        drawGdVignettePass(ctx, w, h, hr, hg, hb, hitAlpha, spreadFrac);
+      // Layer 2: GPU-composited Sharp Damage Hit Flash Vignette on top (only mutate DOM when delta >= 0.005)
+      const nextHitOp = hitAlpha <= 0.002 ? 0 : hitAlpha;
+      if (el.gdHitFlashLayer) {
+        if (
+          state.gdAppliedHitOpacity < 0 ||
+          (nextHitOp === 0 && state.gdAppliedHitOpacity !== 0) ||
+          Math.abs(nextHitOp - state.gdAppliedHitOpacity) >= 0.005
+        ) {
+          el.gdHitFlashLayer.style.opacity = nextHitOp === 0 ? "0" : nextHitOp.toFixed(3);
+          state.gdAppliedHitOpacity = nextHitOp;
+        }
       }
     }
 
@@ -6208,18 +6792,1014 @@
     }
 
     // ------------------------------------------------------------------
+    // Territory Timelapse Recording, BFS Victory Flood & Pure-JS GIF89a
+    // ------------------------------------------------------------------
+    const TIMELAPSE_GIF_PALETTE = [
+      [7, 9, 13],       // 0: floor #07090d
+      [16, 19, 25],     // 1: panel #101319
+      [10, 12, 16],     // 2: bg main #0a0c10
+      [238, 242, 246],  // 3: wall white #eef2f6
+      [27, 83, 108],    // 4: GD ally blue tile
+      [56, 189, 248],   // 5: cyan / ally bright
+      [36, 98, 44],     // 6: GD enemy green tile
+      [34, 197, 94],    // 7: enemy bright
+      [148, 163, 184],  // 8: neutral muted
+      [244, 48, 48],    // 9: neutral flag red
+      [250, 204, 21],   // 10: P2 yellow bright
+      [108, 90, 15],    // 11: P2 yellow tile
+      [232, 121, 249],  // 12: P3 magenta bright
+      [101, 55, 109],   // 13: P3 magenta tile
+      [251, 146, 60],   // 14: P4 orange bright
+      [109, 65, 31],    // 15: P4 orange tile
+      [163, 230, 53],   // 16: P5 lime bright
+      [72, 101, 28],    // 17: P5 lime tile
+      [167, 139, 250],  // 18: P6 violet bright
+      [74, 62, 111],    // 19: P6 violet tile
+      [251, 113, 133],  // 20: P7 coral bright
+      [109, 51, 61],    // 21: P7 coral tile
+      [45, 212, 191],   // 22: P8 teal bright
+      [22, 93, 86],     // 23: P8 teal tile
+      [226, 232, 240],  // 24: P9 silver bright
+      [98, 102, 106],   // 25: P9 silver tile
+      [28, 84, 108],    // 26: P1 cyan dim tile
+      [37, 44, 58],     // 27: unclaimed bar gray
+      [74, 222, 128],   // 28: success green
+      [248, 113, 113],  // 29: error red
+      [254, 240, 138],  // 30: soft gold
+      [242, 245, 250],  // 31: pure text white
+    ];
+
+    let _timelapseGifLut = null;
+    function getTimelapseGifLut() {
+      if (_timelapseGifLut) return _timelapseGifLut;
+      const lut = new Uint8Array(32768);
+      for (let r5 = 0; r5 < 32; r5++) {
+        const r = (r5 << 3) | (r5 >> 2);
+        for (let g5 = 0; g5 < 32; g5++) {
+          const g = (g5 << 3) | (g5 >> 2);
+          for (let b5 = 0; b5 < 32; b5++) {
+            const b = (b5 << 3) | (b5 >> 2);
+            let bestIdx = 0;
+            let bestDist = Infinity;
+            for (let i = 0; i < TIMELAPSE_GIF_PALETTE.length; i++) {
+              const dr = r - TIMELAPSE_GIF_PALETTE[i][0];
+              const dg = g - TIMELAPSE_GIF_PALETTE[i][1];
+              const db = b - TIMELAPSE_GIF_PALETTE[i][2];
+              const d = dr * dr + dg * dg + db * db;
+              if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+              }
+            }
+            lut[(r5 << 10) | (g5 << 5) | b5] = bestIdx;
+          }
+        }
+      }
+      _timelapseGifLut = lut;
+      return lut;
+    }
+
+    function quantizeTimelapseRgba(rgba, pixelCount) {
+      const lut = getTimelapseGifLut();
+      const out = new Uint8Array(pixelCount);
+      for (let i = 0, p = 0; i < pixelCount; i++, p += 4) {
+        const key = ((rgba[p] >> 3) << 10) | ((rgba[p + 1] >> 3) << 5) | (rgba[p + 2] >> 3);
+        out[i] = lut[key];
+      }
+      return out;
+    }
+
+    function lzwEncodeGifIndices(indices, minCodeSize) {
+      const clearCode = 1 << minCodeSize;
+      const eoiCode = clearCode + 1;
+      const outChunks = [];
+      const subBlock = new Uint8Array(256);
+      let subLen = 0;
+      let bitBuf = 0;
+      let bitCount = 0;
+
+      const emitByte = (b) => {
+        subBlock[subLen++] = b & 0xff;
+        if (subLen === 255) {
+          outChunks.push(255);
+          for (let i = 0; i < 255; i++) outChunks.push(subBlock[i]);
+          subLen = 0;
+        }
+      };
+
+      const emitCode = (code, size) => {
+        bitBuf |= (code << bitCount);
+        bitCount += size;
+        while (bitCount >= 8) {
+          emitByte(bitBuf & 0xff);
+          bitBuf >>>= 8;
+          bitCount -= 8;
+        }
+      };
+
+      const HASH_SIZE = 8192;
+      const hashKeys = new Int32Array(HASH_SIZE);
+      const hashVals = new Int16Array(HASH_SIZE);
+      let codeSize = minCodeSize + 1;
+      let nextCode = eoiCode + 1;
+      hashKeys.fill(-1);
+      emitCode(clearCode, codeSize);
+
+      if (indices.length > 0) {
+        let prefix = indices[0];
+        for (let i = 1; i < indices.length; i++) {
+          const k = indices[i];
+          const fkey = (prefix << 8) | k;
+          let slot = ((fkey * 2654435761) >>> 19) & (HASH_SIZE - 1);
+          let found = -1;
+          while (hashKeys[slot] !== -1) {
+            if (hashKeys[slot] === fkey) {
+              found = hashVals[slot];
+              break;
+            }
+            slot = (slot + 1) & (HASH_SIZE - 1);
+          }
+          if (found !== -1) {
+            prefix = found;
+          } else {
+            emitCode(prefix, codeSize);
+            if (nextCode < 4096) {
+              hashKeys[slot] = fkey;
+              hashVals[slot] = nextCode;
+              nextCode++;
+              if (nextCode > (1 << codeSize) && codeSize < 12) codeSize++;
+            } else {
+              emitCode(clearCode, codeSize);
+              hashKeys.fill(-1);
+              codeSize = minCodeSize + 1;
+              nextCode = eoiCode + 1;
+            }
+            prefix = k;
+          }
+        }
+        emitCode(prefix, codeSize);
+      }
+
+      emitCode(eoiCode, codeSize);
+      if (bitCount > 0) emitByte(bitBuf & 0xff);
+      if (subLen > 0) {
+        outChunks.push(subLen);
+        for (let i = 0; i < subLen; i++) outChunks.push(subBlock[i]);
+      }
+      outChunks.push(0x00);
+      return outChunks;
+    }
+
+    function encodeGif89aFromIndexedFrames(w, h, indexedFrames, delaysCs, loopGif = true) {
+      const chunks = [];
+      const pushBytes = (arr) => chunks.push(new Uint8Array(arr));
+      // GIF89a Header
+      pushBytes([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+      // Logical Screen Descriptor (32-color GCT -> packed 0xF4)
+      pushBytes([w & 0xff, (w >> 8) & 0xff, h & 0xff, (h >> 8) & 0xff, 0xf4, 0x00, 0x00]);
+      // Global Color Table (32 * 3 = 96 bytes)
+      const gct = [];
+      for (const rgb of TIMELAPSE_GIF_PALETTE) gct.push(rgb[0], rgb[1], rgb[2]);
+      pushBytes(gct);
+      // NETSCAPE2.0 Infinite Loop Application Extension
+      if (loopGif) {
+        pushBytes([
+          0x21, 0xff, 0x0b,
+          0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30,
+          0x03, 0x01, 0x00, 0x00, 0x00,
+        ]);
+      }
+      const minCodeSize = 5;
+      for (let i = 0; i < indexedFrames.length; i++) {
+        const delay = Math.max(2, Number(delaysCs[i] || 10));
+        pushBytes([0x21, 0xf9, 0x04, 0x04, delay & 0xff, (delay >> 8) & 0xff, 0x00, 0x00]);
+        pushBytes([0x2c, 0x00, 0x00, 0x00, 0x00, w & 0xff, (w >> 8) & 0xff, h & 0xff, (h >> 8) & 0xff, 0x00]);
+        pushBytes([minCodeSize]);
+        pushBytes(lzwEncodeGifIndices(indexedFrames[i], minCodeSize));
+      }
+      pushBytes([0x3b]); // Trailer
+      let totalLen = 0;
+      for (const c of chunks) totalLen += c.length;
+      const merged = new Uint8Array(totalLen);
+      let off = 0;
+      for (const c of chunks) {
+        merged.set(c, off);
+        off += c.length;
+      }
+      return merged;
+    }
+
+    function stopTimelapseLoop() {
+      if (state.timelapseRafId !== null) {
+        cancelAnimationFrame(state.timelapseRafId);
+        state.timelapseRafId = null;
+      }
+    }
+
+    function resetTimelapseRecording() {
+      stopTimelapseLoop();
+      state.timelapseSnapshots = [];
+      state.timelapseMatchSnapCount = 0;
+      state.timelapseLastRecordSec = -10;
+      state.timelapseDurationSec = 0;
+      state.timelapseWalls = [];
+      state.timelapsePois = [];
+      state.timelapsePage = 1;
+      state.timelapseFrameFloat = 0;
+      state.timelapseEndHoldSec = 0;
+      state.timelapsePlaying = true;
+      state.timelapseSpeed = TIMELAPSE_DEFAULT_SPEED;
+      state.timelapseShowWalls = true;
+      state.timelapseEncodingGif = false;
+    }
+
+    function initTimelapseForCurrentMatch() {
+      state.timelapseMode = state.gamemode;
+      state.timelapseGridSize = state.gridSize;
+      state.timelapseWalls = Array.isArray(state.walls) ? state.walls.map((row) => (Array.isArray(row) ? row.slice() : [])) : [];
+      state.timelapsePois = Array.isArray(state.gdPois)
+        ? state.gdPois.map((p) => ({
+            id: p.id,
+            x: Number(p.x || 0),
+            y: Number(p.y || 0),
+            r: p.radius != null ? Number(p.radius) : (p.span != null ? Math.floor(Number(p.span) / 2) : (p.is_center ? 2 : 1)),
+          }))
+        : [];
+    }
+
+    function captureTimelapseSnapshot(elapsedSec, nowSec = performance.now() / 1000) {
+      const n = state.timelapseGridSize || state.gridSize;
+      if (!Number.isInteger(n) || n < 10) return null;
+      const total = n * n;
+      const grid = new Uint8Array(total);
+      const gm = state.timelapseMode || state.gamemode;
+      let poiOwners = [];
+      let counts;
+
+      if (gm === MODE_GROUND) {
+        for (const k of state.gdAllyTiles) {
+          const [x, y] = k.split(",").map(Number);
+          if (x >= 0 && x < n && y >= 0 && y < n) grid[y * n + x] = 1;
+        }
+        for (const k of state.gdEnemyTiles) {
+          const [x, y] = k.split(",").map(Number);
+          if (x >= 0 && x < n && y >= 0 && y < n) grid[y * n + x] = 2;
+        }
+        poiOwners = state.gdPois.map((p) => {
+          const own = String((p && p.owner) || "NEUTRAL").toUpperCase();
+          const pr = p.radius != null ? Number(p.radius) : (p.span != null ? Math.floor(Number(p.span) / 2) : (p.is_center ? 2 : 1));
+          const val = own === "ALLY" ? 1 : (own === "ENEMY" ? 2 : 0);
+          if (val > 0) {
+            for (let dy = -pr; dy <= pr; dy++) {
+              for (let dx = -pr; dx <= pr; dx++) {
+                const tx = Number(p.x || 0) + dx;
+                const ty = Number(p.y || 0) + dy;
+                if (tx >= 0 && tx < n && ty >= 0 && ty < n) grid[ty * n + tx] = val;
+              }
+            }
+          }
+          return own;
+        });
+        let ally = 0;
+        let enemy = 0;
+        for (let i = 0; i < total; i++) {
+          if (grid[i] === 1) ally++;
+          else if (grid[i] === 2) enemy++;
+        }
+        counts = [ally, enemy, total - ally - enemy];
+      } else if (gm === MODE_TILES) {
+        counts = new Array(MAX_PLAYERS + 1).fill(0);
+        for (const [k, slotVal] of state.painted.entries()) {
+          const [x, y] = k.split(",").map(Number);
+          const slot = Math.max(0, Math.min(MAX_PLAYERS - 1, Number(slotVal || 0)));
+          if (x >= 0 && x < n && y >= 0 && y < n) grid[y * n + x] = slot + 1;
+        }
+        for (let i = 0; i < total; i++) {
+          const v = grid[i];
+          if (v >= 1 && v <= MAX_PLAYERS) counts[v - 1]++;
+          else counts[MAX_PLAYERS]++;
+        }
+      } else {
+        return null;
+      }
+
+      const snap = {
+        sec: Math.max(0, Number(elapsedSec) || 0),
+        grid,
+        poiOwners,
+        counts,
+        isVictoryFlood: false,
+      };
+      state.timelapseSnapshots.push(snap);
+      state.timelapseLastRecordSec = nowSec;
+      return snap;
+    }
+
+    function maybeRecordTimelapseSnapshot(nowSec = performance.now() / 1000) {
+      if (state.timelapseSnapshots.length >= 600) return;
+      if ((nowSec - state.timelapseLastRecordSec) < TIMELAPSE_SNAPSHOT_INTERVAL_SEC - 1e-6) return;
+      const elapsedSec = state.elapsedMs > 0
+        ? state.elapsedMs / 1000
+        : Math.max(0, (state.durationSec || 0) - (state.remainingSec || 0));
+      captureTimelapseSnapshot(elapsedSec, nowSec);
+    }
+
+    function appendTimelapseVictoryFlood(victorTileVal, sweepAllNonVictor) {
+      const snaps = state.timelapseSnapshots;
+      if (!snaps || snaps.length === 0) return;
+      const n = state.timelapseGridSize;
+      const total = n * n;
+      const lastSnap = snaps[snaps.length - 1];
+      const baseGrid = new Uint8Array(lastSnap.grid);
+      const dist = new Int32Array(total).fill(-1);
+      const queue = new Int32Array(total);
+      let qHead = 0;
+      let qTail = 0;
+
+      for (let i = 0; i < total; i++) {
+        if (baseGrid[i] === victorTileVal) {
+          dist[i] = 0;
+          queue[qTail++] = i;
+        }
+      }
+      if (qTail === 0) {
+        dist[0] = 0;
+        queue[qTail++] = 0;
+      }
+
+      const dirs = [
+        [0, -1, WALL_UP],
+        [1, 0, WALL_RIGHT],
+        [0, 1, WALL_DOWN],
+        [-1, 0, WALL_LEFT],
+      ];
+      const walls = state.timelapseWalls;
+      while (qHead < qTail) {
+        const idx = queue[qHead++];
+        const x = idx % n;
+        const y = (idx - x) / n;
+        const wMask = walls[y] && walls[y][x] != null ? walls[y][x] : 0;
+        const nextD = dist[idx] + 1;
+        for (const d of dirs) {
+          if (wMask & d[2]) continue;
+          const nx = x + d[0];
+          const ny = y + d[1];
+          if (nx < 0 || nx >= n || ny < 0 || ny >= n) continue;
+          const ni = ny * n + nx;
+          if (dist[ni] === -1) {
+            dist[ni] = nextD;
+            queue[qTail++] = ni;
+          }
+        }
+      }
+
+      let maxDist = 1;
+      let targetCount = 0;
+      for (let i = 0; i < total; i++) {
+        const needsFill = sweepAllNonVictor ? (baseGrid[i] !== victorTileVal) : (baseGrid[i] === 0);
+        if (!needsFill) continue;
+        targetCount++;
+        if (dist[i] > maxDist) maxDist = dist[i];
+      }
+      if (targetCount === 0) return;
+
+      for (let i = 0; i < total; i++) {
+        if (dist[i] === -1) dist[i] = maxDist + 1;
+      }
+      maxDist = Math.max(maxDist, 1);
+
+      const workingGrid = new Uint8Array(baseGrid);
+      const basePoiOwners = lastSnap.poiOwners ? lastSnap.poiOwners.slice() : [];
+      const victorPoiOwner = victorTileVal === 1 ? "ALLY" : "ENEMY";
+      const endSec = Math.max(lastSnap.sec, state.timelapseDurationSec || 0);
+
+      for (let step = 1; step <= TIMELAPSE_FLOOD_WAVES; step++) {
+        const cutoff = step === TIMELAPSE_FLOOD_WAVES
+          ? maxDist + 2
+          : Math.ceil((step / TIMELAPSE_FLOOD_WAVES) * maxDist);
+
+        for (let i = 0; i < total; i++) {
+          if (dist[i] <= cutoff) {
+            if (sweepAllNonVictor) {
+              workingGrid[i] = victorTileVal;
+            } else if (workingGrid[i] === 0) {
+              workingGrid[i] = victorTileVal;
+            }
+          }
+        }
+
+        const nextPoiOwners = basePoiOwners.slice();
+        if (state.timelapseMode === MODE_GROUND && state.timelapsePois.length > 0) {
+          for (let pi = 0; pi < state.timelapsePois.length; pi++) {
+            const p = state.timelapsePois[pi];
+            if (dist[p.y * n + p.x] <= cutoff) nextPoiOwners[pi] = victorPoiOwner;
+          }
+        }
+
+        let counts;
+        if (state.timelapseMode === MODE_GROUND) {
+          let ally = 0;
+          let enemy = 0;
+          for (let i = 0; i < total; i++) {
+            if (workingGrid[i] === 1) ally++;
+            else if (workingGrid[i] === 2) enemy++;
+          }
+          counts = [ally, enemy, total - ally - enemy];
+        } else {
+          counts = new Array(MAX_PLAYERS + 1).fill(0);
+          for (let i = 0; i < total; i++) {
+            const v = workingGrid[i];
+            if (v >= 1 && v <= MAX_PLAYERS) counts[v - 1]++;
+            else counts[MAX_PLAYERS]++;
+          }
+        }
+
+        snaps.push({
+          sec: endSec,
+          grid: new Uint8Array(workingGrid),
+          poiOwners: nextPoiOwners,
+          counts,
+          isVictoryFlood: true,
+          floodStep: step,
+          floodTotal: TIMELAPSE_FLOOD_WAVES,
+        });
+      }
+    }
+
+    function drawTimelapseSnapshotToCtx(ctx, w, h, snap, opts) {
+      const n = opts.gridSize || state.timelapseGridSize || 25;
+      const gm = opts.mode || state.timelapseMode;
+      const tlWalls = opts.walls || state.timelapseWalls;
+      const tlPois = opts.pois || state.timelapsePois;
+      const tlDurationSec = opts.durationSec != null ? opts.durationSec : state.timelapseDurationSec;
+      const showBar = Boolean(opts.showHeaderBar);
+      const headerH = showBar ? Math.max(38, Math.round(h * 0.12)) : 0;
+      const mapSize = Math.min(w, h - headerH);
+      const bx = Math.floor((w - mapSize) / 2);
+      const by = headerH + Math.floor((h - headerH - mapSize) / 2);
+
+      ctx.fillStyle = "#0a0c10";
+      ctx.fillRect(0, 0, w, h);
+
+      if (showBar) {
+        ctx.fillStyle = "#101319";
+        ctx.fillRect(0, 0, w, headerH);
+        const total = n * n;
+        const barX = 8;
+        const barW = w - 16;
+        const barH = Math.max(8, Math.round(headerH * 0.28));
+        const barY = headerH - barH - 6;
+
+        ctx.fillStyle = "#eef2f6";
+        const fontPx = Math.max(9, Math.round(headerH * 0.28));
+        ctx.font = `700 ${fontPx}px Silkscreen, Consolas, monospace`;
+        ctx.textBaseline = "top";
+        ctx.textAlign = "left";
+        ctx.fillText(gm === MODE_GROUND ? "GROUND DEFENSE" : "TILES COLORING", barX, 5);
+        ctx.textAlign = "right";
+        ctx.fillStyle = snap.isVictoryFlood ? "#38bdf8" : "#facc15";
+        const durTxt = formatCountdown(tlDurationSec || snap.sec);
+        ctx.fillText(snap.isVictoryFlood ? "VICTORY SWEEP!" : `${formatCountdown(snap.sec)} / ${durTxt}`, w - barX, 5);
+
+        ctx.fillStyle = "#07090d";
+        ctx.fillRect(barX, barY, barW, barH);
+        let curX = barX;
+        const segs = gm === MODE_GROUND
+          ? [[snap.counts[0], "#38bdf8"], [snap.counts[2], "#101319"], [snap.counts[1], "#22c55e"]]
+          : [
+              ...PLAYER_SLOTS.map((s) => [snap.counts[s.slot] || 0, rgbStr(s.rgb)]),
+              [snap.counts[MAX_PLAYERS] || 0, "#101319"],
+            ];
+        for (const [cnt, col] of segs) {
+          const sw = Math.round((cnt / total) * barW);
+          if (sw > 0) {
+            ctx.fillStyle = col;
+            ctx.fillRect(curX, barY, sw, barH);
+            curX += sw;
+          }
+        }
+      }
+
+      ctx.fillStyle = "#07090d";
+      ctx.fillRect(bx, by, mapSize, mapSize);
+
+      const edges = new Int32Array(n + 1);
+      for (let i = 0; i <= n; i++) edges[i] = Math.round((i * mapSize) / n);
+
+      const grid = snap.grid;
+      if (gm === MODE_GROUND) {
+        for (let y = 0; y < n; y++) {
+          const y0 = by + edges[y];
+          const ch = edges[y + 1] - edges[y];
+          for (let x = 0; x < n; x++) {
+            const v = grid[y * n + x];
+            if (v === 0) continue;
+            ctx.fillStyle = v === 1 ? GD_ALLY_TILE_COLOR : GD_ENEMY_GREEN_BASE;
+            ctx.fillRect(bx + edges[x], y0, edges[x + 1] - edges[x], ch);
+          }
+        }
+      } else {
+        for (let y = 0; y < n; y++) {
+          const y0 = by + edges[y];
+          const ch = edges[y + 1] - edges[y];
+          for (let x = 0; x < n; x++) {
+            const v = grid[y * n + x];
+            if (v === 0) continue;
+            ctx.fillStyle = DIM_SLOT_COLORS[(v - 1) % DIM_SLOT_COLORS.length];
+            ctx.fillRect(bx + edges[x], y0, edges[x + 1] - edges[x], ch);
+          }
+        }
+      }
+
+      if (gm === MODE_GROUND && opts.showPoiFlags && tlPois.length > 0) {
+        for (let i = 0; i < tlPois.length; i++) {
+          const p = tlPois[i];
+          const owner = (snap.poiOwners && snap.poiOwners[i]) || "NEUTRAL";
+          const x0 = bx + edges[Math.max(0, p.x - p.r)];
+          const y0 = by + edges[Math.max(0, p.y - p.r)];
+          const x1 = bx + edges[Math.min(n, p.x + p.r + 1)];
+          const y1 = by + edges[Math.min(n, p.y + p.r + 1)];
+          const spanW = x1 - x0;
+          const spanH = y1 - y0;
+          const col = owner === "ALLY" ? GD_ALLY_OUTLINE : (owner === "ENEMY" ? GD_POI_COLOR_ENEMY : GD_NEUTRAL_OUTLINE);
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(x0, y0, spanW, spanH);
+          ctx.clip();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = Math.max(2, Math.round(mapSize / 190));
+          const step = Math.max(7, Math.round(mapSize / 48));
+          for (let d = -spanH; d < spanW + spanH; d += step) {
+            ctx.beginPath();
+            ctx.moveTo(x0 + d, y0);
+            ctx.lineTo(x0 + d - spanH, y1);
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          ctx.strokeStyle = col;
+          ctx.lineWidth = Math.max(1.5, Math.round(mapSize / 240));
+          ctx.strokeRect(x0 + 0.5, y0 + 0.5, spanW - 1, spanH - 1);
+
+          const cx = Math.round((x0 + x1) * 0.5);
+          const cy = Math.round((y0 + y1) * 0.5);
+          const fh = Math.max(7, Math.round((mapSize / n) * 1.15));
+          ctx.fillStyle = WALL_WHITE;
+          ctx.fillRect(cx - 1, cy - Math.floor(fh * 0.6), 2, fh);
+          ctx.fillStyle = owner === "NEUTRAL" ? GD_NEUTRAL_FLAG : col;
+          ctx.beginPath();
+          ctx.moveTo(cx + 1, cy - Math.floor(fh * 0.6));
+          ctx.lineTo(cx + Math.round(fh * 0.72), cy - Math.floor(fh * 0.3));
+          ctx.lineTo(cx + 1, cy);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      if (opts.showMazeWalls && tlWalls.length === n) {
+        const lw = Math.max(1, Math.min(2, Math.round(mapSize / 320)));
+        ctx.fillStyle = WALL_WHITE;
+        for (let y = 0; y < n; y++) {
+          const row = tlWalls[y] || [];
+          const y0 = by + edges[y];
+          const y1 = by + edges[y + 1];
+          for (let x = 0; x < n; x++) {
+            const m = row[x] || 0;
+            if (!m) continue;
+            const x0 = bx + edges[x];
+            const x1 = bx + edges[x + 1];
+            if (y > 0 && (m & WALL_UP)) ctx.fillRect(x0, y0, x1 - x0 + lw, lw);
+            if (x > 0 && (m & WALL_LEFT)) ctx.fillRect(x0, y0, lw, y1 - y0 + lw);
+          }
+        }
+        ctx.strokeStyle = WALL_WHITE;
+        ctx.lineWidth = Math.max(2, lw);
+        ctx.strokeRect(bx + 1, by + 1, mapSize - 2, mapSize - 2);
+      }
+    }
+
+    function renderTimelapseTerritoryBar(snap) {
+      const n = state.timelapseGridSize || 25;
+      const total = Math.max(1, n * n);
+      el.tlTerritoryBar.textContent = "";
+      el.tlTerritoryLegend.textContent = "";
+
+      let items;
+      if (state.timelapseMode === MODE_GROUND) {
+        items = [
+          { label: "ALLY", count: snap.counts[0] || 0, col: "#38bdf8" },
+          { label: "UNCLAIMED", count: snap.counts[2] || 0, col: "#252c3a" },
+          { label: "ENEMY", count: snap.counts[1] || 0, col: "#22c55e" },
+        ];
+      } else {
+        items = [];
+        for (const s of PLAYER_SLOTS) {
+          const c = snap.counts[s.slot] || 0;
+          if (c > 0) items.push({ label: `P${s.slot + 1} ${s.colorName}`, count: c, col: rgbStr(s.rgb) });
+        }
+        items.push({ label: "EMPTY", count: snap.counts[MAX_PLAYERS] || 0, col: "#252c3a" });
+      }
+
+      for (const it of items) {
+        const pct = (it.count / total) * 100;
+        const seg = document.createElement("div");
+        seg.className = "tl-territory-seg";
+        seg.style.width = `${pct.toFixed(2)}%`;
+        seg.style.background = it.col;
+        el.tlTerritoryBar.appendChild(seg);
+
+        const chip = document.createElement("span");
+        chip.className = "tl-legend-chip";
+        const sw = document.createElement("span");
+        sw.className = "tl-legend-swatch";
+        sw.style.background = it.col;
+        const txt = document.createElement("span");
+        txt.textContent = `${it.label}: ${Math.round(pct)}%`;
+        txt.style.color = it.col === "#252c3a" ? "var(--text-muted)" : it.col;
+        chip.appendChild(sw);
+        chip.appendChild(txt);
+        el.tlTerritoryLegend.appendChild(chip);
+      }
+    }
+
+    function syncTimelapseControlsUi() {
+      el.btnTlPlayPause.textContent = state.timelapsePlaying ? "[ PAUSE ]" : "[ PLAY ]";
+      el.btnTlWalls.textContent = state.timelapseShowWalls ? "[ WALLS: ON ]" : "[ WALLS: OFF ]";
+      el.btnTlWalls.classList.toggle("btn-selected", state.timelapseShowWalls);
+      for (const b of el.tlSpeedGroup.children) {
+        const sp = Number(b.getAttribute("data-speed"));
+        b.classList.toggle("btn-selected", sp === state.timelapseSpeed);
+      }
+    }
+
+    function renderTimelapseFrame() {
+      const snaps = state.timelapseSnapshots;
+      if (!snaps || snaps.length === 0) return;
+      const maxIdx = snaps.length - 1;
+      const idx = Math.max(0, Math.min(maxIdx, Math.floor(state.timelapseFrameFloat)));
+      const snap = snaps[idx];
+      const ctx = el.tlCanvas ? el.tlCanvas.getContext("2d") : null;
+      if (ctx) {
+        drawTimelapseSnapshotToCtx(ctx, el.tlCanvas.width || 490, el.tlCanvas.height || 490, snap, {
+          showHeaderBar: false,
+          showMazeWalls: state.timelapseShowWalls,
+          showPoiFlags: true,
+        });
+      }
+      renderTimelapseTerritoryBar(snap);
+      const durTxt = formatCountdown(state.timelapseDurationSec || snap.sec);
+      el.tlClock.textContent = `${formatCountdown(snap.sec)} / ${durTxt}`;
+      el.tlSweepBadge.classList.toggle("hidden", !snap.isVictoryFlood);
+      el.tlFrameTag.textContent = snap.isVictoryFlood
+        ? `VICTORY FLOOD ${snap.floodStep}/${snap.floodTotal} · FRAME ${idx + 1}/${snaps.length}`
+        : `FRAME ${idx + 1} / ${snaps.length} · ${state.timelapseSpeed}x`;
+      el.tlScrubCur.textContent = formatCountdown(snap.sec);
+      el.tlScrubMax.textContent = durTxt;
+      el.tlScrubber.max = String(maxIdx);
+      el.tlScrubber.value = String(idx);
+    }
+
+    function startTimelapseLoop() {
+      stopTimelapseLoop();
+      state.timelapseLastRafMs = performance.now();
+      const tickTl = () => {
+        if (state.screen !== "LEADERBOARD" || state.timelapsePage !== 2) {
+          state.timelapseRafId = null;
+          return;
+        }
+        try {
+          const now = performance.now();
+          const dtSec = Math.min(0.1, Math.max(0, (now - state.timelapseLastRafMs) / 1000));
+          state.timelapseLastRafMs = now;
+          const snaps = state.timelapseSnapshots;
+          if (state.timelapsePlaying && snaps.length > 1) {
+            const maxIdx = snaps.length - 1;
+            if (state.timelapseEndHoldSec > 0) {
+              state.timelapseEndHoldSec -= dtSec;
+              if (state.timelapseEndHoldSec <= 0) {
+                state.timelapseEndHoldSec = 0;
+                state.timelapseFrameFloat = 0;
+                renderTimelapseFrame();
+              }
+            } else {
+              const curIdx = Math.min(maxIdx, Math.floor(state.timelapseFrameFloat));
+              const inFlood = Boolean(snaps[curIdx] && snaps[curIdx].isVictoryFlood);
+              const snapsPerSec = inFlood ? 12 : (state.timelapseSpeed / TIMELAPSE_SNAPSHOT_INTERVAL_SEC);
+              state.timelapseFrameFloat += dtSec * snapsPerSec;
+              if (state.timelapseFrameFloat >= maxIdx) {
+                state.timelapseFrameFloat = maxIdx;
+                state.timelapseEndHoldSec = 1.2;
+              }
+              renderTimelapseFrame();
+            }
+          }
+        } catch (err) {
+          console.error("Timelapse loop error:", err);
+        } finally {
+          if (state.screen === "LEADERBOARD" && state.timelapsePage === 2) {
+            state.timelapseRafId = requestAnimationFrame(tickTl);
+          }
+        }
+      };
+      state.timelapseRafId = requestAnimationFrame(tickTl);
+    }
+
+    function setLeaderboardPage(page) {
+      const hasTl = state.timelapseSnapshots.length > 0;
+      const target = page === 2 && hasTl ? 2 : 1;
+      state.timelapsePage = target;
+      el.lbPageStandings.classList.toggle("hidden", target !== 1);
+      el.lbPageTimelapse.classList.toggle("hidden", target !== 2);
+      if (target === 2) {
+        syncTimelapseControlsUi();
+        renderTimelapseFrame();
+        startTimelapseLoop();
+      } else {
+        stopTimelapseLoop();
+      }
+    }
+
+    function computeTimelapseGifPlan(speed) {
+      const snaps = state.timelapseSnapshots;
+      const matchEnd = state.timelapseMatchSnapCount || snaps.length;
+      const rawDelayCs = (TIMELAPSE_SNAPSHOT_INTERVAL_SEC / speed) * 100;
+      const stride = rawDelayCs < 4 ? Math.ceil(4 / rawDelayCs) : 1;
+      const frames = [];
+      const delaysCs = [];
+      const matchDelayCs = Math.max(4, Math.min(200, Math.round(rawDelayCs * stride)));
+
+      for (let i = 0; i < matchEnd; i += stride) {
+        frames.push(snaps[i]);
+        delaysCs.push(matchDelayCs);
+      }
+      if (matchEnd > 0 && frames[frames.length - 1] !== snaps[matchEnd - 1]) {
+        frames.push(snaps[matchEnd - 1]);
+        delaysCs.push(matchDelayCs);
+      }
+      for (let i = matchEnd; i < snaps.length; i++) {
+        frames.push(snaps[i]);
+        delaysCs.push(6);
+      }
+      if (delaysCs.length > 0) delaysCs[delaysCs.length - 1] = 120;
+      return { frames, delaysCs };
+    }
+
+    async function downloadTimelapseGif() {
+      if (state.timelapseEncodingGif || state.timelapseSnapshots.length === 0) return null;
+      state.timelapseEncodingGif = true;
+      el.btnTlDownloadGif.disabled = true;
+      el.tlGifProgress.classList.remove("hidden");
+
+      const speed = state.timelapseSpeed;
+      const showWalls = state.timelapseShowWalls;
+      const snapGridSize = state.timelapseGridSize || 25;
+      const snapMode = state.timelapseMode;
+      const snapWalls = state.timelapseWalls.map((r) => (Array.isArray(r) ? r.slice() : []));
+      const snapPois = state.timelapsePois.map((p) => ({ ...p }));
+      const snapDurationSec = state.timelapseDurationSec;
+      const w = TIMELAPSE_GIF_RES;
+      const headerH = Math.max(38, Math.round(w * 0.12));
+      const h = w + headerH;
+      const plan = computeTimelapseGifPlan(speed);
+      const snapFrames = plan.frames.slice();
+      const snapDelays = plan.delaysCs.slice();
+      const totalFrames = snapFrames.length;
+
+      el.tlGifDetail.textContent = `${w}x${h} · ${speed}x · ${totalFrames} FRAMES`;
+      el.tlGifLabel.textContent = "ENCODING GIF... 0%";
+      el.tlGifFill.style.width = "0%";
+
+      const off = document.createElement("canvas");
+      off.width = w;
+      off.height = h;
+      const octx = off.getContext("2d", { willReadFrequently: true });
+      const indexedFrames = [];
+
+      for (let i = 0; i < totalFrames; i++) {
+        if (!state.timelapseEncodingGif || state.screen !== "LEADERBOARD") {
+          el.tlGifProgress.classList.add("hidden");
+          el.btnTlDownloadGif.disabled = false;
+          state.timelapseEncodingGif = false;
+          return null;
+        }
+        const snap = snapFrames[i];
+        if (octx) {
+          drawTimelapseSnapshotToCtx(octx, w, h, snap, {
+            showHeaderBar: true,
+            showMazeWalls: showWalls,
+            showPoiFlags: true,
+            gridSize: snapGridSize,
+            mode: snapMode,
+            walls: snapWalls,
+            pois: snapPois,
+            durationSec: snapDurationSec,
+          });
+        }
+        let indices;
+        if (octx && typeof octx.getImageData === "function") {
+          const imgData = octx.getImageData(0, 0, w, h).data;
+          indices = quantizeTimelapseRgba(imgData, w * h);
+        } else {
+          // Headless fallback: rasterize compact grid directly to palette indices
+          indices = new Uint8Array(w * h);
+          const n = snapGridSize;
+          for (let py = 0; py < h; py++) {
+            const gy = Math.min(n - 1, Math.floor((py / h) * n));
+            for (let px = 0; px < w; px++) {
+              const gx = Math.min(n - 1, Math.floor((px / w) * n));
+              const v = snap.grid[gy * n + gx];
+              indices[py * w + px] = v === 1 ? 4 : (v === 2 ? 6 : 0);
+            }
+          }
+        }
+        indexedFrames.push(indices);
+
+        const pct = Math.round(((i + 1) / totalFrames) * 100);
+        el.tlGifLabel.textContent = `ENCODING GIF... ${pct}%`;
+        el.tlGifFill.style.width = `${pct}%`;
+        if (i % 4 === 3 || i === totalFrames - 1) {
+          await new Promise((r) => setTimeout(r, 0));
+          if (!state.timelapseEncodingGif || state.screen !== "LEADERBOARD") {
+            el.tlGifProgress.classList.add("hidden");
+            el.btnTlDownloadGif.disabled = false;
+            state.timelapseEncodingGif = false;
+            return null;
+          }
+        }
+      }
+
+      if (!state.timelapseEncodingGif || state.screen !== "LEADERBOARD") {
+        el.tlGifProgress.classList.add("hidden");
+        el.btnTlDownloadGif.disabled = false;
+        state.timelapseEncodingGif = false;
+        return null;
+      }
+
+      const bytes = encodeGif89aFromIndexedFrames(w, h, indexedFrames, snapDelays, true);
+      if (typeof Blob === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        const blob = new Blob([bytes], { type: "image/gif" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `maze-battle-timelapse-${speed}x.gif`;
+        if (document.body && typeof document.body.appendChild === "function") {
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        showToast(`Downloaded maze-battle-timelapse-${speed}x.gif (${Math.round(bytes.length / 1024)} KB)`);
+      }
+
+      el.tlGifProgress.classList.add("hidden");
+      el.btnTlDownloadGif.disabled = false;
+      state.timelapseEncodingGif = false;
+      return bytes;
+    }
+
+    function returnToLobbyIndividually() {
+      stopTimelapseLoop();
+      if (state.isHost) {
+        sendPacket({ type: "RETURN_LOBBY" });
+      }
+      if (state.cachedLobbyPacket && typeof state.cachedLobbyPacket === "object") {
+        const cached = { ...state.cachedLobbyPacket, post_game_ready: false };
+        applyLobbyState(cached, true);
+      } else {
+        switchScreen("LOBBY");
+        renderLobby();
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Ground Defense Shop & Revive Hover Tooltips (20% dim, 300ms fade-in)
+    // ------------------------------------------------------------------
+    function hideGdHoverTooltip() {
+      if (state.gdHoverTooltipAnchor) {
+        state.gdHoverTooltipAnchor.classList.remove("is-tooltip-elevated");
+        const hudParent = typeof state.gdHoverTooltipAnchor.closest === "function"
+          ? state.gdHoverTooltipAnchor.closest(".gd-left-hud, .hud-bar")
+          : null;
+        if (hudParent) hudParent.classList.remove("has-tooltip-focus");
+        state.gdHoverTooltipAnchor = null;
+      }
+      state.gdHoverTooltipKey = null;
+      if (el.gdTooltipDim) el.gdTooltipDim.classList.remove("is-visible");
+      if (el.gdHoverTooltip) {
+        el.gdHoverTooltip.classList.remove("is-visible");
+        el.gdHoverTooltip.setAttribute("aria-hidden", "true");
+      }
+    }
+
+    function showGdHoverTooltip(key, anchorEl) {
+      if (
+        state.screen !== "GAME" ||
+        state.gamemode !== MODE_GROUND ||
+        state.settingsModalOpen ||
+        state.gdTutorialActive ||
+        !anchorEl ||
+        anchorEl.classList.contains("hidden")
+      ) {
+        hideGdHoverTooltip();
+        return;
+      }
+      const spec = GD_HOVER_TOOLTIPS[key];
+      if (!spec) return;
+
+      if (state.gdHoverTooltipAnchor && state.gdHoverTooltipAnchor !== anchorEl) {
+        hideGdHoverTooltip();
+      }
+      state.gdHoverTooltipKey = key;
+      state.gdHoverTooltipAnchor = anchorEl;
+      anchorEl.classList.add("is-tooltip-elevated");
+      const hudParent = typeof anchorEl.closest === "function" ? anchorEl.closest(".gd-left-hud, .hud-bar") : null;
+      if (hudParent) hudParent.classList.add("has-tooltip-focus");
+
+      el.gdTooltipTitle.textContent = spec.title;
+      el.gdTooltipTag.textContent = spec.tag;
+      el.gdTooltipDesc.textContent = spec.desc;
+
+      const rect = typeof anchorEl.getBoundingClientRect === "function"
+        ? anchorEl.getBoundingClientRect()
+        : { left: 20, top: 200, width: 80, height: 60, right: 100, bottom: 260 };
+      const vw = Number(window.innerWidth) || 1280;
+      const vh = Number(window.innerHeight) || 720;
+      const tipW = 290;
+      const tipH = 92;
+      const pad = 12;
+
+      let tx = (rect.left || 0);
+      let ty;
+      if (key === "revive") {
+        ty = (rect.top || 0) + (rect.height || 36) + 10;
+        tx = (rect.left || 0) + (rect.width || 80) - tipW;
+      } else {
+        ty = (rect.top || 0) - tipH - 10;
+        if (ty < pad) ty = (rect.top || 0) + (rect.height || 60) + 10;
+      }
+      tx = Math.max(pad, Math.min(vw - tipW - pad, tx));
+      ty = Math.max(pad, Math.min(vh - tipH - pad, ty));
+
+      el.gdHoverTooltip.style.left = `${Math.round(tx)}px`;
+      el.gdHoverTooltip.style.top = `${Math.round(ty)}px`;
+      el.gdHoverTooltip.setAttribute("aria-hidden", "false");
+      el.gdTooltipDim.classList.add("is-visible");
+      el.gdHoverTooltip.classList.add("is-visible");
+    }
+
+    // ------------------------------------------------------------------
     // Leaderboard Rendering
     // ------------------------------------------------------------------
     function handleGameOver(pkt) {
       stopGdTutorial(false);
       clearHeldInputs();
       clearGdHitOverlay();
-      state.gameOverData = pkt;
-      state.escConfirmUntil = 0;
-      resetMovePrediction();
-      state.gdPulsePaths.clear();
+      hideGdHoverTooltip();
+
       const gm = pkt.gamemode || state.gamemode;
       const board = Array.isArray(pkt.leaderboard) ? pkt.leaderboard : [];
+      const wasAborted = String(pkt.reason || "").toUpperCase().includes("ABORT");
+
+      if ((gm === MODE_GROUND || gm === MODE_TILES) && state.timelapseGridSize >= 10) {
+        if (state.timelapseSnapshots.length === 0 && state.walls.length === state.gridSize) {
+          initTimelapseForCurrentMatch();
+        }
+        const finalSec = Math.max(0, Number(pkt.duration_sec || (state.elapsedMs / 1000) || 0));
+        state.timelapseDurationSec = Math.max(1, finalSec);
+        captureTimelapseSnapshot(finalSec, performance.now() / 1000);
+        state.timelapseMatchSnapCount = state.timelapseSnapshots.length;
+
+        if (!wasAborted) {
+          if (gm === MODE_GROUND) {
+            const winStr = String(pkt.winner || "").toUpperCase();
+            if (winStr === "ALLY" || winStr === "ENEMY") {
+              appendTimelapseVictoryFlood(winStr === "ALLY" ? 1 : 2, true);
+            }
+          } else if (gm === MODE_TILES && board.length > 0 && board[0] != null) {
+            const winSlot = Math.max(0, Math.min(MAX_PLAYERS - 1, Number(board[0].slot || 0)));
+            appendTimelapseVictoryFlood(winSlot + 1, false);
+          }
+        }
+      } else {
+        resetTimelapseRecording();
+      }
+
+      if (pkt.lobby && typeof pkt.lobby === "object") {
+        state.cachedLobbyPacket = pkt.lobby;
+      }
+
+      state.activeMatchId = 0;
+      state.gameOverData = pkt;
+      state.escConfirmUntil = 0;
+      state.timelapsePage = 1;
+      state.timelapseFrameFloat = 0;
+      state.timelapseEndHoldSec = 0;
+      state.timelapsePlaying = true;
+      state.timelapseSpeed = TIMELAPSE_DEFAULT_SPEED;
+      state.timelapseShowWalls = true;
+      resetMovePrediction();
+      state.gdPulsePaths.clear();
       if (gm === MODE_GROUND) {
         const won = String(pkt.winner || "").toUpperCase() === "ALLY";
         sfx.play(won ? "win" : "defeat");
@@ -6235,6 +7815,7 @@
       }
       switchScreen("LEADERBOARD");
       renderLeaderboard();
+      setLeaderboardPage(1);
     }
 
     function renderLeaderboard() {
@@ -6247,11 +7828,16 @@
         el.lbTitle.style.color = wonGd ? "var(--text-success)" : "var(--text-error)";
         el.lbMode.textContent = `GAMEMODE: GROUND DEFENSE  |  DURATION: ${formatCountdown(data.duration_sec || 0)}`;
         el.lbPanelTitle.textContent = "[ SQUAD MISSION REPORT ]";
+        el.tlPanelTitle.textContent = `[ GROUND DEFENSE TERRITORY TIMELAPSE · ${state.timelapseGridSize}x${state.timelapseGridSize} ]`;
       } else {
         el.lbTitle.style.color = header.includes("TIME") ? "var(--text-warn)" : "var(--text-success)";
         el.lbMode.textContent = `GAMEMODE: ${gm === MODE_TILES ? "TILES COLORING" : "ESCAPE MASTER"}`;
         el.lbPanelTitle.textContent = "[ FINAL LEADERBOARD ]";
+        el.tlPanelTitle.textContent = `[ TILES COLORING TERRITORY TIMELAPSE · ${state.timelapseGridSize}x${state.timelapseGridSize} ]`;
       }
+
+      const hasTimelapse = (gm === MODE_GROUND || gm === MODE_TILES) && state.timelapseSnapshots.length > 0;
+      el.btnViewTimelapse.classList.toggle("hidden", !hasTimelapse);
 
       const board = Array.isArray(data.leaderboard) ? data.leaderboard.slice(0, MAX_PLAYERS) : [];
       el.lbTable.textContent = "";
@@ -6435,16 +8021,23 @@
       stopGameLoop();
       const tick = () => {
         if (state.screen !== "GAME") return;
-        const nowSec = performance.now() / 1000;
-        processHeldInputs(nowSec);
-        drawMazeFrame();
-        if (state.gamemode === MODE_GROUND) {
-          stepGdDisplayHp(nowSec);
-          renderGdHitOverlay(nowSec * 1000);
-        } else {
-          updateLiveLeaderboard(nowSec);
+        try {
+          const nowSec = performance.now() / 1000;
+          processHeldInputs(nowSec);
+          drawMazeFrame();
+          if (state.gamemode === MODE_GROUND) {
+            stepGdDisplayHp(nowSec);
+            renderGdHitOverlay(nowSec * 1000);
+          } else {
+            updateLiveLeaderboard(nowSec);
+          }
+        } catch (err) {
+          console.error("Game loop frame error:", err);
+        } finally {
+          if (state.screen === "GAME") {
+            state.rafId = requestAnimationFrame(tick);
+          }
         }
-        state.rafId = requestAnimationFrame(tick);
       };
       state.rafId = requestAnimationFrame(tick);
     }
@@ -7076,6 +8669,7 @@
     function startGdTutorial(nowSec = performance.now() / 1000) {
       if (state.screen !== "GAME" || state.gamemode !== MODE_GROUND) return false;
       clearHeldInputs();
+      hideGdHoverTooltip();
       if (!state.gdTutorialActive) {
         state.gdTutorialCamZoom = getEffectiveCameraZoom();
         state.gdTutorialCamX = state.cameraX;
@@ -7850,6 +9444,7 @@
         a.player_id === state.localPlayerId ? 1 : b.player_id === state.localPlayerId ? -1 : 0
       );
 
+      state.gdLastKoIndicators = [];
       let meCell = null;
       for (const p of ordered) {
         if (state.gamemode === MODE_ESCAPE && p.escaped) continue;
@@ -7890,11 +9485,84 @@
           ctx.moveTo(cx + xr, cy - xr);
           ctx.lineTo(cx - xr, cy + xr);
           ctx.stroke();
-          ctx.font = '700 10px "Silkscreen", monospace';
-          ctx.textAlign = "center";
-          ctx.textBaseline = "bottom";
-          ctx.fillStyle = "#f87171";
-          ctx.fillText("KO", cx, Math.max(by + 11, cy - playerR - 2));
+
+          const revProg = Math.max(0, Math.min(GD_REVIVE_DURATION_SEC, Number(p.revive_progress || 0)));
+          if (revProg > 0) {
+            // 50px solid_neon #facc15 loading bar (0..3.0s) + REVIVING label
+            const barW = GD_REVIVE_BAR_WIDTH_PX;
+            const barH = 6;
+            const barX = Math.round(cx - barW / 2);
+            const barY = Math.max(by + 16, Math.round(cy - playerR - 14));
+            const frac = Math.max(0, Math.min(1, revProg / GD_REVIVE_DURATION_SEC));
+            const fillW = Math.round(frac * (barW - 2));
+
+            ctx.save();
+            ctx.fillStyle = "#0a0c10";
+            ctx.fillRect(barX, barY, barW, barH);
+            ctx.shadowColor = GD_REVIVE_NEON_COLOR;
+            ctx.shadowBlur = 6;
+            ctx.strokeStyle = GD_REVIVE_NEON_COLOR;
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+            if (fillW > 0) {
+              ctx.fillStyle = GD_REVIVE_NEON_COLOR;
+              ctx.fillRect(barX + 1, barY + 1, fillW, barH - 2);
+            }
+            ctx.font = '700 9px "Silkscreen", monospace';
+            ctx.textAlign = "center";
+            ctx.textBaseline = "bottom";
+            ctx.fillStyle = GD_REVIVE_NEON_COLOR;
+            ctx.fillText("REVIVING", cx, barY - 2);
+            ctx.restore();
+
+            state.gdLastKoIndicators.push({
+              player_id: pid,
+              mode: "reviving",
+              barWidth: barW,
+              color: GD_REVIVE_NEON_COLOR,
+              progress: revProg,
+              fraction: frac,
+            });
+          } else {
+            // Larger REVIVE text + 3 stacked downward 'v' chevron arrows pointing directly at downed player
+            const bottomTipY = Math.round(cy - playerR - 5);
+            const arrowDepth = 4;
+            const arrowHalfW = 6;
+            const chevronGap = 7;
+            const topShoulderY = bottomTipY - arrowDepth - 2 * chevronGap;
+            const pulsePhase = (now * 3.5) % 3;
+            ctx.save();
+            ctx.strokeStyle = GD_REVIVE_NEON_COLOR;
+            ctx.lineWidth = 2;
+            for (let ci = 0; ci < 3; ci++) {
+              const ay = topShoulderY + ci * chevronGap;
+              const distPhase = Math.abs(((pulsePhase - ci + 3) % 3));
+              const alpha = distPhase < 1.0 ? (0.45 + 0.55 * (1 - distPhase)) : 0.35;
+              ctx.globalAlpha = alpha;
+              ctx.beginPath();
+              ctx.moveTo(cx - arrowHalfW, ay);
+              ctx.lineTo(cx, ay + arrowDepth);
+              ctx.lineTo(cx + arrowHalfW, ay);
+              ctx.stroke();
+            }
+            ctx.globalAlpha = 1.0;
+            ctx.font = '700 15px "Silkscreen", monospace';
+            ctx.textAlign = "center";
+            ctx.textBaseline = "bottom";
+            ctx.fillStyle = "#080a10";
+            ctx.fillText("REVIVE", cx + 1, topShoulderY - 3);
+            ctx.fillStyle = GD_REVIVE_NEON_COLOR;
+            ctx.fillText("REVIVE", cx, topShoulderY - 4);
+            ctx.restore();
+
+            state.gdLastKoIndicators.push({
+              player_id: pid,
+              mode: "waiting",
+              label: "REVIVE",
+              chevronCount: 3,
+              color: GD_REVIVE_NEON_COLOR,
+            });
+          }
         } else {
           drawPlayerShape(ctx, meta.shape, rgbStr(meta.rgb), cx, cy, playerR, BORDER_BRIGHT, outlineW);
           if (state.gamemode === MODE_GROUND) {
@@ -8485,7 +10153,18 @@
     });
 
     el.btnRevive.addEventListener("click", () => {
-      if (state.screen !== "GAME" || state.gamemode !== MODE_GROUND) return;
+      if (state.screen !== "GAME" || state.gamemode !== MODE_GROUND || el.btnRevive.disabled) return;
+      el.btnRevive.disabled = true;
+      clearTimeout(state.reviveDebounceTimer);
+      state.reviveDebounceTimer = setTimeout(() => {
+        state.reviveDebounceTimer = null;
+        if (state.screen === "GAME" && state.gamemode === MODE_GROUND) {
+          const me = localGamePlayer();
+          el.btnRevive.disabled = Boolean(!me || !me.knocked_out || Number(me.lives || 0) <= 0);
+        } else {
+          el.btnRevive.disabled = false;
+        }
+      }, REVIVE_DEBOUNCE_MS);
       sfx.play("button");
       sendPacket({ type: "REVIVE" });
     });
@@ -8494,6 +10173,78 @@
       sfx.play("button");
       leaveRoom();
     });
+
+    // Individual 2-Page Leaderboard & Territory Timelapse Event Wiring
+    for (const s of TIMELAPSE_SPEEDS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn btn-sm";
+      b.setAttribute("data-speed", String(s));
+      b.textContent = `${s}x`;
+      b.addEventListener("click", () => {
+        sfx.play("button");
+        state.timelapseSpeed = s;
+        syncTimelapseControlsUi();
+        renderTimelapseFrame();
+      });
+      el.tlSpeedGroup.appendChild(b);
+    }
+
+    el.btnViewTimelapse.addEventListener("click", () => {
+      sfx.play("button");
+      setLeaderboardPage(2);
+    });
+
+    el.btnTlBack.addEventListener("click", () => {
+      sfx.play("button");
+      setLeaderboardPage(1);
+    });
+
+    el.btnReturnLobby.addEventListener("click", () => {
+      sfx.play("button");
+      returnToLobbyIndividually();
+    });
+
+    el.btnTlReturnLobby.addEventListener("click", () => {
+      sfx.play("button");
+      returnToLobbyIndividually();
+    });
+
+    el.btnTlPlayPause.addEventListener("click", () => {
+      sfx.play("button");
+      state.timelapsePlaying = !state.timelapsePlaying;
+      syncTimelapseControlsUi();
+    });
+
+    el.btnTlWalls.addEventListener("click", () => {
+      sfx.play("button");
+      state.timelapseShowWalls = !state.timelapseShowWalls;
+      syncTimelapseControlsUi();
+      renderTimelapseFrame();
+    });
+
+    el.tlScrubber.addEventListener("input", () => {
+      state.timelapseEndHoldSec = 0;
+      state.timelapseFrameFloat = Number(el.tlScrubber.value);
+      renderTimelapseFrame();
+    });
+
+    el.btnTlDownloadGif.addEventListener("click", () => {
+      sfx.play("button");
+      downloadTimelapseGif();
+    });
+
+    // Shop & Revive Hover Tooltips (20% dim, 300ms fade-in)
+    for (const [key, btnEl] of [
+      ["medkit", el.btnMedkit],
+      ["reinforcement", el.btnBuyAlly],
+      ["revive", el.btnRevive],
+    ]) {
+      btnEl.addEventListener("mouseenter", () => showGdHoverTooltip(key, btnEl));
+      btnEl.addEventListener("mouseleave", () => hideGdHoverTooltip());
+      btnEl.addEventListener("focus", () => showGdHoverTooltip(key, btnEl));
+      btnEl.addEventListener("blur", () => hideGdHoverTooltip());
+    }
 
     // ------------------------------------------------------------------
     // Minimalist Settings Modal (Audio, Controls, Camera & Display)
@@ -8528,6 +10279,7 @@
       state.settingsListeningAction = null;
       state.settingsModalOpen = true;
       clearHeldInputs();
+      hideGdHoverTooltip();
       el.settingsBackdrop.classList.remove("hidden");
       renderSettingsModal();
     }
@@ -8998,6 +10750,7 @@
       btn.addEventListener("pointerdown", (e) => {
         e.preventDefault();
         sfx.unlock();
+        if (!consumeOutgoingBudget(true)) return;
         sendMove(btn.getAttribute("data-dir"));
       });
     }
@@ -9177,6 +10930,32 @@
             }
             return;
           }
+        }
+      }
+
+      if (state.screen === "LEADERBOARD" && state.timelapseSnapshots.length > 0 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.code === "ArrowRight") {
+          e.preventDefault();
+          setLeaderboardPage(2);
+          return;
+        }
+        if (e.code === "ArrowLeft") {
+          e.preventDefault();
+          setLeaderboardPage(1);
+          return;
+        }
+        if (e.code === "Tab") {
+          e.preventDefault();
+          setLeaderboardPage(state.timelapsePage === 1 ? 2 : 1);
+          return;
+        }
+        if (e.code === "Space" && state.timelapsePage === 2) {
+          e.preventDefault();
+          if (!e.repeat) {
+            state.timelapsePlaying = !state.timelapsePlaying;
+            syncTimelapseControlsUi();
+          }
+          return;
         }
       }
 

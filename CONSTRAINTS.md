@@ -26,9 +26,9 @@ Last reviewed: 2026-12-31 by @SimonFrosty
 
 ## Measured, not yet enforced (Ratchets)
 
-| Metric | Today (v1.4.7) | Direction |
+| Metric | Today (v1.4.8) | Direction |
 |--------|----------------|-----------|
-| Total automated tests | 246 (233 Python + 13 Worker) | must not fall |
+| Total automated tests | 265 (248 Python + 17 Worker) | must not fall |
 | Local WS relay median RTT | 107 ms (P2P LAN <2 ms) | must not rise |
 | Guest perceived move latency | ~0 ms (client-owned `MOVE_POS` + sub-tile glide) | must stay ~0 ms |
 

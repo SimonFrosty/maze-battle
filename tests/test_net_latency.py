@@ -1044,6 +1044,376 @@ class NetLatencyAndConstraintBudgetTests(unittest.TestCase):
         self.assertEqual(seen_stun_urls, list(net_host._WEBRTC_STUN_URLS))
         self.assertEqual(answer_sent_at_state, ["complete"])
 
+    def test_host_exempt_from_rate_limit_and_guest_ping_ice_aim_handling(self) -> None:
+        host = net_host.GameHostServer("Alice", use_tunnel=False, match_factory=None)
+        dummy_ws: Any = object()
+        host_sess = net_host._ClientSession(ws=dummy_ws, player_id="p1", username="Alice", slot=0, is_host=True)
+        guest_sess = net_host._ClientSession(ws=dummy_ws, player_id="p2", username="Bob", slot=1, is_host=False)
+
+        move_raw = protocol.encode_packet({"type": "MOVE", "direction": "RIGHT", "seq": 1})
+        aim_raw = protocol.encode_packet({"type": "AIM", "direction": "UP"})
+        ping_raw = protocol.encode_packet({"type": protocol.PING, "t": 1.0})
+        ice_raw = protocol.encode_packet({"type": protocol.RTC_ICE, "candidate": "candidate:1"})
+
+        # 1. Host is NEVER kicked even under a heavy burst (> 150 frames/sec)
+        for _ in range(150):
+            self.assertEqual(host._check_rate_limit(host_sess, move_raw), "allow")
+
+        # 2. Guest PING and RTC_ICE are excluded from rate-limit counting
+        for _ in range(150):
+            self.assertEqual(host._check_rate_limit(guest_sess, ping_raw), "allow")
+            self.assertEqual(host._check_rate_limit(guest_sess, ice_raw), "allow")
+        self.assertEqual(guest_sess.frame_count, 0)
+
+        # 3. Guest normal frames up to cap are allowed; excess AIM is dropped (not kicked); excess MOVE kicks
+        for _ in range(net_host._MAX_CLIENT_FRAMES_PER_SEC):
+            self.assertEqual(host._check_rate_limit(guest_sess, move_raw), "allow")
+        self.assertEqual(host._check_rate_limit(guest_sess, aim_raw), "drop")
+        self.assertEqual(host._check_rate_limit(guest_sess, move_raw), "kick")
+
+    def test_match_id_monotonic_across_games_and_host_relay_reconnect(self) -> None:
+        host = net_host.GameHostServer("Alice", use_tunnel=False, match_factory=None)
+        self._hosts.append(host)
+        info = host.start(timeout=3.0)
+
+        c1 = net_client.GameClient()
+        c2 = net_client.GameClient()
+        self._clients.extend([c1, c2])
+        c1.connect(info["local_ws_url"], "Alice", token=info["token"], host_secret=info["host_secret"])
+        c2.connect(info["room_code"], "Bob")
+
+        with mock.patch.object(protocol, "COUNTDOWN_SEC", 0.0):
+            c1.send_start_game()
+            gs1 = wait_for_event(c1, "GAME_START", timeout=3.0)
+            self.assertEqual(gs1.get("match_id"), 1)
+            self.assertEqual(gs1["state"].get("match_id"), 1)
+            su1 = wait_for_event(c1, "STATE_UPDATE", timeout=3.0)
+            self.assertEqual(su1.get("match_id"), 1)
+
+            c1.send_return_lobby()
+            wait_for_event(c1, "LOBBY_STATE", timeout=3.0)
+            c1.poll_events()
+
+            c1.send_start_game()
+            gs2 = wait_for_event(c1, "GAME_START", timeout=3.0)
+            self.assertEqual(gs2.get("match_id"), 2)
+            self.assertEqual(gs2["state"].get("match_id"), 2)
+            su2 = wait_for_event(c1, "STATE_UPDATE", timeout=3.0)
+            self.assertEqual(su2.get("match_id"), 2)
+
+        # Verify transient relay host drop auto-reconnects when relay stays reachable
+        relay = _MockRelayServer()
+        relay.start()
+        self._relays.append(relay)
+        with (
+            mock.patch.dict(os.environ, {"MAZE_BATTLE_RELAY_URL": relay.base_url}),
+            mock.patch.object(net_host, "_RELAY_RECONNECT_BACKOFFS_SEC", (0.05, 0.1)),
+        ):
+            rhost = net_host.GameHostServer("Alice", use_tunnel=True, match_factory=None)
+            self._hosts.append(rhost)
+            rinfo = rhost.start(timeout=4.0)
+            self.assertTrue(rinfo["tunnel_active"])
+            orig_code = rhost.room_code
+
+            relay.drop_host(rhost.relay_room_id)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and rhost._relay_ws is None:
+                time.sleep(0.02)
+            self.assertIsNotNone(rhost._relay_ws)
+            self.assertTrue(rhost.tunnel_active)
+            self.assertEqual(rhost.room_code, orig_code)
+
+    def test_ws_only_keepalive_bypasses_p2p_and_backpressure_fallback(self) -> None:
+        class _DummyDC:
+            def __init__(self, label: str, buffered: int = 0) -> None:
+                self.label = label
+                self.readyState = "open"
+                self.bufferedAmount = buffered
+                self.sent: list[str] = []
+
+            def send(self, raw: str) -> None:
+                self.sent.append(raw)
+
+            def close(self) -> None:
+                self.readyState = "closed"
+
+        cli = net_client.GameClient()
+        fast_dc = _DummyDC("maze-fast")
+        rel_dc = _DummyDC("maze-battle")
+        cli._rtc_dc = rel_dc
+        cli._rtc_fast_dc = fast_dc
+        cli._update_transport_mode()
+        self.assertEqual(cli.transport_mode, "P2P-UDP")
+
+        # Normal PING goes over fast P2P, whereas ws_keepalive=True MUST route strictly over WS!
+        self.assertEqual(cli._route_outgoing_msg(protocol.encode_packet({"type": protocol.PING, "t": 1.0})), "fast")
+        self.assertEqual(
+            cli._route_outgoing_msg(protocol.encode_packet({"type": protocol.PING, "t": 1.0, "ws_keepalive": True})),
+            "ws",
+        )
+        self.assertEqual(len(fast_dc.sent), 1)
+        self.assertEqual(len(rel_dc.sent), 0)
+
+        # Verify _ping_loop emits a ws_keepalive PING when P2P is active
+        async def run_ping_once() -> list[dict[str, Any]]:
+            cli.connected = True
+            cli._closed = False
+            outbox: asyncio.Queue[str | None] = asyncio.Queue()
+            with (
+                mock.patch.object(net_client, "_WS_KEEPALIVE_INTERVAL_SEC", 0.0),
+                mock.patch.object(net_client, "_PING_INTERVAL_SEC", 0.02),
+            ):
+                task = asyncio.create_task(cli._ping_loop(outbox))
+                await asyncio.sleep(0.05)
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            items: list[dict[str, Any]] = []
+            while not outbox.empty():
+                raw = outbox.get_nowait()
+                if raw is not None:
+                    items.append(json.loads(raw))
+            return items
+
+        pings = asyncio.run(run_ping_once())
+        self.assertTrue(any(p.get("type") == protocol.PING and p.get("ws_keepalive") is True for p in pings))
+
+        # Backpressure: bufferedAmount > 65536 on both DCs falls back cleanly to WS
+        fast_dc.bufferedAmount = 70_000
+        rel_dc.bufferedAmount = 70_000
+        self.assertEqual(
+            cli._route_outgoing_msg(protocol.encode_packet({"type": "SHOOT", "direction": "RIGHT"})),
+            "ws",
+        )
+
+    def test_ws_keepalive_pong_non_pollution_peer_sync_pruning_and_relay_closed_p2p_cleanup(self) -> None:
+        class _DummyDC:
+            def __init__(self, label: str) -> None:
+                self.label = label
+                self.readyState = "open"
+                self.bufferedAmount = 0
+                self.sent: list[str] = []
+
+            def send(self, raw: str) -> None:
+                self.sent.append(raw)
+
+            def close(self) -> None:
+                self.readyState = "closed"
+
+        class _DummyPC:
+            def __init__(self) -> None:
+                self.connectionState = "connected"
+                self.closed = False
+
+            async def close(self) -> None:
+                self.closed = True
+                self.connectionState = "closed"
+
+        class _RecordWS:
+            def __init__(self) -> None:
+                self.sent: list[dict[str, Any]] = []
+
+            async def send(self, raw: str) -> None:
+                self.sent.append(json.loads(raw))
+
+            async def close(self) -> None:
+                pass
+
+        # 1. Host echoes ws_keepalive=True directly on WS (bypassing P2P), and client ignores it for rtt_ms EWMA while P2P is open
+        host = net_host.GameHostServer("Alice", use_tunnel=False, match_factory=None)
+        ws_rec: Any = _RecordWS()
+        p2p_dc = _DummyDC("maze-battle")
+        p2p_fast = _DummyDC("maze-fast")
+        sess = net_host._ClientSession(
+            ws=ws_rec,
+            player_id="p2",
+            username="Bob",
+            slot=1,
+            is_host=False,
+            rtc_dc=p2p_dc,
+            rtc_fast_dc=p2p_fast,
+        )
+        host._clients[ws_rec] = sess
+        asyncio.run(
+            host._on_client_frame(
+                sess,
+                protocol.encode_packet({"type": protocol.PING, "t": 12.5, "ws_keepalive": True}),
+            )
+        )
+        self.assertEqual(len(ws_rec.sent), 1)
+        self.assertEqual(ws_rec.sent[0]["type"], protocol.PONG)
+        self.assertTrue(ws_rec.sent[0].get("ws_keepalive"))
+        self.assertEqual(len(p2p_dc.sent), 0)
+        self.assertEqual(len(p2p_fast.sent), 0)
+
+        cli = net_client.GameClient()
+        cli._rtc_dc = _DummyDC("maze-battle")
+        cli._rtc_fast_dc = _DummyDC("maze-fast")
+        cli.rtt_ms = 8.0
+        now_t = time.monotonic()
+        # Slow 500ms WS keepalive PONG must NOT pollute P2P rtt_ms!
+        cli._handle_incoming_raw(
+            protocol.encode_packet({"type": protocol.PONG, "t": now_t - 0.500, "ws_keepalive": True})
+        )
+        self.assertEqual(cli.rtt_ms, 8.0)
+        # Normal P2P PONG still updates rtt_ms
+        cli._handle_incoming_raw(protocol.encode_packet({"type": protocol.PONG, "t": now_t - 0.020}))
+        self.assertNotEqual(cli.rtt_ms, 8.0)
+
+        # 2. peer_sync prunes ghost relay-only peer while preserving healthy open P2P peer with relay_closed=True,
+        #    and closing that P2P session (or 2.5s disconnected teardown) cleanly disconnects without zombie sessions.
+        async def run_peer_sync_and_p2p_cleanup() -> None:
+            h = net_host.GameHostServer("Alice", use_tunnel=False, match_factory=None)
+            p_live = net_host._RelayPeerConnection("c_live", h)
+            p_ghost = net_host._RelayPeerConnection("c_ghost", h)
+            p_p2p = net_host._RelayPeerConnection("c_p2p", h)
+            for p in (p_live, p_ghost, p_p2p):
+                h._relay_peers[p.cid] = p
+                h._active_sockets += 1
+
+            s_live = net_host._ClientSession(ws=p_live, player_id="p1", username="Live", slot=0, is_host=False)
+            s_ghost = net_host._ClientSession(ws=p_ghost, player_id="p2", username="Ghost", slot=1, is_host=False)
+            pc_p2p = _DummyPC()
+            dc_p2p = _DummyDC("maze-battle")
+            s_p2p = net_host._ClientSession(
+                ws=p_p2p,
+                player_id="p3",
+                username="P2P",
+                slot=2,
+                is_host=False,
+                rtc_pc=pc_p2p,
+                rtc_dc=dc_p2p,
+            )
+            h._clients[p_live] = s_live
+            h._clients[p_ghost] = s_ghost
+            h._clients[p_p2p] = s_p2p
+
+            await h._on_relay_peer_sync(["c_live"])
+            # c_live untouched, c_ghost removed completely, c_p2p kept alive on P2P with relay_closed=True
+            self.assertIn(p_live, h._clients)
+            self.assertNotIn(p_ghost, h._clients)
+            self.assertNotIn("c_ghost", h._relay_peers)
+            self.assertIn(p_p2p, h._clients)
+            self.assertTrue(s_p2p.relay_closed)
+            self.assertNotIn("c_p2p", h._relay_peers)
+
+            # Teardown timer fires if pc remains "disconnected" -> closes pc and removes relay_closed zombie session!
+            pc_p2p.connectionState = "disconnected"
+            with mock.patch.object(net_host, "_RTC_DISCONNECT_TEARDOWN_SEC", 0.02):
+                await h._rtc_disconnect_teardown_after(s_p2p, pc_p2p)
+            self.assertTrue(pc_p2p.closed)
+            self.assertNotIn(p_p2p, h._clients)
+
+        asyncio.run(run_peer_sync_and_p2p_cleanup())
+
+    def test_ground_defense_dt_clamp_deferred_prune_and_chunked_removed_le_12kb(self) -> None:
+        settings = protocol.validate_lobby_settings(
+            {
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 50,
+                "density_mode": protocol.DENSITY_SPARSE,
+                "gd_difficulty": protocol.GD_DIFF_HARD,
+                "gd_neutral_pois": 6,
+            }
+        )
+        players = [{"player_id": "p1", "username": "Alice", "slot": 0}]
+        match = ground_defense_engine.GroundDefenseMatch(settings, players, seed=19, countdown_sec=0.0)
+        p1 = match._players_by_id["p1"]
+        match.units.clear()
+        match.pulses.clear()
+
+        # 1. Wall-clock dt clamping (now=None): a +5.0s stall clamps dt to 0.25s -> player on enemy tile loses <= 5.0 HP (not 100 HP KO)
+        p1.hp = 100.0
+        p1.x, p1.y = 25, 25
+        match._add_enemy_tile((25, 25))
+        base_now = match._last_sim_now
+        with mock.patch.object(ground_defense_engine.time, "monotonic", return_value=base_now + 5.0):
+            match.tick()
+        self.assertFalse(p1.knocked_out)
+        self.assertGreaterEqual(p1.hp, 94.9)
+
+        # 2. Deferred pruning: multiple unit tile destructions inside one tick trigger at most 1 prune pass!
+        match.ally_tiles.clear()
+        match.enemy_tiles.clear()
+        for x in range(10, 16):
+            match.walls[20][x] = 0
+            match.ally_tiles.add((x, 20))
+        for x in range(10, 14):
+            match._spawn_unit("ENEMY", x=x, y=20, level=1, role="CAPTURER", source="stray", speed=20.0)
+        orig_prune_ally = match._prune_disconnected_ally_tiles
+        prune_calls = 0
+
+        def spy_prune_ally() -> None:
+            nonlocal prune_calls
+            prune_calls += 1
+            orig_prune_ally()
+
+        with mock.patch.object(match, "_prune_disconnected_ally_tiles", side_effect=spy_prune_ally):
+            match.tick(now=match._last_sim_now + 0.1)
+        self.assertLessEqual(prune_calls, 1, f"Expected <= 1 deferred ally prune per tick, got {prune_calls}")
+
+        # 3. Huge supply-line cut (900 enemy tiles disconnected at once) chunks enemy_removed <= 320/tick and keeps JSON <= 12 KB
+        match.get_state_payload(clear_deltas=True)
+        match._delta_enemy_removed.clear()
+        for i in range(900):
+            match._delta_enemy_removed.add((i % 50, i // 50))
+
+        total_drained = 0
+        chunks = 0
+        while match._delta_enemy_removed:
+            payload = match.get_state_payload(clear_deltas=True)
+            encoded = protocol.encode_packet(payload).encode("utf-8")
+            self.assertLessEqual(len(encoded), 12 * 1024, f"Chunked STATE_UPDATE exceeded 12 KB: {len(encoded)} bytes")
+            er = payload["gd"]["enemy_removed"]
+            self.assertLessEqual(len(er), 320)
+            self.assertFalse(net_host._is_droppable_state_update(payload))
+            total_drained += len(er)
+            chunks += 1
+            self.assertLessEqual(chunks, 5)
+        self.assertEqual(total_drained, 900)
+        self.assertEqual(chunks, 3)
+
+        # Idle STATE_UPDATE with no deltas, no events, and no 3-element pulses IS droppable
+        idle_payload = match.get_state_payload(clear_deltas=True)
+        self.assertTrue(net_host._is_droppable_state_update(idle_payload))
+
+    def test_malformed_move_pos_steps_safely_ignored_in_both_engines(self) -> None:
+        bad_steps: Any = ["not_a_pair", [1], [1, 2, 3], [True, 2], ["bad", 2], None, {"x": 1}]
+
+        m_settings = protocol.validate_lobby_settings(
+            {"gamemode": protocol.MODE_TILES, "grid_size": 20, "density_mode": protocol.DENSITY_SPARSE, "duration_sec": 120}
+        )
+        m_players = [
+            {"player_id": "p1", "username": "Alice", "slot": 0},
+            {"player_id": "p2", "username": "Bob", "slot": 1},
+        ]
+        m = maze_engine.MazeMatch(m_settings, m_players, seed=31, countdown_sec=0.0)
+        mp1 = m._players_by_id["p1"]
+        mp1.x, mp1.y = 5, 5
+        m.walls[5][5] = 0
+        m.walls[5][6] = 0
+        m.apply_move_pos("p1", 6, 5, seq=1, steps=bad_steps, now=m.play_start_time + 0.1)
+        self.assertEqual((mp1.x, mp1.y), (6, 5))
+
+        gd_settings = protocol.validate_lobby_settings(
+            {
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 35,
+                "density_mode": protocol.DENSITY_SPARSE,
+                "gd_difficulty": protocol.GD_DIFF_EASY,
+                "gd_neutral_pois": 4,
+            }
+        )
+        gd = ground_defense_engine.GroundDefenseMatch(gd_settings, [m_players[0]], seed=31, countdown_sec=0.0)
+        gp1 = gd._players_by_id["p1"]
+        gp1.x, gp1.y = 10, 10
+        gd.walls[10][10] = 0
+        gd.walls[10][11] = 0
+        gd.apply_move_pos("p1", 11, 10, seq=1, steps=bad_steps, now=gd.play_start_time + 0.1)
+        self.assertEqual((gp1.x, gp1.y), (11, 10))
+
 
 if __name__ == "__main__":
     unittest.main()

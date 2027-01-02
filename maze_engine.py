@@ -892,17 +892,27 @@ class MazeMatch:
             return []
         if player.escaped:
             return []
-        if not (0 <= x < self.width and 0 <= y < self.height):
+        if (
+            not isinstance(x, int) or isinstance(x, bool)
+            or not isinstance(y, int) or isinstance(y, bool)
+            or not (0 <= x < self.width and 0 <= y < self.height)
+        ):
             return []
 
         raw_steps: list[tuple[int, int]] = []
-        if steps:
+        if isinstance(steps, (list, tuple)):
             for pair in steps[:16]:
-                if len(pair) == 2:
+                if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                    continue
+                if isinstance(pair[0], bool) or isinstance(pair[1], bool):
+                    continue
+                try:
                     sx, sy = int(pair[0]), int(pair[1])
-                    if 0 <= sx < self.width and 0 <= sy < self.height:
-                        if not raw_steps or raw_steps[-1] != (sx, sy):
-                            raw_steps.append((sx, sy))
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= sx < self.width and 0 <= sy < self.height:
+                    if not raw_steps or raw_steps[-1] != (sx, sy):
+                        raw_steps.append((sx, sy))
         if not raw_steps or raw_steps[-1] != (x, y):
             raw_steps.append((x, y))
 

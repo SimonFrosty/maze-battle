@@ -83,15 +83,60 @@ class WorkerResponse extends NativeResponse {
   }
 }
 
+class MockWebSocketRequestResponsePair {
+  constructor(request, response) {
+    this.request = request;
+    this.response = response;
+  }
+}
+
 globalThis.WebSocketPair = MockWebSocketPair;
+globalThis.WebSocketRequestResponsePair = MockWebSocketRequestResponsePair;
 globalThis.Response = WorkerResponse;
 
 const { default: worker, MazeRoom } = await import("../src/index.js");
+
+class MockDurableObjectStorage {
+  constructor() {
+    this._map = new Map();
+    this._alarm = null;
+  }
+
+  async get(key) {
+    return this._map.get(key);
+  }
+
+  async put(key, value) {
+    this._map.set(key, value);
+  }
+
+  async delete(key) {
+    return this._map.delete(key);
+  }
+
+  async setAlarm(timestamp) {
+    this._alarm = timestamp;
+  }
+
+  async getAlarm() {
+    return this._alarm;
+  }
+
+  async deleteAlarm() {
+    this._alarm = null;
+  }
+}
 
 class MockDurableObjectState {
   constructor() {
     /** @type {Array<{ ws: MockWebSocket, tags: string[] }>} */
     this._sockets = [];
+    this.storage = new MockDurableObjectStorage();
+    this.autoResponse = null;
+  }
+
+  setWebSocketAutoResponse(pair) {
+    this.autoResponse = pair;
   }
 
   acceptWebSocket(ws, tags = []) {
@@ -395,23 +440,25 @@ test("guest rate limit (>120 msgs/sec) closes with 1008", async () => {
   assert.equal(gServerWs.closed?.code, 1008);
 });
 
-test("host disconnect closes all connected guests with 1001", async () => {
+test("host clean shutdown ('Host ended room') immediately closes all connected guests with 1001", async () => {
   const env = createEnv();
   const hostRes = await worker.fetch(
     wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": VALID_SECRET }),
     env
   );
   const hostServerWs = hostRes.webSocket._peer;
-  const { room } = env._rooms.get(VALID_ROOM);
+  const { room, ctx } = env._rooms.get(VALID_ROOM);
 
   const g1 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), env)).webSocket._peer;
   const g2 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), env)).webSocket._peer;
 
-  await room.webSocketClose(hostServerWs, 1000, "bye", true);
+  await room.webSocketClose(hostServerWs, 1000, "Host ended room", true);
 
-  assert.deepEqual(hostServerWs.closed, { code: 1000, reason: "bye" });
+  assert.deepEqual(hostServerWs.closed, { code: 1000, reason: "Host ended room" });
   assert.deepEqual(g1.closed, { code: 1001, reason: "Host closed room" });
   assert.deepEqual(g2.closed, { code: 1001, reason: "Host closed room" });
+  assert.equal(await ctx.storage.getAlarm(), null);
+  assert.equal(await ctx.storage.get("hostSecretHash"), undefined);
 });
 
 test("broadcast with cids delivers only to listed guests and hides from unauthenticated guests", async () => {
@@ -567,4 +614,175 @@ test("oversized WebRTC signaling (>64KB) and non-signaling JSON (>4KB) close gue
   const bigMove = JSON.stringify({ type: "MOVE", pad: "x".repeat(4100) });
   await room.webSocketMessage(g2, bigMove);
   assert.equal(g2.closed?.code, 1009);
+});
+
+test("MazeRoom registers zero-cost WebSocket auto-response ping/pong pair", async () => {
+  const env = createEnv();
+  const res = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": VALID_SECRET }),
+    env
+  );
+  assert.equal(res.status, 101);
+  const { ctx } = env._rooms.get(VALID_ROOM);
+  assert.ok(ctx.autoResponse);
+  assert.equal(ctx.autoResponse.request, '{"relay":"ping"}');
+  assert.equal(ctx.autoResponse.response, '{"relay":"pong"}');
+});
+
+test("host reconnect with matching X-Host-Secret supersedes stale host WS without kicking guests and re-sends peer_open", async () => {
+  const env = createEnv();
+  const host1Res = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": VALID_SECRET }),
+    env
+  );
+  assert.equal(host1Res.status, 101);
+  const host1Ws = host1Res.webSocket._peer;
+  const { room } = env._rooms.get(VALID_ROOM);
+
+  // Connect 2 guests
+  const g1 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), env)).webSocket._peer;
+  const g2 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), env)).webSocket._peer;
+  const cid1 = JSON.parse(host1Ws.sent[0]).cid;
+  const cid2 = JSON.parse(host1Ws.sent[1]).cid;
+
+  // Wrong secret while host1 is active -> still 409 Conflict
+  const spoofRes = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": "wrong-secret-attempt-9999" }),
+    env
+  );
+  assert.equal(spoofRes.status, 409);
+
+  // Same host reconnects with matching secret -> 101, supersedes host1, keeps guests, re-sends peer_open
+  const host2Res = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": VALID_SECRET }),
+    env
+  );
+  assert.equal(host2Res.status, 101);
+  const host2Ws = host2Res.webSocket._peer;
+
+  assert.deepEqual(host1Ws.closed, { code: 1000, reason: "Host reconnected" });
+  assert.equal(g1.closed, null);
+  assert.equal(g2.closed, null);
+
+  // Even if superseded host1's webSocketClose fires later, guests must remain connected
+  await room.webSocketClose(host1Ws, 1000, "Host reconnected", true);
+  assert.equal(g1.closed, null);
+  assert.equal(g2.closed, null);
+
+  // Reconnected host immediately received peer_open for both guests followed by peer_sync
+  assert.deepEqual(
+    host2Ws.sent.map((m) => JSON.parse(m)),
+    [
+      { relay: "peer_open", cid: cid1 },
+      { relay: "peer_open", cid: cid2 },
+      { relay: "peer_sync", cids: [cid1, cid2] },
+    ]
+  );
+
+  // Relay messaging continues seamlessly via host2
+  await room.webSocketMessage(g1, '{"type":"PING"}');
+  assert.deepEqual(JSON.parse(host2Ws.sent[3]), {
+    relay: "peer_msg",
+    cid: cid1,
+    data: '{"type":"PING"}',
+  });
+});
+
+test("transient host disconnect starts 15s grace alarm: closes guests on expiry, cancels if host reconnects", async () => {
+  // Part A: host fails to reconnect before alarm fires -> guests closed with 1001 & secret cleared
+  const envA = createEnv();
+  const hostARes = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": VALID_SECRET }),
+    envA
+  );
+  const hostAWs = hostARes.webSocket._peer;
+  const { room: roomA, ctx: ctxA } = envA._rooms.get(VALID_ROOM);
+
+  const gA1 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), envA)).webSocket._peer;
+  const gA2 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), envA)).webSocket._peer;
+
+  const beforeClose = Date.now();
+  await roomA.webSocketClose(hostAWs, 1006, "", false);
+
+  // Guests stay open during grace window and alarm is scheduled ~15s ahead
+  assert.equal(gA1.closed, null);
+  assert.equal(gA2.closed, null);
+  const alarmTs = await ctxA.storage.getAlarm();
+  assert.ok(alarmTs >= beforeClose + 14000 && alarmTs <= Date.now() + 16000);
+
+  // Wrong secret during grace window is rejected with 401
+  const hijackRes = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": "wrong-secret-during-grace" }),
+    envA
+  );
+  assert.equal(hijackRes.status, 401);
+
+  // Alarm fires with no host -> closes all guests with 1001 and clears hostSecretHash
+  await roomA.alarm();
+  assert.deepEqual(gA1.closed, { code: 1001, reason: "Host closed room" });
+  assert.deepEqual(gA2.closed, { code: 1001, reason: "Host closed room" });
+  assert.equal(await ctxA.storage.get("hostSecretHash"), undefined);
+
+  // Part B: host reconnects before alarm fires -> cancels alarm, keeps guests, re-sends peer_open
+  const envB = createEnv();
+  const hostB1Res = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": VALID_SECRET }),
+    envB
+  );
+  const hostB1Ws = hostB1Res.webSocket._peer;
+  const { room: roomB, ctx: ctxB } = envB._rooms.get(VALID_ROOM);
+
+  const gB1 = (await worker.fetch(wsRequest(`/room/${VALID_ROOM}`), envB)).webSocket._peer;
+  const cidB1 = JSON.parse(hostB1Ws.sent[0]).cid;
+
+  await roomB.webSocketClose(hostB1Ws, 1006, "", false);
+  assert.ok((await ctxB.storage.getAlarm()) !== null);
+  assert.equal(gB1.closed, null);
+
+  // Host reconnects with matching secret in time
+  const hostB2Res = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": VALID_SECRET }),
+    envB
+  );
+  assert.equal(hostB2Res.status, 101);
+  const hostB2Ws = hostB2Res.webSocket._peer;
+  assert.equal(await ctxB.storage.getAlarm(), null);
+  assert.deepEqual(
+    hostB2Ws.sent.map((m) => JSON.parse(m)),
+    [
+      { relay: "peer_open", cid: cidB1 },
+      { relay: "peer_sync", cids: [cidB1] },
+    ]
+  );
+
+  // Even if alarm() were invoked afterward, active host prevents closing guests
+  await roomB.alarm();
+  assert.equal(gB1.closed, null);
+});
+
+test("stale hostSecretHash after ungraceful DO eviction allows fresh room reuse", async () => {
+  const env = createEnv();
+  // Seed room with a leftover hostSecretHash (no host WS, no guest WS, no alarm)
+  const room = env.MAZE_ROOMS.get(env.MAZE_ROOMS.idFromName(VALID_ROOM));
+  const { ctx } = env._rooms.get(VALID_ROOM);
+  await ctx.storage.put("hostSecretHash", "0".repeat(64));
+
+  const newSecret = "brand-new-host-secret-after-eviction";
+  const res = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": newSecret }),
+    env
+  );
+  assert.equal(res.status, 101);
+  const hostWs = res.webSocket._peer;
+  // Fresh room reuse should NOT send peer_sync and should overwrite hostSecretHash
+  assert.deepEqual(hostWs.sent, []);
+  assert.notEqual(await ctx.storage.get("hostSecretHash"), "0".repeat(64));
+
+  // Verify the new secret is now authoritative (old/other secret rejected with 409)
+  const spoofRes = await worker.fetch(
+    wsRequest(`/room/${VALID_ROOM}?role=host`, { "X-Host-Secret": VALID_SECRET }),
+    env
+  );
+  assert.equal(spoofRes.status, 409);
+  assert.ok(room);
 });

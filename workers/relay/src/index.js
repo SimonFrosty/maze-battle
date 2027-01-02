@@ -19,9 +19,28 @@ const MAX_HOST_BYTES = 1048576; // 1 MB
 const GUEST_RATE_LIMIT_MAX = 120;
 const GUEST_RATE_LIMIT_WINDOW_MS = 1000;
 const MAX_CLOSE_REASON_BYTES = 123;
+const HOST_GRACE_MS = 15000;
+const HOST_SECRET_HASH_KEY = "hostSecretHash";
+const HOST_ENDED_ROOM_REASON = "Host ended room";
 const RTC_SIGNAL_TYPES = new Set(["RTC_OFFER", "RTC_ANSWER", "RTC_ICE"]);
 
 const textEncoder = new TextEncoder();
+
+async function sha256Hex(value) {
+  const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(value));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function timingSafeEqualHex(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
 
 function isRtcSignalingMessage(message) {
   try {
@@ -67,6 +86,15 @@ export class MazeRoom extends DurableObject {
     this.guestRateWindows = new Map();
     /** @type {Set<string>} */
     this.closedGuestCids = new Set();
+
+    if (
+      typeof this.ctx.setWebSocketAutoResponse === "function" &&
+      typeof WebSocketRequestResponsePair === "function"
+    ) {
+      this.ctx.setWebSocketAutoResponse(
+        new WebSocketRequestResponsePair('{"relay":"ping"}', '{"relay":"pong"}')
+      );
+    }
   }
 
   async fetch(request) {
@@ -84,14 +112,44 @@ export class MazeRoom extends DurableObject {
     return this.#handleGuestUpgrade();
   }
 
-  #handleHostUpgrade(request) {
+  async #handleHostUpgrade(request) {
     const secret = request.headers.get("X-Host-Secret") ?? "";
     if (secret.length < MIN_HOST_SECRET_LEN || secret.length > MAX_HOST_SECRET_LEN) {
       return new Response("Unauthorized: invalid X-Host-Secret", { status: 401 });
     }
 
-    if (this.ctx.getWebSockets("host").length > 0) {
-      return new Response("Conflict: host already connected", { status: 409 });
+    const incomingHash = await sha256Hex(secret);
+    const storedHash = await this.ctx.storage.get(HOST_SECRET_HASH_KEY);
+    const existingHosts = this.ctx.getWebSockets("host");
+    let isReconnect = false;
+
+    if (typeof storedHash === "string") {
+      if (
+        existingHosts.length === 0 &&
+        this.ctx.getWebSockets("guest").length === 0 &&
+        (await this.ctx.storage.getAlarm()) === null
+      ) {
+        // Stale hash left behind after ungraceful DO eviction -> reuse as fresh room
+        await this.ctx.storage.put(HOST_SECRET_HASH_KEY, incomingHash);
+      } else if (!timingSafeEqualHex(incomingHash, storedHash)) {
+        if (existingHosts.length > 0) {
+          return new Response("Conflict: host already connected", { status: 409 });
+        }
+        return new Response("Unauthorized: invalid X-Host-Secret", { status: 401 });
+      } else {
+        isReconnect = true;
+        // Matching secret: gracefully supersede any stale host socket without kicking guests
+        for (const oldHost of existingHosts) {
+          oldHost.serializeAttachment({ role: "host", superseded: true });
+          this.#safeClose(oldHost, 1000, "Host reconnected");
+        }
+        await this.ctx.storage.deleteAlarm();
+      }
+    } else {
+      if (existingHosts.length > 0) {
+        return new Response("Conflict: host already connected", { status: 409 });
+      }
+      await this.ctx.storage.put(HOST_SECRET_HASH_KEY, incomingHash);
     }
 
     const pair = new WebSocketPair();
@@ -99,6 +157,29 @@ export class MazeRoom extends DurableObject {
 
     this.ctx.acceptWebSocket(server, ["host"]);
     server.serializeAttachment({ role: "host" });
+
+    // Re-announce any still-connected guests so the reconnected host restores its peer table
+    const liveCids = [];
+    let sendFailed = false;
+    for (const guestWs of this.ctx.getWebSockets("guest")) {
+      const guestMeta = guestWs.deserializeAttachment?.();
+      if (guestMeta && typeof guestMeta.cid === "string") {
+        liveCids.push(guestMeta.cid);
+        try {
+          server.send(JSON.stringify({ relay: "peer_open", cid: guestMeta.cid }));
+        } catch {
+          sendFailed = true;
+          break;
+        }
+      }
+    }
+    if (isReconnect && !sendFailed) {
+      try {
+        server.send(JSON.stringify({ relay: "peer_sync", cids: liveCids }));
+      } catch {
+        // Ignore if host socket closed immediately
+      }
+    }
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -158,13 +239,21 @@ export class MazeRoom extends DurableObject {
       Number.isInteger(code) && code !== 1005 && code !== 1006 && code !== 1015
         ? code
         : 1000;
-    this.#safeClose(ws, closeCode, truncateUtf8(reason, MAX_CLOSE_REASON_BYTES));
-    this.#handleDisconnect(ws);
+    const safeReason = truncateUtf8(reason, MAX_CLOSE_REASON_BYTES);
+    this.#safeClose(ws, closeCode, safeReason);
+    await this.#handleDisconnect(ws, code, safeReason);
   }
 
   async webSocketError(ws) {
     this.#safeClose(ws, 1011, "WebSocket error");
-    this.#handleDisconnect(ws);
+    await this.#handleDisconnect(ws, 1011, "WebSocket error");
+  }
+
+  async alarm() {
+    if (this.ctx.getWebSockets("host").length > 0) {
+      return;
+    }
+    await this.#closeRoomPermanently();
   }
 
   #handleGuestMessage(ws, cid, message) {
@@ -200,7 +289,7 @@ export class MazeRoom extends DurableObject {
 
     const hostWs = this.ctx.getWebSockets("host")[0];
     if (!hostWs) {
-      this.#safeClose(ws, 1001, "Host closed room");
+      // Host is temporarily in reconnect grace window; drop frame until host returns or alarm fires
       return;
     }
 
@@ -278,19 +367,36 @@ export class MazeRoom extends DurableObject {
     }
   }
 
-  #handleDisconnect(ws) {
+  async #handleDisconnect(ws, code, reason) {
     const meta = ws.deserializeAttachment?.();
     if (!meta || !meta.role) return;
 
     if (meta.role === "guest" && typeof meta.cid === "string") {
       this.#notifyGuestClosed(meta.cid);
     } else if (meta.role === "host") {
-      for (const guestWs of this.ctx.getWebSockets("guest")) {
-        this.#safeClose(guestWs, 1001, "Host closed room");
+      if (meta.superseded) return;
+      if (this.ctx.getWebSockets("host").some((h) => h !== ws)) return;
+
+      const guests = this.ctx.getWebSockets("guest");
+      const isCleanRoomEnd = code === 1000 && reason === HOST_ENDED_ROOM_REASON;
+      if (isCleanRoomEnd || guests.length === 0) {
+        await this.#closeRoomPermanently();
+        return;
       }
-      this.guestRateWindows.clear();
-      this.closedGuestCids.clear();
+
+      // Transient host disconnect with connected guests: allow 15s grace window to reconnect
+      await this.ctx.storage.setAlarm(Date.now() + HOST_GRACE_MS);
     }
+  }
+
+  async #closeRoomPermanently() {
+    for (const guestWs of this.ctx.getWebSockets("guest")) {
+      this.#safeClose(guestWs, 1001, "Host closed room");
+    }
+    this.guestRateWindows.clear();
+    this.closedGuestCids.clear();
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.delete(HOST_SECRET_HASH_KEY);
   }
 
   #notifyGuestClosed(cid) {

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 import hmac
 import http
 import json
+import logging
 import re
 import secrets
 import socket
@@ -42,12 +43,16 @@ try:
 except Exception:
     HAS_WEBRTC = False
 
+_LOG = logging.getLogger(__name__)
+
 _WEBRTC_STUN_URLS = (
     "stun:stun.cloudflare.com:3478",
     "stun:stun.l.google.com:19302",
 )
 _WEBRTC_GATHER_TIMEOUT_SEC = 2.5
 _MAX_PENDING_RTC_ICE = 64
+_RTC_DC_MAX_BUFFERED_BYTES = 65536
+_RTC_DISCONNECT_TEARDOWN_SEC = 2.5
 
 _ALLOWED_ORIGIN_RE = re.compile(
     r"\A(?:https://simonfrosty\.github\.io|http://(?:localhost|127\.0\.0\.1)(?::\d{1,5})?|null)\Z",
@@ -57,10 +62,40 @@ _HANDSHAKE_TIMEOUT_SEC = 4.0
 _TICK_INTERVAL_SEC = 0.05       # 20 Hz authoritative simulation loop
 _HEARTBEAT_INTERVAL_SEC = 0.10  # 10 Hz timer/state heartbeat
 _MIN_STATE_BROADCAST_INTERVAL_SEC = 1.0 / 30.0  # 30 Hz coalesced STATE_UPDATE cap
-_RELAY_OUTBOX_MAXSIZE = 32
+_RELAY_OUTBOX_MAXSIZE = 256
+_RELAY_KEEPALIVE_INTERVAL_SEC = 25.0
+_RELAY_RECONNECT_BACKOFFS_SEC = (0.5, 1.0, 2.0, 4.0)
+_RELAY_RECONNECT_MAX_BUDGET_SEC = 12.0
 _MAX_CONCURRENT_SOCKETS = 24
 _MAX_CLIENT_FRAMES_PER_SEC = 100
 _RELAY_MAX_FRAME_BYTES = 1_048_576
+
+
+def _is_droppable_state_update(payload: dict[str, Any]) -> bool:
+    if payload.get("type") != "STATE_UPDATE":
+        return False
+    if payload.get("events"):
+        return False
+    gd = payload.get("gd")
+    if isinstance(gd, dict):
+        if gd.get("ally_added") or gd.get("ally_removed") or gd.get("enemy_added") or gd.get("enemy_removed"):
+            return False
+        pulses = gd.get("pulses")
+        if isinstance(pulses, list) and any(isinstance(pl, list) and len(pl) >= 3 for pl in pulses):
+            return False
+    return True
+
+
+def _peek_packet_type(raw: str | bytes) -> str | None:
+    try:
+        text = raw if isinstance(raw, str) else bytes(raw).decode("utf-8", errors="ignore")
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            ptype = parsed.get("type")
+            return ptype if isinstance(ptype, str) else None
+    except Exception:
+        pass
+    return None
 
 
 class _RelayPeerConnection:
@@ -109,6 +144,9 @@ class _ClientSession:
     rtc_fast_dc: Any = None
     rtc_remote_desc_set: bool = False
     rtc_pending_ice: list[dict[str, Any]] = field(default_factory=list)
+    relay_closed: bool = False
+    rtc_disconnect_task: asyncio.Task[None] | None = None
+    rtc_msg_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 def _detect_lan_ip() -> str:
@@ -163,6 +201,8 @@ class GameHostServer:
         self._relay_outbox: asyncio.Queue[tuple[str, bool] | None] | None = None
         self._relay_reader_task: asyncio.Task[None] | None = None
         self._relay_writer_task: asyncio.Task[None] | None = None
+        self._relay_keepalive_task: asyncio.Task[None] | None = None
+        self._relay_reconnect_task: asyncio.Task[None] | None = None
         self._next_player_seq: int = 0
         self._active_sockets: int = 0
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -176,6 +216,8 @@ class GameHostServer:
         self._tunnel_lost_notice_pending: bool = False
         self._last_state_broadcast: float = 0.0
         self._state_seq: int = 0
+        self._match_id: int = 0
+        self._starting_match: bool = False
         self._stopping: bool = False
         self._stopped: bool = False
         self._stop_signal = threading.Event()
@@ -259,13 +301,13 @@ class GameHostServer:
         if self._thread is not None and self._thread.is_alive() and threading.current_thread() is not self._thread:
             self._thread.join(timeout=3.0)
 
-    async def _connect_relay_async(self, open_timeout: float) -> None:
+    async def _connect_relay_async(self, open_timeout: float) -> bool:
         if self._stopping or not self.relay_room_id:
-            return
+            return False
         try:
             base_url = protocol.get_relay_base_url()
         except protocol.ProtocolError:
-            return
+            return False
 
         host_relay_url = f"{base_url}/room/{self.relay_room_id}?role=host"
         guest_relay_url = f"{base_url}/room/{self.relay_room_id}"
@@ -285,11 +327,11 @@ class GameHostServer:
                 proxy=proxy_opt,
             )
         except (ConnectionClosed, WebSocketException, OSError, asyncio.TimeoutError):
-            return
+            return False
 
         if self._stopping:
-            await self._safe_close(ws)
-            return
+            await self._safe_close(ws, code=1000, reason="Host ended room")
+            return False
 
         outbox: asyncio.Queue[tuple[str, bool] | None] = asyncio.Queue(maxsize=_RELAY_OUTBOX_MAXSIZE)
         self._relay_ws = ws
@@ -298,14 +340,30 @@ class GameHostServer:
             if self._stopping:
                 self._relay_ws = None
                 self._relay_outbox = None
-                await self._safe_close(ws)
-                return
+                await self._safe_close(ws, code=1000, reason="Host ended room")
+                return False
             self.room_code = protocol.encode_relay_room_code(self.relay_room_id)
             self.ws_url = guest_relay_url
             self.tunnel_active = True
 
+        if self._relay_keepalive_task is not None and not self._relay_keepalive_task.done():
+            self._relay_keepalive_task.cancel()
         self._relay_writer_task = asyncio.create_task(self._relay_writer_loop(ws, outbox))
+        self._relay_keepalive_task = asyncio.create_task(self._relay_keepalive_loop(ws))
         self._relay_reader_task = asyncio.create_task(self._relay_reader_loop(ws))
+        return True
+
+    async def _relay_keepalive_loop(self, ws: ClientConnection) -> None:
+        try:
+            while not self._stopping and self._relay_ws is ws:
+                await asyncio.sleep(_RELAY_KEEPALIVE_INTERVAL_SEC)
+                if self._stopping or self._relay_ws is not ws:
+                    break
+                self._enqueue_relay_envelope({"relay": "ping"}, droppable=False)
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            _LOG.exception("Unhandled error in host relay keepalive loop")
 
     def _enqueue_relay_envelope(self, envelope: dict[str, Any], droppable: bool = False) -> None:
         outbox = self._relay_outbox
@@ -366,14 +424,23 @@ class GameHostServer:
         ws: ClientConnection,
         outbox: asyncio.Queue[tuple[str, bool] | None],
     ) -> None:
+        abnormal = False
         try:
             while True:
                 item = await outbox.get()
                 if item is None:
                     return
                 await ws.send(item[0])
-        except (ConnectionClosed, OSError, asyncio.CancelledError):
+        except asyncio.CancelledError:
             return
+        except (ConnectionClosed, WebSocketException, OSError):
+            abnormal = True
+        except Exception:
+            abnormal = True
+            _LOG.exception("Unhandled error in relay writer loop")
+        finally:
+            if abnormal:
+                await self._safe_close(ws)
 
     async def _relay_reader_loop(self, ws: ClientConnection) -> None:
         try:
@@ -395,10 +462,14 @@ class GameHostServer:
                     await self._on_relay_peer_msg(msg.get("cid"), msg.get("data"))
                 elif kind == "peer_close":
                     await self._on_relay_peer_close(msg.get("cid"))
+                elif kind == "peer_sync":
+                    await self._on_relay_peer_sync(msg.get("cids"))
                 elif kind == "pong":
                     pass
-        except (ConnectionClosed, OSError, asyncio.CancelledError):
+        except (ConnectionClosed, WebSocketException, OSError, asyncio.CancelledError):
             pass
+        except Exception:
+            _LOG.exception("Unhandled error in relay reader loop")
         finally:
             await self._on_relay_disconnected(ws)
 
@@ -419,81 +490,191 @@ class GameHostServer:
         await peer.close(4000, "Handshake timeout")
         self._remove_relay_peer(peer)
 
-    async def _on_relay_peer_open(self, cid: Any) -> None:
-        if not isinstance(cid, str) or not cid or cid in self._relay_peers:
-            return
-        if self._active_sockets >= _MAX_CONCURRENT_SOCKETS:
-            self._enqueue_relay_envelope({"relay": "kick", "cid": cid, "code": 4000, "reason": "Too many connections"})
-            return
-        peer = _RelayPeerConnection(cid, self)
-        self._relay_peers[cid] = peer
-        self._active_sockets += 1
-        peer._handshake_task = asyncio.create_task(self._relay_handshake_timeout(peer))
-
-    async def _on_relay_peer_msg(self, cid: Any, data: Any) -> None:
-        if not isinstance(cid, str) or not cid:
-            return
-        peer = self._relay_peers.get(cid)
-        if peer is None or peer._closed:
-            return
-        if not isinstance(data, str):
-            await peer.close(4000, "Invalid frame")
-            self._remove_relay_peer(peer)
-            await self._on_client_disconnect(peer)
-            return
-
-        session = self._clients.get(peer)
-        if session is None:
-            peer._cancel_handshake_timer()
-            authed = await self._authenticate_client(peer, data)
-            if authed is None:
-                self._remove_relay_peer(peer)
-            return
-
-        if len(data.encode("utf-8")) > protocol.MAX_SIGNAL_PACKET_BYTES:
-            await self._send_json(peer, protocol.make_error_packet("PAYLOAD_TOO_LARGE", f"Packet exceeds {protocol.MAX_SIGNAL_PACKET_BYTES} byte limit."))
-            return
-
+    def _check_rate_limit(self, session: _ClientSession, raw: str | bytes) -> str:
+        """Return 'allow', 'drop' (excess AIM), or 'kick' for guest frame rate limits. Host is always exempt."""
+        if session.is_host:
+            return "allow"
+        pkt_type = _peek_packet_type(raw)
+        if pkt_type in (protocol.PING, protocol.RTC_ICE):
+            return "allow"
         now = time.monotonic()
         if now - session.window_start >= 1.0:
             session.window_start = now
             session.frame_count = 0
         session.frame_count += 1
         if session.frame_count > _MAX_CLIENT_FRAMES_PER_SEC:
-            await self._send_json(peer, protocol.make_error_packet("RATE_LIMITED", "Message rate limit exceeded."))
-            await peer.close(4000, "Rate limited")
-            self._remove_relay_peer(peer)
-            await self._on_client_disconnect(peer)
-            return
+            if pkt_type == "AIM":
+                return "drop"
+            return "kick"
+        return "allow"
 
-        await self._on_client_frame(session, data)
+    async def _on_relay_peer_open(self, cid: Any) -> None:
+        try:
+            if not isinstance(cid, str) or not cid:
+                return
+            existing = self._relay_peers.get(cid)
+            if existing is not None:
+                # Re-bind surviving guest cid cleanly after host relay reconnect
+                existing._closed = False
+                sess = self._clients.get(existing)
+                if sess is not None:
+                    sess.relay_closed = False
+                return
+            if self._active_sockets >= _MAX_CONCURRENT_SOCKETS:
+                self._enqueue_relay_envelope({"relay": "kick", "cid": cid, "code": 4000, "reason": "Too many connections"})
+                return
+            peer = _RelayPeerConnection(cid, self)
+            self._relay_peers[cid] = peer
+            self._active_sockets += 1
+            peer._handshake_task = asyncio.create_task(self._relay_handshake_timeout(peer))
+        except Exception:
+            _LOG.exception("Unhandled error in _on_relay_peer_open")
+
+    async def _on_relay_peer_msg(self, cid: Any, data: Any) -> None:
+        try:
+            if not isinstance(cid, str) or not cid:
+                return
+            peer = self._relay_peers.get(cid)
+            if peer is None or peer._closed:
+                return
+            if not isinstance(data, str):
+                await peer.close(4000, "Invalid frame")
+                self._remove_relay_peer(peer)
+                await self._on_client_disconnect(peer)
+                return
+
+            session = self._clients.get(peer)
+            if session is None:
+                peer._cancel_handshake_timer()
+                authed = await self._authenticate_client(peer, data)
+                if authed is None:
+                    self._remove_relay_peer(peer)
+                return
+
+            if len(data.encode("utf-8")) > protocol.MAX_SIGNAL_PACKET_BYTES:
+                await self._send_json(peer, protocol.make_error_packet("PAYLOAD_TOO_LARGE", f"Packet exceeds {protocol.MAX_SIGNAL_PACKET_BYTES} byte limit."))
+                return
+
+            rl = self._check_rate_limit(session, data)
+            if rl == "drop":
+                return
+            if rl == "kick":
+                await self._send_json(peer, protocol.make_error_packet("RATE_LIMITED", "Message rate limit exceeded."))
+                await peer.close(4000, "Rate limited")
+                self._remove_relay_peer(peer)
+                await self._on_client_disconnect(peer)
+                return
+
+            await self._on_client_frame(session, data)
+        except Exception:
+            _LOG.exception("Unhandled error in _on_relay_peer_msg")
+
+    async def _on_relay_peer_sync(self, cids: Any) -> None:
+        try:
+            if not isinstance(cids, list):
+                return
+            live_cids = {c for c in cids if isinstance(c, str) and c}
+            for cid in list(self._relay_peers.keys()):
+                if cid not in live_cids:
+                    await self._on_relay_peer_close(cid)
+        except Exception:
+            _LOG.exception("Unhandled error in _on_relay_peer_sync")
 
     async def _on_relay_peer_close(self, cid: Any) -> None:
-        if not isinstance(cid, str) or not cid:
-            return
-        peer = self._relay_peers.get(cid)
-        if peer is None:
-            return
-        peer._closed = True
-        self._remove_relay_peer(peer)
-        await self._on_client_disconnect(peer)
+        try:
+            if not isinstance(cid, str) or not cid:
+                return
+            peer = self._relay_peers.get(cid)
+            if peer is None:
+                return
+            peer._closed = True
+            self._remove_relay_peer(peer)
+            session = self._clients.get(peer)
+            if session is not None and (self._session_dc_open(session) or self._session_fast_dc_open(session)):
+                # Keep healthy open P2P guest alive across transient WS blips; disconnect only if P2P closes too.
+                session.relay_closed = True
+                return
+            await self._on_client_disconnect(peer)
+        except Exception:
+            _LOG.exception("Unhandled error in _on_relay_peer_close")
 
     async def _on_relay_disconnected(self, ws: ClientConnection) -> None:
-        outbox = self._relay_outbox
-        if outbox is not None:
-            self._close_relay_outbox(outbox)
-        if self._relay_ws is ws:
-            self._relay_ws = None
-            self._relay_outbox = None
+        try:
+            await self._safe_close(ws)
+            if self._relay_ws is ws:
+                outbox = self._relay_outbox
+                self._relay_ws = None
+                self._relay_outbox = None
+                if outbox is not None:
+                    self._close_relay_outbox(outbox)
+                if (
+                    self._relay_keepalive_task is not None
+                    and not self._relay_keepalive_task.done()
+                    and self._relay_keepalive_task is not asyncio.current_task()
+                ):
+                    self._relay_keepalive_task.cancel()
+                self._relay_keepalive_task = None
+                if (
+                    self._relay_writer_task is not None
+                    and not self._relay_writer_task.done()
+                    and self._relay_writer_task is not asyncio.current_task()
+                ):
+                    self._relay_writer_task.cancel()
+                self._relay_writer_task = None
+            else:
+                return
 
+            if self._stopping:
+                for peer in list(self._relay_peers.values()):
+                    peer._closed = True
+                    self._remove_relay_peer(peer)
+                    await self._on_client_disconnect(peer)
+                return
+
+            # Attempt bounded exponential-backoff reconnect within the DO's 15s grace window before tearing down peers.
+            if self._relay_reconnect_task is None or self._relay_reconnect_task.done():
+                self._relay_reconnect_task = asyncio.create_task(self._reconnect_relay_loop())
+        except Exception:
+            _LOG.exception("Unhandled error in _on_relay_disconnected")
+
+    async def _reconnect_relay_loop(self) -> None:
+        deadline = time.monotonic() + _RELAY_RECONNECT_MAX_BUDGET_SEC
+        try:
+            for delay in _RELAY_RECONNECT_BACKOFFS_SEC:
+                if self._stopping or self._relay_ws is not None:
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                await asyncio.sleep(min(delay, remaining))
+                if self._stopping or self._relay_ws is not None:
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.1:
+                    break
+                if await self._connect_relay_async(open_timeout=min(4.0, remaining)):
+                    return
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            _LOG.exception("Unhandled error in _reconnect_relay_loop")
+        finally:
+            if self._relay_reconnect_task is asyncio.current_task():
+                self._relay_reconnect_task = None
+
+        if self._stopping or self._relay_ws is not None:
+            return
+
+        # Reconnect exhausted: cleanly close relay-only peers while allowing any healthy open P2P peers to stay active.
         peers = list(self._relay_peers.values())
         for peer in peers:
             peer._closed = True
             self._remove_relay_peer(peer)
+            session = self._clients.get(peer)
+            if session is not None and (self._session_dc_open(session) or self._session_fast_dc_open(session)):
+                session.relay_closed = True
+                continue
             await self._on_client_disconnect(peer)
-
-        if self._stopping:
-            return
 
         should_notify = False
         with self._lock:
@@ -562,6 +743,7 @@ class GameHostServer:
 
     async def _serve_async(self, ready_evt: threading.Event, startup_err: list[BaseException]) -> None:
         self._stop_event = asyncio.Event()
+        is_loopback_bind = self.bind_host in ("127.0.0.1", "localhost", "::1")
         try:
             async with serve(
                 self._handle_client,
@@ -569,8 +751,8 @@ class GameHostServer:
                 0,
                 max_size=protocol.MAX_SIGNAL_PACKET_BYTES,
                 open_timeout=_HANDSHAKE_TIMEOUT_SEC,
-                ping_interval=15,
-                ping_timeout=15,
+                ping_interval=None if is_loopback_bind else 25,
+                ping_timeout=None if is_loopback_bind else 60,
                 close_timeout=2,
                 process_request=self._check_http_upgrade,
             ) as server:
@@ -598,9 +780,16 @@ class GameHostServer:
             self._close_relay_outbox(self._relay_outbox)
             self._relay_outbox = None
 
-        for task in (self._relay_reader_task, self._relay_writer_task):
+        for task in (
+            self._relay_reconnect_task,
+            self._relay_keepalive_task,
+            self._relay_reader_task,
+            self._relay_writer_task,
+        ):
             if task is not None and not task.done():
                 task.cancel()
+        self._relay_reconnect_task = None
+        self._relay_keepalive_task = None
         self._relay_reader_task = None
         self._relay_writer_task = None
 
@@ -610,7 +799,7 @@ class GameHostServer:
         self._relay_peers.clear()
 
         if relay_ws is not None:
-            await self._safe_close(relay_ws)
+            await self._safe_close(relay_ws, code=1000, reason="Host ended room")
 
         sessions = list(self._clients.values())
         sockets = [ws for ws in self._clients.keys() if not getattr(ws, "is_relay", False)]
@@ -638,9 +827,9 @@ class GameHostServer:
             )
         return result
 
-    def _lobby_payload(self) -> dict[str, Any]:
+    def _lobby_payload(self, post_game_ready: bool = False) -> dict[str, Any]:
         room_code, _ws_url, tunnel_active = self._snapshot_tunnel_state()
-        return {
+        payload: dict[str, Any] = {
             "type": "LOBBY_STATE",
             "room_code": room_code,
             "local_room_code": "",
@@ -649,6 +838,12 @@ class GameHostServer:
             "settings": dict(self.settings),
             "dev_mode": self.dev_mode,
         }
+        if post_game_ready:
+            payload["post_game_ready"] = True
+        return payload
+
+    def _build_lobby_payload(self, post_game_ready: bool = False) -> dict[str, Any]:
+        return self._lobby_payload(post_game_ready=post_game_ready)
 
     def _broadcast_lobby_if_idle(self) -> None:
         if not self._stopping and self.state == "LOBBY":
@@ -662,7 +857,29 @@ class GameHostServer:
         dc = session.rtc_fast_dc
         return dc is not None and getattr(dc, "readyState", None) == "open"
 
+    def _cancel_rtc_disconnect_timer(self, session: _ClientSession) -> None:
+        task = session.rtc_disconnect_task
+        session.rtc_disconnect_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    async def _rtc_disconnect_teardown_after(self, session: _ClientSession, pc: Any) -> None:
+        try:
+            await asyncio.sleep(_RTC_DISCONNECT_TEARDOWN_SEC)
+        except asyncio.CancelledError:
+            return
+        finally:
+            if session.rtc_disconnect_task is asyncio.current_task():
+                session.rtc_disconnect_task = None
+        if (
+            not self._stopping
+            and session.rtc_pc is pc
+            and getattr(pc, "connectionState", "") == "disconnected"
+        ):
+            await self._close_session_rtc(session)
+
     async def _close_session_rtc(self, session: _ClientSession) -> None:
+        self._cancel_rtc_disconnect_timer(session)
         dc = session.rtc_dc
         fast_dc = session.rtc_fast_dc
         pc = session.rtc_pc
@@ -682,6 +899,17 @@ class GameHostServer:
                 await pc.close()
             except Exception:
                 pass
+        if session.relay_closed and self._clients.get(session.ws) is session and not self._stopping:
+            await self._on_client_disconnect(session.ws)
+
+    def _schedule_close_session_rtc(self, session: _ClientSession) -> None:
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            loop.create_task(self._close_session_rtc(session))
+        else:
+            session.rtc_dc = None
+            session.rtc_fast_dc = None
+            session.rtc_pc = None
 
     def _broadcast_json(self, payload: dict[str, Any]) -> None:
         if not self._clients:
@@ -692,25 +920,33 @@ class GameHostServer:
         relay_cids: list[str] = []
         for ws, session in list(self._clients.items()):
             if is_fast and self._session_fast_dc_open(session):
-                try:
-                    session.rtc_fast_dc.send(raw)
-                    continue
-                except Exception:
-                    session.rtc_fast_dc = None
+                fast_dc = session.rtc_fast_dc
+                if getattr(fast_dc, "bufferedAmount", 0) <= _RTC_DC_MAX_BUFFERED_BYTES:
+                    try:
+                        fast_dc.send(raw)
+                        continue
+                    except Exception:
+                        self._schedule_close_session_rtc(session)
             if self._session_dc_open(session):
-                try:
-                    session.rtc_dc.send(raw)
-                    continue
-                except Exception:
-                    session.rtc_dc = None
+                dc = session.rtc_dc
+                if getattr(dc, "bufferedAmount", 0) <= _RTC_DC_MAX_BUFFERED_BYTES:
+                    try:
+                        dc.send(raw)
+                        continue
+                    except Exception:
+                        self._schedule_close_session_rtc(session)
+                else:
+                    # Stalled P2P DataChannel: close cleanly and fall back to WS.
+                    self._schedule_close_session_rtc(session)
             if isinstance(ws, _RelayPeerConnection):
-                relay_cids.append(ws.cid)
+                if not ws._closed:
+                    relay_cids.append(ws.cid)
             else:
                 local_sockets.append(ws)
         if local_sockets:
             broadcast(local_sockets, raw)
         if relay_cids and self._relay_ws is not None:
-            droppable = payload.get("type") == "STATE_UPDATE"
+            droppable = _is_droppable_state_update(payload)
             self._enqueue_relay_envelope(
                 {"relay": "broadcast", "cids": relay_cids, "data": raw},
                 droppable=droppable,
@@ -726,42 +962,53 @@ class GameHostServer:
         raw = protocol.encode_packet(payload)
         is_fast = payload.get("type") in protocol.FAST_CHANNEL_TYPES
         if is_fast and self._session_fast_dc_open(session):
-            try:
-                session.rtc_fast_dc.send(raw)
-                return
-            except Exception:
-                session.rtc_fast_dc = None
+            fast_dc = session.rtc_fast_dc
+            if getattr(fast_dc, "bufferedAmount", 0) <= _RTC_DC_MAX_BUFFERED_BYTES:
+                try:
+                    fast_dc.send(raw)
+                    return
+                except Exception:
+                    await self._close_session_rtc(session)
         if self._session_dc_open(session):
-            try:
-                session.rtc_dc.send(raw)
-                return
-            except Exception:
-                session.rtc_dc = None
+            dc = session.rtc_dc
+            if getattr(dc, "bufferedAmount", 0) <= _RTC_DC_MAX_BUFFERED_BYTES:
+                try:
+                    dc.send(raw)
+                    return
+                except Exception:
+                    await self._close_session_rtc(session)
+            else:
+                await self._close_session_rtc(session)
         try:
             await session.ws.send(raw)
         except (ConnectionClosed, OSError):
             pass
 
     async def _on_dc_message(self, session: _ClientSession, raw: str | bytes) -> None:
-        if self._stopping or self._clients.get(session.ws) is not session:
-            return
-        raw_bytes = raw.encode("utf-8", errors="ignore") if isinstance(raw, str) else bytes(raw)
-        if len(raw_bytes) > protocol.MAX_PACKET_BYTES:
-            await self._send_session_json(
-                session,
-                protocol.make_error_packet("PAYLOAD_TOO_LARGE", f"Packet exceeds {protocol.MAX_PACKET_BYTES} byte limit."),
-            )
-            return
-        now = time.monotonic()
-        if now - session.window_start >= 1.0:
-            session.window_start = now
-            session.frame_count = 0
-        session.frame_count += 1
-        if session.frame_count > _MAX_CLIENT_FRAMES_PER_SEC:
-            await self._send_session_json(session, protocol.make_error_packet("RATE_LIMITED", "Message rate limit exceeded."))
-            await self._close_session_rtc(session)
-            return
-        await self._on_client_frame(session, raw)
+        try:
+            async with session.rtc_msg_lock:
+                if self._stopping or self._clients.get(session.ws) is not session:
+                    return
+                raw_bytes = raw.encode("utf-8", errors="ignore") if isinstance(raw, str) else bytes(raw)
+                if len(raw_bytes) > protocol.MAX_PACKET_BYTES:
+                    await self._send_session_json(
+                        session,
+                        protocol.make_error_packet("PAYLOAD_TOO_LARGE", f"Packet exceeds {protocol.MAX_PACKET_BYTES} byte limit."),
+                    )
+                    return
+                rl = self._check_rate_limit(session, raw)
+                if rl == "drop":
+                    return
+                if rl == "kick":
+                    await self._send_session_json(
+                        session,
+                        protocol.make_error_packet("RATE_LIMITED", "Message rate limit exceeded."),
+                    )
+                    await self._close_session_rtc(session)
+                    return
+                await self._on_client_frame(session, raw)
+        except Exception:
+            _LOG.exception("Unhandled error in _on_dc_message")
 
     async def _handle_rtc_offer(self, session: _ClientSession, sdp: str, sdp_type: str) -> None:
         if not HAS_WEBRTC or self._stopping or self._clients.get(session.ws) is not session:
@@ -820,6 +1067,14 @@ class GameHostServer:
                     else:
                         if session.rtc_dc is channel:
                             session.rtc_dc = None
+                    if (
+                        session.relay_closed
+                        and not self._session_dc_open(session)
+                        and not self._session_fast_dc_open(session)
+                        and self._loop is not None
+                        and not self._stopping
+                    ):
+                        self._schedule_close_session_rtc(session)
 
                 @channel.on("message")
                 def _on_message(message: str | bytes) -> None:
@@ -828,10 +1083,22 @@ class GameHostServer:
 
             @pc.on("connectionstatechange")
             def _on_state_change() -> None:
-                if getattr(pc, "connectionState", "") in ("failed", "closed", "disconnected"):
+                st = getattr(pc, "connectionState", "")
+                if st == "connected":
+                    if session.rtc_pc is pc:
+                        self._cancel_rtc_disconnect_timer(session)
+                elif st in ("failed", "closed"):
+                    if session.rtc_pc is pc:
+                        self._schedule_close_session_rtc(session)
+                elif st == "disconnected":
                     if session.rtc_pc is pc:
                         session.rtc_dc = None
                         session.rtc_fast_dc = None
+                        self._cancel_rtc_disconnect_timer(session)
+                        if self._loop is not None and not self._stopping:
+                            session.rtc_disconnect_task = asyncio.create_task(
+                                self._rtc_disconnect_teardown_after(session, pc)
+                            )
 
             await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=sdp_type or "offer"))
             if self._stopping or self._clients.get(session.ws) is not session or session.rtc_pc is not pc:
@@ -902,9 +1169,22 @@ class GameHostServer:
         except Exception:
             pass
 
-    async def _safe_close(self, ws: ServerConnection | ClientConnection | _RelayPeerConnection) -> None:
+    async def _safe_close(
+        self,
+        ws: ServerConnection | ClientConnection | _RelayPeerConnection,
+        code: int | None = None,
+        reason: str = "",
+    ) -> None:
         try:
-            await ws.close()
+            if code is not None:
+                await ws.close(code=code, reason=reason)
+            else:
+                await ws.close()
+        except TypeError:
+            try:
+                await ws.close()
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -996,17 +1276,15 @@ class GameHostServer:
                 async for raw in ws:
                     if self._stopping:
                         break
-                    now = time.monotonic()
-                    if now - session.window_start >= 1.0:
-                        session.window_start = now
-                        session.frame_count = 0
-                    session.frame_count += 1
-                    if session.frame_count > _MAX_CLIENT_FRAMES_PER_SEC:
+                    rl = self._check_rate_limit(session, raw)
+                    if rl == "drop":
+                        continue
+                    if rl == "kick":
                         await self._send_json(ws, protocol.make_error_packet("RATE_LIMITED", "Message rate limit exceeded."))
                         await self._safe_close(ws)
                         break
                     await self._on_client_frame(session, raw)
-            except (ConnectionClosed, OSError):
+            except (ConnectionClosed, WebSocketException, OSError):
                 pass
             finally:
                 await self._on_client_disconnect(ws)
@@ -1014,6 +1292,12 @@ class GameHostServer:
             self._active_sockets = max(0, self._active_sockets - 1)
 
     async def _on_client_frame(self, session: _ClientSession, raw: str | bytes) -> None:
+        try:
+            await self._on_client_frame_impl(session, raw)
+        except Exception:
+            _LOG.exception("Unhandled error in _on_client_frame for %s", session.player_id)
+
+    async def _on_client_frame_impl(self, session: _ClientSession, raw: str | bytes) -> None:
         try:
             pkt = protocol.parse_packet(raw, protocol.ALLOWED_CLIENT_TYPES)
         except protocol.ProtocolError as exc:
@@ -1028,7 +1312,11 @@ class GameHostServer:
                 pong["t"] = pkt.get("t")
             if "ts" in pkt:
                 pong["ts"] = pkt.get("ts")
-            await self._send_session_json(session, pong)
+            if pkt.get("ws_keepalive"):
+                pong["ws_keepalive"] = True
+                await self._send_json(session.ws, pong)
+            else:
+                await self._send_session_json(session, pong)
             return
 
         if pkt_type == protocol.RTC_OFFER:
@@ -1086,7 +1374,7 @@ class GameHostServer:
             if not session.is_host:
                 await self._send_json(session.ws, protocol.make_error_packet("FORBIDDEN", "Only the host may start the match."))
                 return
-            if self.state == "IN_GAME":
+            if self.state == "IN_GAME" or self._starting_match:
                 await self._send_json(session.ws, protocol.make_error_packet("GAME_IN_PROGRESS", "Match is already active."))
                 return
             if not protocol.is_playable_gamemode(self.settings["gamemode"]):
@@ -1106,17 +1394,18 @@ class GameHostServer:
                     ),
                 )
                 return
-            self._start_match()
+            await self._start_match()
             return
 
         if pkt_type == "RETURN_LOBBY":
             if not session.is_host:
                 await self._send_json(session.ws, protocol.make_error_packet("FORBIDDEN", "Only the host may return to lobby."))
                 return
+            was_post_game = self.state == "POST_GAME"
             self._cancel_tick_task()
             self.match = None
             self.state = "LOBBY"
-            self._broadcast_json(self._lobby_payload())
+            self._broadcast_json(self._lobby_payload(post_game_ready=was_post_game))
             self._flush_pending_tunnel_lost_notice()
             return
 
@@ -1248,39 +1537,60 @@ class GameHostServer:
                 if finished:
                     self._finish_active_match(broadcast_game_over=True)
 
-    def _start_match(self) -> None:
-        self._cancel_tick_task()
-        players = self._players_list()
-        if self._match_factory is not None:
-            match = self._match_factory(dict(self.settings), players)
-        elif self.settings["gamemode"] == protocol.MODE_GROUND:
-            import ground_defense_engine
+    async def _start_match(self) -> None:
+        if self._starting_match:
+            return
+        self._starting_match = True
+        try:
+            self._cancel_tick_task()
+            settings_copy = dict(self.settings)
+            players = self._players_list()
+            countdown_sec = protocol.COUNTDOWN_SEC
 
-            match = ground_defense_engine.GroundDefenseMatch(
-                dict(self.settings),
-                players,
-                countdown_sec=protocol.COUNTDOWN_SEC,
-            )
-        else:
-            import maze_engine
+            def _build_match() -> Any:
+                if self._match_factory is not None:
+                    return self._match_factory(settings_copy, players)
+                if settings_copy["gamemode"] == protocol.MODE_GROUND:
+                    import ground_defense_engine
 
-            match = maze_engine.MazeMatch(
-                dict(self.settings),
-                players,
-                countdown_sec=protocol.COUNTDOWN_SEC,
-            )
+                    return ground_defense_engine.GroundDefenseMatch(
+                        settings_copy,
+                        players,
+                        countdown_sec=countdown_sec,
+                    )
+                import maze_engine
 
-        self.match = match
-        self.state = "IN_GAME"
-        self._state_seq = 0
-        init_payload = match.get_initial_payload()
-        if isinstance(init_payload.get("state"), dict):
-            self._state_seq += 1
-            init_payload["state"]["state_seq"] = self._state_seq
-            self._attach_dev_stats(init_payload["state"])
-        self._broadcast_json(init_payload)
-        self._last_state_broadcast = time.monotonic()
-        self._tick_task = asyncio.create_task(self._tick_loop())
+                return maze_engine.MazeMatch(
+                    settings_copy,
+                    players,
+                    countdown_sec=countdown_sec,
+                )
+
+            match = await asyncio.to_thread(_build_match)
+            if self._stopping or not self._clients:
+                return
+
+            self._match_id += 1
+            self.match = match
+            self.state = "IN_GAME"
+            self._state_seq = 0
+            init_payload = match.get_initial_payload()
+            init_payload["match_id"] = self._match_id
+            if isinstance(init_payload.get("state"), dict):
+                self._state_seq += 1
+                init_payload["state"]["state_seq"] = self._state_seq
+                init_payload["state"]["match_id"] = self._match_id
+                self._attach_dev_stats(init_payload["state"])
+            self._broadcast_json(init_payload)
+            self._last_state_broadcast = time.monotonic()
+            self._tick_task = asyncio.create_task(self._tick_loop())
+        except Exception:
+            _LOG.exception("Unhandled error starting match")
+            self.match = None
+            self.state = "LOBBY"
+            self._broadcast_json(protocol.make_error_packet("MATCH_START_FAILED", "Failed to start match."))
+        finally:
+            self._starting_match = False
 
     def _attach_dev_stats(self, state_payload: dict[str, Any]) -> dict[str, Any]:
         if self.dev_mode and self.match is not None and hasattr(self.match, "get_dev_stats_payload"):
@@ -1313,6 +1623,7 @@ class GameHostServer:
             self._state_seq += 1
             state_payload = self.match.get_state_payload(events)
             state_payload["state_seq"] = self._state_seq
+            state_payload["match_id"] = self._match_id
             self._attach_dev_stats(state_payload)
             self._broadcast_json(state_payload)
             return True
@@ -1344,6 +1655,7 @@ class GameHostServer:
         self.state = "POST_GAME" if broadcast_game_over and self._clients else "LOBBY"
         self._cancel_tick_task()
         if over_payload is not None:
+            over_payload["lobby"] = self._build_lobby_payload()
             self._broadcast_json(over_payload)
 
     def _cancel_flush_task(self, clear_pending: bool = True) -> None:
@@ -1368,66 +1680,76 @@ class GameHostServer:
                 await asyncio.sleep(_TICK_INTERVAL_SEC)
                 if self._stopping or self.state != "IN_GAME" or self.match is None:
                     break
-                events = self.match.tick()
-                now = time.monotonic()
-                finished = self.match.finished
-                if events:
-                    self._pending_state_events.extend(events)
-                    self._state_dirty = True
-                heartbeat_due = (now - self._last_state_broadcast) >= _HEARTBEAT_INTERVAL_SEC
-                if finished or heartbeat_due:
-                    self._state_dirty = True
-                    self._flush_state_if_dirty(now, force=True)
-                elif self._state_dirty:
-                    self._flush_state_if_dirty(now, force=False)
-                if finished:
-                    self._finish_active_match(broadcast_game_over=True)
-                    break
+                try:
+                    events = self.match.tick()
+                    now = time.monotonic()
+                    finished = self.match.finished
+                    if events:
+                        self._pending_state_events.extend(events)
+                        self._state_dirty = True
+                    if getattr(self.match, "_delta_ally_removed", None) or getattr(
+                        self.match, "_delta_enemy_removed", None
+                    ):
+                        self._state_dirty = True
+                    heartbeat_due = (now - self._last_state_broadcast) >= _HEARTBEAT_INTERVAL_SEC
+                    if finished or heartbeat_due:
+                        self._state_dirty = True
+                        self._flush_state_if_dirty(now, force=True)
+                    elif self._state_dirty:
+                        self._flush_state_if_dirty(now, force=False)
+                    if finished:
+                        self._finish_active_match(broadcast_game_over=True)
+                        break
+                except Exception:
+                    _LOG.exception("Unhandled error in authoritative _tick_loop")
         except asyncio.CancelledError:
             return
 
     async def _on_client_disconnect(self, ws: ServerConnection | _RelayPeerConnection) -> None:
-        removed = self._clients.pop(ws, None)
-        if removed is None:
-            return
-        await self._close_session_rtc(removed)
-        if self._stopping:
-            return
-
-        # Never promote remote guests to host; if the local host leaves, close the room cleanly.
-        if removed.is_host:
-            self._cancel_tick_task()
-            self.match = None
-            self.state = "LOBBY"
-            guest_sessions = list(self._clients.values())
-            guests = list(self._clients.keys())
-            self._clients.clear()
-            if guest_sessions:
-                await asyncio.gather(*(self._close_session_rtc(s) for s in guest_sessions), return_exceptions=True)
-            for g in guests:
-                if isinstance(g, _RelayPeerConnection):
-                    self._remove_relay_peer(g)
-            if guests:
-                await asyncio.gather(*(self._safe_close(g) for g in guests), return_exceptions=True)
-            return
-
-        if self.state == "LOBBY":
-            self._broadcast_json(self._lobby_payload())
-            return
-
-        if self.state == "IN_GAME" and self.match is not None:
-            if hasattr(self.match, "remove_player"):
-                self.match.remove_player(removed.player_id)
-
-            if len(self._clients) < 1:
-                self._finish_active_match(broadcast_game_over=False)
+        try:
+            removed = self._clients.pop(ws, None)
+            if removed is None:
+                return
+            await self._close_session_rtc(removed)
+            if self._stopping:
                 return
 
-            gm = getattr(self.match, "gamemode", self.settings.get("gamemode"))
-            if not self.match.finished and len(self._clients) < protocol.MIN_PLAYERS and gm == protocol.MODE_TILES:
-                self.match.finished = True
-                self.match.finish_reason = "OPPONENT_LEFT"
+            # Never promote remote guests to host; if the local host leaves, close the room cleanly.
+            if removed.is_host:
+                self._cancel_tick_task()
+                self.match = None
+                self.state = "LOBBY"
+                guest_sessions = list(self._clients.values())
+                guests = list(self._clients.keys())
+                self._clients.clear()
+                if guest_sessions:
+                    await asyncio.gather(*(self._close_session_rtc(s) for s in guest_sessions), return_exceptions=True)
+                for g in guests:
+                    if isinstance(g, _RelayPeerConnection):
+                        self._remove_relay_peer(g)
+                if guests:
+                    await asyncio.gather(*(self._safe_close(g) for g in guests), return_exceptions=True)
+                return
 
-            self._mark_state_dirty([], force=bool(self.match.finished))
-            if self.match.finished:
-                self._finish_active_match(broadcast_game_over=True)
+            if self.state == "LOBBY":
+                self._broadcast_json(self._lobby_payload())
+                return
+
+            if self.state == "IN_GAME" and self.match is not None:
+                if hasattr(self.match, "remove_player"):
+                    self.match.remove_player(removed.player_id)
+
+                if len(self._clients) < 1:
+                    self._finish_active_match(broadcast_game_over=False)
+                    return
+
+                gm = getattr(self.match, "gamemode", self.settings.get("gamemode"))
+                if not self.match.finished and len(self._clients) < protocol.MIN_PLAYERS and gm == protocol.MODE_TILES:
+                    self.match.finished = True
+                    self.match.finish_reason = "OPPONENT_LEFT"
+
+                self._mark_state_dirty([], force=bool(self.match.finished))
+                if self.match.finished:
+                    self._finish_active_match(broadcast_game_over=True)
+        except Exception:
+            _LOG.exception("Unhandled error in _on_client_disconnect")
