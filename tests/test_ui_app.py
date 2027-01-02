@@ -6471,6 +6471,134 @@ class HeadlessUIAppTests(unittest.TestCase):
                 self.assertFalse(y_ico_r.colliderect(self.app._last_gd_medkit_rect))
                 self.assertFalse(r_ico_r.colliderect(self.app._last_gd_ally_btn_rect))
 
+    def test_gd_insane_difficulty_colors_and_hover_corner_toggle(self) -> None:
+        import ui_gd_render as gd_gfx
+
+        sent_diffs: list[str] = []
+
+        class _LobbyStubClient:
+            def send_update_settings(self, settings: dict, dev_mode: bool = False) -> None:
+                sent_diffs.append(str(settings.get("gd_difficulty")))
+
+            def close(self) -> None:
+                pass
+
+        # 1. Verify INSANE lives & pulse speed parity in UI render helper
+        self.assertEqual(gd_gfx.GD_DIFFICULTY_MAX_LIVES[protocol.GD_DIFF_INSANE], 1)
+        self.assertAlmostEqual(protocol.GD_PULSE_SPEED_BY_DIFF[protocol.GD_DIFF_INSANE], 5.0, places=3)
+
+        self.app.client = _LobbyStubClient()
+        self.app.is_host = True
+        self.app.local_player_id = "p1"
+        base_players = [{"player_id": "p1", "username": "Host", "slot": 0, "is_host": True}]
+
+        def _enter_gd_lobby(diff: str, is_host: bool = True) -> None:
+            self.app.is_host = is_host
+            self.app._handle_lobby_state(
+                {
+                    "type": "LOBBY_STATE",
+                    "room_code": "MB2-DIFF-1234",
+                    "players": base_players if is_host else [{"player_id": "p1", "username": "Guest", "slot": 1, "is_host": False}],
+                    "settings": protocol.validate_lobby_settings(
+                        {"gamemode": protocol.MODE_GROUND, "grid_size": 35, "gd_difficulty": diff}
+                    ),
+                }
+            )
+            self.app._lobby_settings_scroll_y = 0.0
+
+        # 2. Verify each selected difficulty renders with its own exact theme (border & fill), NEVER blue, even when focused
+        expected_themes = {
+            protocol.GD_DIFF_EASY: ("set_gd_diff_easy", (34, 197, 94), (15, 42, 29)),
+            protocol.GD_DIFF_MEDIUM: ("set_gd_diff_medium", (250, 204, 21), (42, 36, 14)),
+            protocol.GD_DIFF_HARD: ("set_gd_diff_hard", (239, 68, 68), (44, 18, 21)),
+            protocol.GD_DIFF_INSANE: ("set_gd_diff_hard", (168, 85, 247), (36, 18, 54)),
+        }
+        self.app.mouse_pos = (0, 0)
+        for diff_id, (cid, exp_border, exp_fill) in expected_themes.items():
+            _enter_gd_lobby(diff_id, is_host=True)
+            self.app.focused_id = cid  # Focus must NOT turn selected difficulty blue!
+            self.app.render_frame(1.0)
+            btn = next(c for c in self.app.controls if c.cid == cid)
+            # Sample top-left border and interior fill pixel away from centered text
+            border_px = self.app.surface.get_at((btn.rect.left + 4, btn.rect.top))[:3]
+            fill_px = self.app.surface.get_at((btn.rect.left + 5, btn.rect.centery))[:3]
+            self.assertEqual(border_px, exp_border, f"{diff_id} border color mismatch: {border_px} != {exp_border}")
+            self.assertEqual(fill_px, exp_fill, f"{diff_id} fill color mismatch: {fill_px} != {exp_fill}")
+            # Strictly mouse-hover only: even while focused on 3rd button, moving mouse away hides corner '+'
+            self.assertIsNone(next((c for c in self.app.controls if c.cid == "set_gd_diff_insane_toggle"), None))
+
+        # 3. Host hover on 3rd button from EASY: clicking main body selects HARD (NOT INSANE); clicking '+' selects INSANE!
+        _enter_gd_lobby(protocol.GD_DIFF_EASY, is_host=True)
+        self.app.render_frame(2.0)
+        btn3 = next(c for c in self.app.controls if c.cid == "set_gd_diff_hard")
+        # Hover 3rd button -> neutral grey '+' badge appears in top-right corner
+        self.app.mouse_pos = btn3.rect.center
+        self.app.render_frame(2.1)
+        toggle_ctrl = next((c for c in self.app.controls if c.cid == "set_gd_diff_insane_toggle"), None)
+        self.assertIsNotNone(toggle_ctrl)
+        assert toggle_ctrl is not None
+        self.assertEqual(toggle_ctrl.rect.right, btn3.rect.right)
+        self.assertEqual(toggle_ctrl.rect.top, btn3.rect.top)
+        self.assertEqual(self.app.surface.get_at((toggle_ctrl.rect.left + 2, toggle_ctrl.rect.top))[:3], (148, 163, 184))
+        self.assertEqual(self.app.surface.get_at((toggle_ctrl.rect.left + 3, toggle_ctrl.rect.top + 3))[:3], (12, 13, 16))
+        # Verify vertical stem of '+' glyph is drawn in neutral grey-white
+        self.assertEqual(self.app.surface.get_at((toggle_ctrl.rect.centerx, toggle_ctrl.rect.centery - 3))[:3], (203, 213, 225))
+
+        # Clicking main body (left of corner badge) selects HARD, never INSANE directly
+        sent_diffs.clear()
+        self.app._handle_mouse_click((btn3.rect.left + 12, btn3.rect.centery), now=2.2)
+        self.assertEqual(sent_diffs, [protocol.GD_DIFF_HARD])
+        self.assertEqual(self.app.lobby_settings["gd_difficulty"], protocol.GD_DIFF_HARD)
+        self.assertEqual(self.app.focused_id, "set_gd_diff_hard")
+        # Moving mouse away after clicking HARD immediately hides the corner '+' even while focused!
+        self.app.mouse_pos = (0, 0)
+        self.app.render_frame(2.25)
+        self.assertIsNone(next((c for c in self.app.controls if c.cid == "set_gd_diff_insane_toggle"), None))
+
+        # Clicking top-right '+' corner badge switches to INSANE (and does NOT also fire HARD!)
+        sent_diffs.clear()
+        self.app.mouse_pos = toggle_ctrl.rect.center
+        self.app.render_frame(2.3)
+        toggle_ctrl = next(c for c in self.app.controls if c.cid == "set_gd_diff_insane_toggle")
+        self.app._handle_mouse_click(toggle_ctrl.rect.center, now=2.4)
+        self.assertEqual(sent_diffs, [protocol.GD_DIFF_INSANE])
+        self.assertEqual(self.app.lobby_settings["gd_difficulty"], protocol.GD_DIFF_INSANE)
+
+        # 4. On INSANE, hovering 3rd button reveals golden '+' corner badge (still '+'); clicking returns to HARD
+        self.app.mouse_pos = btn3.rect.center
+        self.app.render_frame(2.5)
+        toggle_gold = next((c for c in self.app.controls if c.cid == "set_gd_diff_insane_toggle"), None)
+        self.assertIsNotNone(toggle_gold)
+        assert toggle_gold is not None
+        self.assertEqual(self.app.surface.get_at((toggle_gold.rect.left + 2, toggle_gold.rect.top))[:3], (250, 204, 21))
+        self.assertEqual(self.app.surface.get_at((toggle_gold.rect.left + 3, toggle_gold.rect.top + 3))[:3], (43, 33, 8))
+        # Verify vertical stem of '+' glyph is STILL drawn (always '+') in golden yellow
+        self.assertEqual(self.app.surface.get_at((toggle_gold.rect.centerx, toggle_gold.rect.centery - 3))[:3], (253, 224, 71))
+
+        sent_diffs.clear()
+        self.app._handle_mouse_click(toggle_gold.rect.center, now=2.6)
+        self.assertEqual(sent_diffs, [protocol.GD_DIFF_HARD])
+        self.assertEqual(self.app.lobby_settings["gd_difficulty"], protocol.GD_DIFF_HARD)
+
+        # Clicking EASY/MEDIUM from INSANE switches away cleanly
+        _enter_gd_lobby(protocol.GD_DIFF_INSANE, is_host=True)
+        self.app.render_frame(2.7)
+        med_btn = next(c for c in self.app.controls if c.cid == "set_gd_diff_medium")
+        sent_diffs.clear()
+        self.app._handle_mouse_click(med_btn.rect.center, now=2.8)
+        self.assertEqual(sent_diffs, [protocol.GD_DIFF_MEDIUM])
+        self.assertEqual(self.app.lobby_settings["gd_difficulty"], protocol.GD_DIFF_MEDIUM)
+
+        # 5. Guest (is_host=False): sees INSANE in purple, NEVER sees or triggers the '+'/'-' corner toggle
+        _enter_gd_lobby(protocol.GD_DIFF_INSANE, is_host=False)
+        self.app.mouse_pos = btn3.rect.center
+        self.app.render_frame(3.0)
+        btn3_guest = next(c for c in self.app.controls if c.cid == "set_gd_diff_hard")
+        self.assertFalse(btn3_guest.enabled)
+        self.assertIsNone(next((c for c in self.app.controls if c.cid == "set_gd_diff_insane_toggle"), None))
+        self.assertEqual(self.app.surface.get_at((btn3_guest.rect.left + 4, btn3_guest.rect.top))[:3], (168, 85, 247))
+        self.assertEqual(self.app.surface.get_at((btn3_guest.rect.left + 5, btn3_guest.rect.centery))[:3], (36, 18, 54))
+
 
 if __name__ == "__main__":
     unittest.main()

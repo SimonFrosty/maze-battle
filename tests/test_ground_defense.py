@@ -2987,6 +2987,757 @@ class GroundDefensePerformanceBenchmarkTests(unittest.TestCase):
         payload = match.get_state_payload()
         self.assertLessEqual(len(protocol.encode_packet(payload).encode("utf-8")), 12 * 1024)
 
+    def test_insane_difficulty_hard_numeric_parity_and_zero_extra_wire_bytes(self) -> None:
+        # 1. Exact numeric parity across all 10 difficulty tables + protocol pulse speed
+        for tbl_name in (
+            "_LIVES_BY_DIFF",
+            "_POI_LEVEL_STEPS_BY_DIFF",
+            "_STRAY_BATCH_BOUNDS_BY_DIFF",
+            "_CAPTURER_ALLY_POI_DMG_BY_DIFF",
+            "_SPEED_MULT_BY_DIFF",
+            "_ENEMY_SPAWN_BOUNDS_BY_DIFF",
+            "_PULSE_CAP_BY_DIFF",
+            "_PULSE_COOLDOWN_BY_DIFF",
+            "_ASSASSIN_CHANCE_BY_DIFF",
+            "_ASSASSIN_COOLDOWN_BY_DIFF",
+        ):
+            tbl = getattr(gd, tbl_name)
+            self.assertEqual(
+                tbl[protocol.GD_DIFF_INSANE],
+                tbl[protocol.GD_DIFF_HARD],
+                f"{tbl_name}[INSANE] must match HARD exactly",
+            )
+        self.assertEqual(
+            protocol.GD_PULSE_SPEED_BY_DIFF[protocol.GD_DIFF_INSANE],
+            protocol.GD_PULSE_SPEED_BY_DIFF[protocol.GD_DIFF_HARD],
+        )
+
+        # 2. Same seed produces identical maze geometry & 2 Ally / 3 Enemy corner layout, while _insane_ai toggles cleanly
+        m_hard = gd.GroundDefenseMatch(
+            _gd_settings(35, protocol.GD_DIFF_HARD, protocol.DENSITY_SPARSE, 5),
+            _make_players(2),
+            seed=404,
+            countdown_sec=0.0,
+        )
+        m_insane = gd.GroundDefenseMatch(
+            _gd_settings(35, protocol.GD_DIFF_INSANE, protocol.DENSITY_SPARSE, 5),
+            _make_players(2),
+            seed=404,
+            countdown_sec=0.0,
+        )
+        self.assertFalse(m_hard._insane_ai)
+        self.assertTrue(m_insane._insane_ai)
+        self.assertEqual(m_hard.walls, m_insane.walls)
+        self.assertEqual(sum(1 for p in m_insane.pois if p.owner == "ALLY"), 2)
+        self.assertEqual(sum(1 for p in m_insane.pois if p.owner == "ENEMY"), 3)
+        self.assertEqual(m_insane.players[0].lives, 1)
+
+        # 3. Zero extra wire fields/bytes in STATE_UPDATE compared to HARD
+        p_hard = m_hard.get_state_payload(clear_deltas=False)
+        p_insane = m_insane.get_state_payload(clear_deltas=False)
+        self.assertEqual(set(p_hard.keys()), set(p_insane.keys()))
+        self.assertEqual(set(p_hard["gd"].keys()), set(p_insane["gd"].keys()))
+        self.assertEqual(set(p_hard["players"][0].keys()), set(p_insane["players"][0].keys()))
+        for u_arr in p_insane["gd"]["units"]:
+            self.assertEqual(len(u_arr), 9)
+
+    def test_insane_ai_chokepoint_cutting_and_redundant_loop_safety(self) -> None:
+        m = gd.GroundDefenseMatch(
+            _gd_settings(35, protocol.GD_DIFF_INSANE, protocol.DENSITY_SPARSE, 4),
+            _make_players(1),
+            seed=501,
+            countdown_sec=0.0,
+        )
+        for y in range(m.height):
+            for x in range(m.width):
+                m.walls[y][x] = 0
+        m._rebuild_neighbors()
+        m.ally_tiles.clear()
+        m.units.clear()
+
+        # Place two Ally POIs at (5, 10) and (15, 10), others ENEMY
+        ally_a, ally_b = m.pois[0], m.pois[1]
+        ally_a.owner = "ALLY"
+        ally_a.x, ally_a.y = 5, 10
+        ally_b.owner = "ALLY"
+        ally_b.x, ally_b.y = 15, 10
+        for p in m.pois[2:]:
+            p.owner = "ENEMY"
+        m._rebuild_poi_caches()
+
+        # 1. Redundant blue bridge connecting Ally A (zone x=4..6) to Ally B (zone x=14..16): (7,10)..(13,10) -> NO chokepoints!
+        for x in range(7, 14):
+            m._add_ally_tile((x, 10))
+        self.assertEqual(m._find_ally_chokepoints(), [], "Redundant loop between 2 Ally POIs must NOT be flagged")
+
+        # 2. Hang a 5-tile dead-end supply spur off (10, 10): (10,11)..(10,15) -> (10,10) cuts 5, (10,11) cuts 4, (10,12) cuts 3!
+        for y in range(11, 16):
+            m._add_ally_tile((10, y))
+        chokepoints = m._find_ally_chokepoints()
+        top_idx = 10 * m.width + 10
+        self.assertIn(top_idx, chokepoints)
+        self.assertEqual(chokepoints[0], top_idx, "Highest cut-size chokepoint (10, 10) must rank first")
+
+        # 3. Chokepoint cutter routes toward (10, 10) instead of closer Ally POI core
+        m._last_now = m.start_time + 2.0
+        m._insane_heavy_rebuilt_this_tick = False
+        ff_cp = m._get_chokepoint_field()
+        self.assertIsNotNone(ff_cp)
+        assert ff_cp is not None
+        self.assertEqual(ff_cp[top_idx], 0)
+
+        # 4. Staggering check: #2 heavy capturer does NOT rebuild on the same tick as #1 chokepoint field
+        self.assertTrue(m._insane_heavy_rebuilt_this_tick)
+        m._ff_heavy_capturers = None
+        m._ff_heavy_capturers_sig = None
+        with mock.patch.object(m, "_build_heavy_capturer_dijkstra") as spy_heavy:
+            _ = m._get_heavy_capturer_field()
+            spy_heavy.assert_not_called()
+
+        # 5. HARD never assigns chokepoint_cutter; INSANE assigns ~30% on L1-L2 non-flanker Capturers
+        m_hard = gd.GroundDefenseMatch(_gd_settings(35, protocol.GD_DIFF_HARD), _make_players(1), seed=502, countdown_sec=0.0)
+        hard_cp = 0
+        insane_cp = 0
+        for _ in range(80):
+            uh = m_hard._spawn_unit("ENEMY", 20, 20, 1, "CAPTURER", "poi")
+            m_hard._configure_insane_enemy_spawn(uh)
+            if uh.chokepoint_cutter:
+                hard_cp += 1
+            ui = m._spawn_unit("ENEMY", 20, 20, 1, "CAPTURER", "poi")
+            m._configure_insane_enemy_spawn(ui)
+            if ui.chokepoint_cutter:
+                insane_cp += 1
+        self.assertEqual(hard_cp, 0)
+        self.assertGreater(insane_cp, 5)
+        self.assertLess(insane_cp, 50)
+
+    def test_insane_ai_heavy_capturer_blue_avoidance_vs_hard(self) -> None:
+        # Compare INSANE vs HARD with identical open map & single target POI at (25, 17)
+        results: dict[str, tuple[int, int]] = {}
+        for diff in (protocol.GD_DIFF_HARD, protocol.GD_DIFF_INSANE):
+            m = gd.GroundDefenseMatch(_gd_settings(35, diff), _make_players(1), seed=503, countdown_sec=0.0)
+            for y in range(m.height):
+                for x in range(m.width):
+                    m.walls[y][x] = 0
+            m._rebuild_neighbors()
+            m.units.clear()
+            m.pulses.clear()
+            m.ally_tiles.clear()
+            target_poi = m.pois[0]
+            target_poi.owner = "NEUTRAL"
+            target_poi.x, target_poi.y = 25, 17
+            for p in m.pois[1:]:
+                p.owner = "ENEMY"
+            m._rebuild_poi_caches()
+            m.players[0].x, m.players[0].y = 2, 2
+
+            # Place 1 blue tile directly in front of unit at (21, 17) -> cost 5 vs 3-tile detour around y=16/18!
+            m._add_ally_tile((21, 17))
+            u = m._spawn_unit("ENEMY", x=20, y=17, level=4, role="CAPTURER", source="poi", speed=21.0)
+            m.tick(now=m.start_time + 0.05)
+            results[diff] = (u.x, u.y)
+
+        # HARD walks straight onto the blue tile (21, 17); INSANE L4 Capturer sidesteps around it (y != 17)!
+        self.assertEqual(results[protocol.GD_DIFF_HARD], (21, 17))
+        self.assertNotEqual(results[protocol.GD_DIFF_INSANE], (20, 17))
+        self.assertNotEqual(results[protocol.GD_DIFF_INSANE], (21, 17))
+
+    def test_insane_ai_target_splitting_anti_clumping_and_laser_dodge(self) -> None:
+        m = gd.GroundDefenseMatch(_gd_settings(35, protocol.GD_DIFF_INSANE), _make_players(2), seed=504, countdown_sec=0.0)
+        for y in range(m.height):
+            for x in range(m.width):
+                m.walls[y][x] = 0
+        m._rebuild_neighbors()
+        m.units.clear()
+        m.pulses.clear()
+        p1, p2 = m.players[0], m.players[1]
+        p1.x, p1.y = 5, 17
+        p2.x, p2.y = 30, 17
+
+        # 1. Target-splitting: Attackers alternate p1 / p2; L1 Capturers alternate across non-Enemy POIs
+        atk_targets: list[str | None] = []
+        for _ in range(4):
+            u = m._spawn_unit("ENEMY", 17, 17, 2, "ATTACKER", "poi")
+            m._configure_insane_enemy_spawn(u)
+            atk_targets.append(u.target_player_id)
+        self.assertEqual(atk_targets, [p1.player_id, p2.player_id, p1.player_id, p2.player_id])
+
+        non_enemy = [p for p in m.pois if p.owner != "ENEMY"]
+        self.assertGreaterEqual(len(non_enemy), 2)
+        cap_targets: set[int] = set()
+        for _ in range(12):
+            u = m._spawn_unit("ENEMY", 17, 17, 1, "CAPTURER", "poi")
+            m._configure_insane_enemy_spawn(u)
+            if not u.chokepoint_cutter and u.target_poi_id is not None:
+                cap_targets.add(u.target_poi_id)
+        self.assertGreaterEqual(len(cap_targets), 2)
+
+        # 2. Anti-clumping:
+        #    (a) Equal-best_d tie-break: from (17, 16) to p1=(5, 17), both (16, 16) & (17, 17) have best_d=12;
+        #        with 2 enemies on (16, 16), INSANE must deterministically pick (17, 17) instead of stacking!
+        p1.aim_dir = "UP"  # keep laser out of the way
+        p2.aim_dir = "UP"
+        t_ac = m.start_time
+        for trial in range(10):
+            m.units.clear()
+            m._spawn_unit("ENEMY", 16, 16, 1, "ATTACKER", "poi", speed=0.0, target_player_id=p1.player_id)
+            m._spawn_unit("ENEMY", 16, 16, 1, "ATTACKER", "poi", speed=0.0, target_player_id=p1.player_id)
+            u_spread = m._spawn_unit("ENEMY", 17, 16, 1, "ATTACKER", "poi", speed=21.0, target_player_id=p1.player_id)
+            t_ac += 0.05
+            m.tick(now=t_ac)
+            self.assertEqual((u_spread.x, u_spread.y), (17, 17), f"Trial {trial}: anti-clumping must pick unoccupied best_d tile")
+
+        #    (b) All best_d neighbors have >=2 enemies -> prefers <2-occupied neighbor with field[nb] <= best_d + 1
+        m.units.clear()
+        n = m.width
+        u_a = m._spawn_unit("ENEMY", 16, 17, 1, "CAPTURER", "poi", speed=0.0)
+        u_b = m._spawn_unit("ENEMY", 16, 17, 1, "CAPTURER", "poi", speed=0.0)
+        u_c = m._spawn_unit("ENEMY", 17, 17, 1, "CAPTURER", "poi", speed=0.0)
+        m._units_by_pos = {(16, 17): [u_a, u_b], (17, 17): [u_c]}
+        m._dead_uids.clear()
+        m._laser_danger_tiles = set()
+        custom_field = [100] * (n * n)
+        custom_field[17 * n + 17] = 12  # cur
+        custom_field[17 * n + 16] = 10  # best_d=10 (occupied by 2 enemies)
+        custom_field[16 * n + 17] = 11  # best_d+1=11 (occupied by 0 enemies!)
+        m._step_unit_on_field(u_c, custom_field)
+        m._units_by_pos = None
+        self.assertEqual((u_c.x, u_c.y), (17, 16), "INSANE anti-clumping must pick <2-occupied best_d+1 alternate")
+
+        # 3. Laser-Line Dodge: p1 aims RIGHT along y=17; Assassin & L4 Attacker at (10, 17) sidestep off y=17!
+        m.units.clear()
+        p1.x, p1.y = 5, 17
+        p1.aim_dir = "RIGHT"
+        assn = m._spawn_unit(
+            "ENEMY", 10, 17, 1, "ATTACKER", "assassin", speed=21.0, is_assassin=True, target_player_id=p1.player_id
+        )
+        heavy_atk = m._spawn_unit(
+            "ENEMY", 11, 17, 4, "ATTACKER", "poi", speed=21.0, target_player_id=p1.player_id
+        )
+        t_ac += 0.05
+        m.tick(now=t_ac)
+        self.assertNotEqual(assn.y, 17, "INSANE Assassin must sidestep active laser line")
+        self.assertNotEqual(heavy_atk.y, 17, "INSANE L4 Attacker must sidestep active laser line")
+
+        # 4. Laser-dodge anti-oscillation: with two equal-cost safe dodge tiles, prefer non-prev_pos over bouncing back
+        m.units.clear()
+        m.enemy_tiles.clear()
+        p1.x, p1.y = 5, 17
+        p1.aim_dir = "RIGHT"  # danger line covers y=17, x=6..13
+        for trial in range(10):
+            m.units.clear()
+            u_osc = m._spawn_unit(
+                "ENEMY", 10, 17, 4, "ATTACKER", "poi", speed=21.0, target_player_id=p1.player_id
+            )
+            # Mark (10, 16) as previous tile; both (10, 16) and (10, 18) are equal-distance safe dodge tiles
+            u_osc.prev_x, u_osc.prev_y = 10, 16
+            t_ac += 0.05
+            m.tick(now=t_ac)
+            self.assertEqual(
+                (u_osc.x, u_osc.y),
+                (10, 18),
+                f"Trial {trial}: laser dodge must prefer non-prev_pos tile to avoid 2-tile oscillation",
+            )
+
+        # 5. Never freeze in a 1-tile corridor when no safe alternate exists
+        m.units.clear()
+        for x in range(5, 12):
+            m.walls[17][x] = protocol.WALL_UP | protocol.WALL_DOWN
+        m._rebuild_neighbors()
+        assn_corr = m._spawn_unit(
+            "ENEMY", 10, 17, 1, "ATTACKER", "assassin", speed=21.0, is_assassin=True, target_player_id=p1.player_id
+        )
+        t_ac += 0.05
+        m.tick(now=t_ac)
+        self.assertEqual((assn_corr.x, assn_corr.y), (9, 17), "Unit must advance and never freeze in 1-tile corridor")
+
+    def test_insane_flag_spawned_units_move_immediately_no_rally_freeze(self) -> None:
+        m = gd.GroundDefenseMatch(_gd_settings(35, protocol.GD_DIFF_INSANE), _make_players(1), seed=505, countdown_sec=0.0)
+        for y in range(m.height):
+            for x in range(m.width):
+                m.walls[y][x] = 0
+        m._rebuild_neighbors()
+        m.units.clear()
+        m.pulses.clear()
+        m._stray_spawn_timer = 9999.0
+        m._enemy_spawn_timer = 9999.0
+
+        ep = next(p for p in m.pois if p.owner == "ENEMY")
+        ep.x, ep.y = 20, 20
+        m._rebuild_poi_caches()
+        p1 = m.players[0]
+        # Player within 6 tiles (previously triggered threatened-POI rally freeze)
+        p1.x, p1.y = 15, 20
+        p1.aim_dir = "UP"
+
+        self.assertFalse(hasattr(ep, "rally_timer"), "POIState must not have removed rally_timer field")
+        u_atk = m._spawn_unit("ENEMY", ep.x, ep.y, 1, "ATTACKER", "poi", speed=21.0)
+        m._configure_insane_enemy_spawn(u_atk)
+        u_cap = m._spawn_unit("ENEMY", ep.x, ep.y, 1, "CAPTURER", "poi", speed=21.0)
+        m._configure_insane_enemy_spawn(u_cap)
+        self.assertFalse(hasattr(u_atk, "rally_poi_id"), "AIUnit must not have removed rally_poi_id field")
+
+        # First step moves both flag-spawned units immediately with zero freezing
+        m.tick(now=m.start_time + 0.05)
+        self.assertNotEqual((u_atk.x, u_atk.y), (ep.x, ep.y), "INSANE POI-spawned ATTACKER must move immediately")
+        self.assertNotEqual((u_cap.x, u_cap.y), (ep.x, ep.y), "INSANE POI-spawned CAPTURER must move immediately")
+
+    def test_insane_35x35_and_50x50_tick_performance_budget(self) -> None:
+        for size in (35, 50):
+            with self.subTest(grid_size=size):
+                m = gd.GroundDefenseMatch(
+                    _gd_settings(size, protocol.GD_DIFF_INSANE, protocol.DENSITY_SPARSE, 6),
+                    _make_players(4),
+                    seed=600 + size,
+                    countdown_sec=0.0,
+                )
+                # Populate active INSANE mix (chokepoint cutters, L3-L5 capturers, split attackers, flankers, assassins)
+                enemy_pois = [p for p in m.pois if p.owner == "ENEMY"]
+                for i in range(40):
+                    ep = enemy_pois[i % len(enemy_pois)]
+                    role = "ATTACKER" if i % 3 == 0 else "CAPTURER"
+                    lvl = 1 + (i % 5)
+                    u = m._spawn_unit("ENEMY", ep.x, ep.y, lvl, role, "poi", flanker=(i % 7 == 0 and role == "CAPTURER"))
+                    m._configure_insane_enemy_spawn(u)
+                t = m.start_time
+                max_ms = 0.0
+                for _ in range(20):
+                    t += 0.05
+                    t0 = time.perf_counter()
+                    evts = m.tick(now=t)
+                    dt_ms = (time.perf_counter() - t0) * 1000.0
+                    max_ms = max(max_ms, dt_ms)
+                    payload = m.get_state_payload(evts)
+                    self.assertLessEqual(len(protocol.encode_packet(payload).encode("utf-8")), 12 * 1024)
+                self.assertLess(max_ms, 50.0, f"INSANE {size}x{size} max tick {max_ms:.2f}ms exceeded 50ms budget")
+
+    def test_insane_cache_invalidation_on_neutral_to_enemy_and_shared_ally_poi_flip(self) -> None:
+        m = gd.GroundDefenseMatch(
+            _gd_settings(35, protocol.GD_DIFF_INSANE, protocol.DENSITY_SPARSE, 4),
+            _make_players(1),
+            seed=707,
+            countdown_sec=0.0,
+        )
+        for y in range(m.height):
+            for x in range(m.width):
+                m.walls[y][x] = 0
+        m._rebuild_neighbors()
+        m.ally_tiles.clear()
+        m.units.clear()
+
+        ally_a, ally_b, neutral_p = m.pois[1], m.pois[2], m.pois[3]
+        ally_a.owner = "ALLY"
+        ally_a.x, ally_a.y = 5, 10
+        ally_b.owner = "ALLY"
+        ally_b.x, ally_b.y = 15, 10
+        neutral_p.owner = "NEUTRAL"
+        neutral_p.x, neutral_p.y = 25, 25
+        for p in m.pois:
+            if p not in (ally_a, ally_b, neutral_p):
+                p.owner = "ENEMY"
+        m._rebuild_poi_caches()
+
+        # 1. Heavy Capturer cache invalidates immediately when NEUTRAL POI flips to ENEMY
+        m._insane_heavy_rebuilt_this_tick = False
+        ff_before = m._get_heavy_capturer_field()
+        self.assertIsNotNone(ff_before)
+        assert ff_before is not None
+        neut_idx = neutral_p.y * m.width + neutral_p.x
+        self.assertEqual(ff_before[neut_idx], 0, "NEUTRAL POI must start at dist == 0 in heavy capturer field")
+
+        m._flip_poi_to_enemy(neutral_p)
+        m._insane_heavy_rebuilt_this_tick = False
+        ff_after = m._get_heavy_capturer_field()
+        self.assertIsNotNone(ff_after)
+        assert ff_after is not None
+        self.assertGreater(
+            ff_after[neut_idx],
+            0,
+            "Newly ENEMY POI must immediately stop having dist == 0 in heavy capturer field",
+        )
+
+        # 2. Chokepoint BFS cache invalidates when 1 of 2 Ally POIs on a shared blue bridge flips (0 tiles pruned!)
+        for x in range(7, 14):  # 7 blue tiles bridging Ally A (x=4..6) <-> Ally B (x=14..16)
+            m._add_ally_tile((x, 10))
+        tiles_before = set(m.ally_tiles)
+        m._insane_heavy_rebuilt_this_tick = False
+        cp_before = m._get_chokepoint_field()
+        self.assertIsNone(cp_before, "Shared 2-POI blue bridge has no chokepoints while both Ally POIs stand")
+
+        # Flip Ally B -> NEUTRAL: all 7 blue tiles stay connected to Ally A (0 tiles pruned!), yet bridge is now a 7-tile dead end!
+        m._flip_poi_to_neutral(ally_b)
+        self.assertEqual(m.ally_tiles, tiles_before, "0 blue tiles should be pruned since Ally A still supplies them")
+        m._insane_heavy_rebuilt_this_tick = False
+        cp_after = m._get_chokepoint_field()
+        self.assertIsNotNone(
+            cp_after,
+            "Chokepoint cache must invalidate when Ally B flips even with 0 pruned blue tiles",
+        )
+        assert cp_after is not None
+        root_bridge_idx = 10 * m.width + 7
+        self.assertEqual(cp_after[root_bridge_idx], 0, "Newly exposed root tile (7, 10) must be targeted as chokepoint")
+
+    def test_insane_opportunistic_poi_flag_grab_vs_assassin_and_hard(self) -> None:
+        # 1. INSANE ATTACKER grabs undefended 3x3 POI from up to 4 steps away (1-2+ tiles outside border),
+        #    and 5x5 Center HQ from up to 5 steps away; L1 skips if a blue tile blocks the only short path
+        #    while L2+ smashes through; direct_grab prefers open non-blue doorway; Assassins stay locked on player!
+        m_ins = gd.GroundDefenseMatch(_gd_settings(35, protocol.GD_DIFF_INSANE), _make_players(1), seed=801, countdown_sec=0.0)
+        for y in range(m_ins.height):
+            for x in range(m_ins.width):
+                m_ins.walls[y][x] = 0
+        m_ins._rebuild_neighbors()
+        m_ins.units.clear()
+        m_ins.pulses.clear()
+        m_ins.ally_tiles.clear()
+        m_ins._stray_spawn_timer = 9999.0
+        m_ins._enemy_spawn_timer = 9999.0
+
+        # Move all POIs except pois[1] (3x3) away as ENEMY
+        target_poi = m_ins.pois[1]  # 3x3 POI (is_center=False)
+        target_poi.owner = "ALLY"
+        target_poi.hp = 100.0
+        target_poi.x, target_poi.y = 20, 20
+        for p in m_ins.pois:
+            if p is not target_poi:
+                p.owner = "ENEMY"
+                p.x, p.y = 32, 32
+        m_ins._rebuild_poi_caches()
+
+        p1 = m_ins.players[0]
+        p1.x, p1.y = 10, 20
+        p1.aim_dir = "RIGHT"  # laser ray covers (11..18, 20)
+
+        # (a) 4 steps outside 3x3 flag core -> (16, 20) is 2 tiles outside border (x=19); ATTACKER turns EAST to grab!
+        atk_near = m_ins._spawn_unit("ENEMY", 16, 20, 1, "ATTACKER", "poi", speed=21.0, target_player_id=p1.player_id)
+        # 5 steps from 3x3 flag -> (15, 20) exceeds <=4 threshold; ATTACKER keeps chasing player WEST!
+        atk_far = m_ins._spawn_unit("ENEMY", 15, 20, 1, "ATTACKER", "poi", speed=21.0, target_player_id=p1.player_id)
+        t = m_ins.start_time + 0.05
+        m_ins.tick(now=t)
+        self.assertEqual((atk_near.x, atk_near.y), (17, 20), "INSANE ATTACKER at d=4 from 3x3 flag must turn toward flag")
+        self.assertNotEqual((atk_far.x, atk_far.y), (16, 20), "INSANE ATTACKER at d=5 from 3x3 flag must not grab")
+
+        # Assassin right next to core (19, 20) with clear path to p1 still ignores flag and hunts player WEST!
+        p1.aim_dir = "UP"
+        m_ins.units.clear()
+        assn = m_ins._spawn_unit(
+            "ENEMY", 19, 20, 1, "ATTACKER", "assassin", speed=21.0, is_assassin=True, target_player_id=p1.player_id
+        )
+        t += 0.05
+        m_ins.tick(now=t)
+        self.assertIn(assn, m_ins.units)
+        self.assertEqual((assn.x, assn.y), (18, 20), "INSANE Assassin must ignore nearby flag and hunt player")
+
+        # (b) 5x5 Center HQ (pois[0], is_center=True) allows grab at d=5 (1 tile outside 5x5 border)
+        center_poi = m_ins.pois[0]
+        center_poi.owner = "NEUTRAL"
+        center_poi.x, center_poi.y = 20, 10
+        target_poi.owner = "ENEMY"
+        m_ins._rebuild_poi_caches()
+        m_ins._refresh_flow_fields(1.0)
+        p1.x, p1.y = 10, 10
+        p1.aim_dir = "UP"
+        m_ins.units.clear()
+        atk_hq = m_ins._spawn_unit("ENEMY", 15, 10, 1, "ATTACKER", "poi", speed=21.0, target_player_id=p1.player_id)
+        t += 0.05
+        m_ins.tick(now=t)
+        self.assertEqual((atk_hq.x, atk_hq.y), (16, 10), "INSANE ATTACKER at d=5 from 5x5 Center HQ must grab")
+
+        # (c) Blue-tile blocking: 1-tile corridor to 3x3 flag has a blue tile at (18, 20);
+        #     L1 skips (1 >= 1 -> chases player WEST), L2 smashes through (1 < 2 -> steps EAST toward flag)!
+        center_poi.owner = "ENEMY"
+        target_poi.owner = "ALLY"
+        target_poi.x, target_poi.y = 20, 20
+        m_ins._rebuild_poi_caches()
+        m_ins._refresh_flow_fields(1.0)
+        for x in range(16, 21):
+            m_ins.walls[20][x] = protocol.WALL_UP | protocol.WALL_DOWN
+        m_ins._rebuild_neighbors()
+        m_ins.ally_tiles.clear()
+        m_ins._add_ally_tile((18, 20))
+        p1.x, p1.y = 10, 20
+        p1.aim_dir = "UP"
+        m_ins.units.clear()
+        u_l1 = m_ins._spawn_unit("ENEMY", 17, 20, 1, "ATTACKER", "poi", speed=21.0, target_player_id=p1.player_id)
+        u_l2 = m_ins._spawn_unit("ENEMY", 17, 20, 2, "ATTACKER", "poi", speed=21.0, target_player_id=p1.player_id)
+        t += 0.05
+        m_ins.tick(now=t)
+        self.assertEqual((u_l1.x, u_l1.y), (16, 20), "L1 must skip blue-blocked flag grab and chase player")
+        self.assertEqual((u_l2.x, u_l2.y), (18, 20), "L2 must smash through 1 blocking blue tile to grab flag")
+
+        # (d) Direct-grab non-blue doorway preference: from (18, 19) to (20, 20), both (19, 19) & (18, 20) have d=2;
+        #     with (18, 20) blue and (19, 19) open, L1 must deterministically pick (19, 19)!
+        for x in range(16, 21):
+            m_ins.walls[20][x] = 0
+        m_ins._rebuild_neighbors()
+        m_ins.ally_tiles.clear()
+        m_ins._add_ally_tile((18, 20))
+        for trial in range(10):
+            m_ins.units.clear()
+            u_door = m_ins._spawn_unit("ENEMY", 18, 19, 1, "ATTACKER", "poi", speed=21.0, target_player_id=p1.player_id)
+            t += 0.05
+            m_ins.tick(now=t)
+            self.assertEqual((u_door.x, u_door.y), (19, 19), f"Trial {trial}: direct_grab must prefer non-blue doorway")
+
+        # 2. HARD ATTACKER inside Ally POI zone keeps chasing player (HARD behavior unchanged!)
+        m_hard = gd.GroundDefenseMatch(_gd_settings(35, protocol.GD_DIFF_HARD), _make_players(1), seed=801, countdown_sec=0.0)
+        for y in range(m_hard.height):
+            for x in range(m_hard.width):
+                m_hard.walls[y][x] = 0
+        m_hard._rebuild_neighbors()
+        m_hard.units.clear()
+        m_hard.pulses.clear()
+        m_hard._stray_spawn_timer = 9999.0
+        m_hard._enemy_spawn_timer = 9999.0
+        h_poi = m_hard.pois[1]
+        h_poi.owner = "ALLY"
+        h_poi.hp = 100.0
+        h_poi.x, h_poi.y = 20, 20
+        m_hard._rebuild_poi_caches()
+        hp1 = m_hard.players[0]
+        hp1.x, hp1.y = 14, 20
+        h_atk = m_hard._spawn_unit("ENEMY", 19, 20, 4, "ATTACKER", "poi", speed=21.0)
+        m_hard.tick(now=m_hard.start_time + 0.05)
+        self.assertEqual((h_atk.x, h_atk.y), (18, 20), "HARD ATTACKER must remain unchanged and walk WEST toward player")
+        self.assertEqual(h_poi.owner, "ALLY")
+
+    def test_insane_green_tile_cover_hugging_dijkstra_tiebreak_and_laser_dodge(self) -> None:
+        m = gd.GroundDefenseMatch(_gd_settings(35, protocol.GD_DIFF_INSANE), _make_players(1), seed=802, countdown_sec=0.0)
+        for y in range(m.height):
+            for x in range(m.width):
+                m.walls[y][x] = 0
+        m._rebuild_neighbors()
+        m.units.clear()
+        m.pulses.clear()
+        m.ally_tiles.clear()
+        m.enemy_tiles.clear()
+        m._stray_spawn_timer = 9999.0
+        m._enemy_spawn_timer = 9999.0
+
+        target_poi = m.pois[1]
+        target_poi.owner = "NEUTRAL"
+        target_poi.x, target_poi.y = 20, 17
+        for p in m.pois:
+            if p is not target_poi:
+                p.owner = "ENEMY"
+                p.x, p.y = 30, 30
+        m._rebuild_poi_caches()
+        p1 = m.players[0]
+        p1.x, p1.y = 2, 2
+        p1.aim_dir = "UP"
+
+        # 1. Heavy Capturer Dijkstra (2/3/10): parallel green corridor at y=16 (9 tiles -> cost ~20) beats exposed neutral y=17 (9 tiles -> cost 27)!
+        for x in range(10, 21):
+            m._add_enemy_tile((x, 16))
+        m._ff_heavy_capturers = None
+        m._ff_heavy_capturers_sig = None
+        heavy_u = m._spawn_unit("ENEMY", 10, 17, 4, "CAPTURER", "poi", speed=21.0)
+        t = m.start_time + 0.05
+        m.tick(now=t)
+        self.assertEqual((heavy_u.x, heavy_u.y), (10, 16), "L4 Capturer must step into green cover corridor (cost 2 vs 3)")
+
+        # 2. Equal-distance best_d tie-break prefers green cover over exposed dark floor deterministically
+        #    Keep target_poi ALLY far away at (2, 32) so game stays live and u_tie isn't near a flag
+        target_poi.owner = "ALLY"
+        target_poi.x, target_poi.y = 2, 32
+        m._rebuild_poi_caches()
+        m._refresh_flow_fields(1.0)
+        p1.x, p1.y = 5, 17
+        p1.aim_dir = "UP"
+        m.enemy_tiles.clear()
+        m._add_enemy_tile((16, 16))  # Green cover on (16, 16), exposed dark floor on (17, 17); both best_d=12 from (17, 16)
+        for trial in range(10):
+            m.units.clear()
+            u_tie = m._spawn_unit("ENEMY", 17, 16, 1, "ATTACKER", "poi", speed=21.0, target_player_id=p1.player_id)
+            t += 0.05
+            m.tick(now=t)
+            self.assertEqual((u_tie.x, u_tie.y), (16, 16), f"Trial {trial}: tie-break must prefer green cover tile")
+
+        # 3. Laser-Line Dodge ducks into green cover (10, 16) over exposed floor (10, 18)
+        p1.x, p1.y = 5, 17
+        p1.aim_dir = "RIGHT"
+        m.enemy_tiles.clear()
+        m._add_enemy_tile((10, 16))
+        for trial in range(10):
+            m.units.clear()
+            assn = m._spawn_unit(
+                "ENEMY", 10, 17, 1, "ATTACKER", "assassin", speed=21.0, is_assassin=True, target_player_id=p1.player_id
+            )
+            t += 0.05
+            m.tick(now=t)
+            self.assertEqual((assn.x, assn.y), (10, 16), f"Trial {trial}: laser dodge must prefer green cover")
+
+    def test_insane_dynamic_tactical_stray_batch_vs_hard(self) -> None:
+        # Scenario A: 4 weak undefended POIs -> 100% CAPTURER, high Weak-Point Striker share hitting >= 2 weak POIs,
+        #             staged in quiet low-player-activity green tiles (>= 10 Chebyshev from players when available)
+        m_a = gd.GroundDefenseMatch(
+            _gd_settings(35, protocol.GD_DIFF_INSANE, protocol.DENSITY_SPARSE, 5),
+            _make_players(2),
+            seed=803,
+            countdown_sec=0.0,
+        )
+        for y in range(m_a.height):
+            for x in range(m_a.width):
+                m_a.walls[y][x] = 0
+        m_a._rebuild_neighbors()
+        m_a.units.clear()
+        m_a.pulses.clear()
+        m_a.ally_tiles.clear()
+        m_a.enemy_tiles.clear()
+        m_a._enemy_spawn_timer = 9999.0
+
+        coords = ((28, 8), (28, 26), (12, 28), (18, 6))
+        for idx, (px, py) in enumerate(coords):
+            m_a.pois[idx + 1].owner = "ALLY" if idx < 2 else "NEUTRAL"
+            m_a.pois[idx + 1].x, m_a.pois[idx + 1].y = px, py
+        for p in m_a.pois[5:]:
+            p.owner = "ENEMY"
+        m_a.pois[0].owner = "ENEMY"
+        m_a.pois[0].x, m_a.pois[0].y = 18, 18
+        m_a._rebuild_poi_caches()
+        # Even with low-HP players near green edge (10, 18), INSANE stray batch MUST stay 100% CAPTURER!
+        m_a.players[0].x, m_a.players[0].y, m_a.players[0].hp = 10, 18, 35.0
+        m_a.players[1].x, m_a.players[1].y, m_a.players[1].hp = 11, 18, 40.0
+        for x in range(15, 26):
+            for y in range(14, 24):
+                if (x, y) not in m_a._poi_by_tile:
+                    m_a._add_enemy_tile((x, y))
+
+        m_a._stray_spawn_timer = 0.01
+        m_a.tick(now=m_a.start_time + 0.05)
+        strays_a = [u for u in m_a.units if u.source == "stray"]
+        self.assertGreater(len(strays_a), 0)
+        self.assertTrue(
+            all(u.role == "CAPTURER" for u in strays_a),
+            "INSANE stray batch must be 100% CAPTURER (0 ATTACKER strays even with low-HP players)",
+        )
+        strikers_a = [u for u in strays_a if u.flanker]
+        self.assertGreaterEqual(len(strikers_a), len(strays_a) // 2, "Many weak POIs must boost Weak-Point Strikers")
+        distinct_targets = {u.target_poi_id for u in strikers_a if u.target_poi_id is not None}
+        self.assertGreaterEqual(len(distinct_targets), 2, "Strikers must split across multiple weak POIs simultaneously")
+        for u in strikers_a:
+            ff = m_a._get_poi_static_field(u.target_poi_id) if u.target_poi_id is not None else None
+            self.assertIsNotNone(ff)
+            assert ff is not None
+            self.assertLessEqual(ff[u.home_y * m_a.width + u.home_x], 18, "Strikers should stage on nearby green tiles")
+            # Quiet-zone Tier 1 (>= 10 Chebyshev from players) exists for all targets here
+            for pl in m_a.players:
+                self.assertGreaterEqual(
+                    max(abs(u.home_x - pl.x), abs(u.home_y - pl.y)),
+                    10,
+                    f"Striker at ({u.home_x},{u.home_y}) should prefer quiet zone >=10 from player ({pl.x},{pl.y})",
+                )
+
+        # Scenario B: All POIs heavily fortified + Ally blue chokepoint bridge + low-HP players near west frontline ->
+        #             0 ATTACKER strays; Chokepoint Cutters staged near chokepoint (choke_ff <= 14, >= 8 from players);
+        #             Multi-Front Capturers focus on quiet low-player-activity frontline (>= 8 from players)
+        m_b = gd.GroundDefenseMatch(
+            _gd_settings(35, protocol.GD_DIFF_INSANE, protocol.DENSITY_SPARSE, 4),
+            _make_players(2),
+            seed=804,
+            countdown_sec=0.0,
+        )
+        for y in range(m_b.height):
+            for x in range(m_b.width):
+                m_b.walls[y][x] = 0
+        m_b._rebuild_neighbors()
+        m_b.units.clear()
+        m_b.pulses.clear()
+        m_b.ally_tiles.clear()
+        m_b.enemy_tiles.clear()
+        m_b._enemy_spawn_timer = 9999.0
+
+        fort_poi = m_b.pois[1]
+        fort_poi.owner = "ALLY"
+        fort_poi.x, fort_poi.y = 5, 5
+        for p in m_b.pois:
+            if p is not fort_poi:
+                p.owner = "ENEMY"
+                p.x, p.y = 32, 32
+        m_b._rebuild_poi_caches()
+        # Fortify around fort_poi AND extend a 1-tile-wide blue supply bridge down to (5, 16) -> clear chokepoint!
+        for ty in range(fort_poi.y - 3, fort_poi.y + 4):
+            for tx in range(fort_poi.x - 3, fort_poi.x + 4):
+                if (tx, ty) not in fort_poi.zone_tiles():
+                    m_b._add_ally_tile((tx, ty))
+        for ty in range(9, 17):
+            m_b._add_ally_tile((5, ty))
+
+        p1, p2 = m_b.players[0], m_b.players[1]
+        p1.x, p1.y, p1.hp = 26, 26, 30.0
+        p2.x, p2.y, p2.hp = 28, 26, 35.0
+        # Green patch near chokepoint (x=8..14, y=10..16, quiet >= 10 from players) AND busy patch near players (x=22..29, y=22..29)
+        for x in range(8, 15):
+            for y in range(10, 17):
+                m_b._add_enemy_tile((x, y))
+        for x in range(22, 30):
+            for y in range(22, 30):
+                if (x, y) not in m_b._poi_by_tile:
+                    m_b._add_enemy_tile((x, y))
+
+        m_b._stray_spawn_timer = 0.01
+        m_b.tick(now=m_b.start_time + 0.05)
+        strays_b = [u for u in m_b.units if u.source == "stray"]
+        self.assertGreater(len(strays_b), 0)
+        self.assertTrue(
+            all(u.role == "CAPTURER" for u in strays_b),
+            "INSANE fortified/low-HP stray batch must still be 100% CAPTURER (0 ATTACKER strays)",
+        )
+        cutters_b = [u for u in strays_b if u.chokepoint_cutter]
+        self.assertGreater(len(cutters_b), 0, "Fortified map with blue bridge must spawn Chokepoint Cutters")
+        choke_ff = m_b._get_chokepoint_field()
+        self.assertIsNotNone(choke_ff)
+        assert choke_ff is not None
+        for c in cutters_b:
+            self.assertLessEqual(
+                choke_ff[c.home_y * m_b.width + c.home_x],
+                14,
+                "Chokepoint Cutters must stage near detected Ally chokepoints (choke_ff <= 14)",
+            )
+            for pl in m_b.players:
+                self.assertGreaterEqual(max(abs(c.home_x - pl.x), abs(c.home_y - pl.y)), 8)
+
+        # Scenario C: HARD stray batch stays 100% CAPTURER (untouched!)
+        m_h = gd.GroundDefenseMatch(_gd_settings(35, protocol.GD_DIFF_HARD), _make_players(2), seed=804, countdown_sec=0.0)
+        m_h.units.clear()
+        m_h._enemy_spawn_timer = 9999.0
+        for x in range(10, 25):
+            if (x, 17) not in m_h._poi_by_tile:
+                m_h._add_enemy_tile((x, 17))
+        m_h._stray_spawn_timer = 0.01
+        m_h.tick(now=m_h.start_time + 0.05)
+        hard_strays = [u for u in m_h.units if u.source == "stray"]
+        self.assertGreater(len(hard_strays), 0)
+        self.assertTrue(all(u.role == "CAPTURER" for u in hard_strays), "HARD stray batch must remain 100% CAPTURER")
+
+        # Scenario D: 100x100 9-player dense INSANE stray batch stays < 10ms and 100% CAPTURER
+        m_big = gd.GroundDefenseMatch(
+            _gd_settings(100, protocol.GD_DIFF_INSANE, protocol.DENSITY_SPARSE, 6),
+            _make_players(9),
+            seed=805,
+            countdown_sec=0.0,
+        )
+        m_big.units.clear()
+        for y in range(25, 90):
+            for x in range(25, 95):
+                if (x, y) not in m_big._poi_by_tile and (x, y) not in m_big.ally_tiles:
+                    m_big._add_enemy_tile((x, y))
+        # Warm static per-POI BFS cache (populated once per match during early ticks before first 45-60s stray wave)
+        for p in m_big.pois:
+            if p.owner != "ENEMY":
+                m_big._get_poi_static_field(p.id)
+        # Real frontline border tiles (tiles adjacent to non-enemy tiles)
+        et = m_big.enemy_tiles
+        frontline_big = [
+            (x, y)
+            for (x, y) in et
+            if (x + 1, y) not in et or (x - 1, y) not in et or (x, y + 1) not in et or (x, y - 1) not in et
+        ]
+        t0 = time.perf_counter()
+        m_big._spawn_insane_tactical_stray_batch(60, frontline_big, [])
+        batch_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertLess(batch_ms, 10.0, f"100x100 9P INSANE stray batch took {batch_ms:.2f}ms (budget < 10ms)")
+        self.assertTrue(all(u.role == "CAPTURER" for u in m_big.units if u.source == "stray"))
+
 
 if __name__ == "__main__":
     unittest.main()

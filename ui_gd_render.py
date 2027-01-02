@@ -54,6 +54,7 @@ GD_DIFFICULTY_MAX_LIVES = {
     protocol.GD_DIFF_EASY: 3,
     protocol.GD_DIFF_MEDIUM: 2,
     protocol.GD_DIFF_HARD: 1,
+    protocol.GD_DIFF_INSANE: 1,
 }
 
 _HEART_GRID = (

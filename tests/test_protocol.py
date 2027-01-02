@@ -279,7 +279,7 @@ class ProtocolContractTests(unittest.TestCase):
         )
         self.assertEqual(
             protocol.VALID_GD_DIFFICULTIES,
-            {protocol.GD_DIFF_EASY, protocol.GD_DIFF_MEDIUM, protocol.GD_DIFF_HARD},
+            {protocol.GD_DIFF_EASY, protocol.GD_DIFF_MEDIUM, protocol.GD_DIFF_HARD, protocol.GD_DIFF_INSANE},
         )
         self.assertEqual(
             protocol.GD_PULSE_SPEED_BY_DIFF,
@@ -287,6 +287,7 @@ class ProtocolContractTests(unittest.TestCase):
                 protocol.GD_DIFF_EASY: 3.0,
                 protocol.GD_DIFF_MEDIUM: 4.0,
                 protocol.GD_DIFF_HARD: 5.0,
+                protocol.GD_DIFF_INSANE: 5.0,
             },
         )
         self.assertEqual(protocol.GD_UNIT_KIND_NORMAL, 0)
@@ -317,6 +318,18 @@ class ProtocolContractTests(unittest.TestCase):
         self.assertEqual(cfg["grid_size"], 40)
         self.assertEqual(cfg["gd_difficulty"], protocol.GD_DIFF_HARD)
         self.assertEqual(cfg["gd_neutral_pois"], 7)
+
+        cfg_insane = protocol.validate_lobby_settings(
+            {
+                "gamemode": protocol.MODE_GROUND,
+                "grid_size": 50,
+                "gd_difficulty": protocol.GD_DIFF_INSANE,
+                "gd_neutral_pois": 6,
+            },
+            dev_mode=False,
+        )
+        self.assertEqual(cfg_insane["gd_difficulty"], protocol.GD_DIFF_INSANE)
+        self.assertEqual(cfg_insane["grid_size"], 50)
 
         cfg_dev = protocol.validate_lobby_settings(
             {"gamemode": protocol.MODE_GROUND, "grid_size": 80, "gd_difficulty": protocol.GD_DIFF_EASY, "gd_neutral_pois": 3},

@@ -24,18 +24,21 @@ _LIVES_BY_DIFF = {
     protocol.GD_DIFF_EASY: 3,
     protocol.GD_DIFF_MEDIUM: 2,
     protocol.GD_DIFF_HARD: 1,
+    protocol.GD_DIFF_INSANE: 1,
 }
 _MAX_POI_ENEMY_LEVEL = 5
 _POI_LEVEL_STEPS_BY_DIFF = {
     protocol.GD_DIFF_EASY: (15.0, 30.0, 40.0, 60.0),
     protocol.GD_DIFF_MEDIUM: (10.0, 20.0, 30.0, 40.0),
     protocol.GD_DIFF_HARD: (10.0, 15.0, 20.0, 20.0),
+    protocol.GD_DIFF_INSANE: (10.0, 15.0, 20.0, 20.0),
 }
 _STRAY_BATCH_MAX = 60
 _STRAY_BATCH_BOUNDS_BY_DIFF = {
     protocol.GD_DIFF_EASY: (5, 10),
     protocol.GD_DIFF_MEDIUM: (8, 15),
     protocol.GD_DIFF_HARD: (10, 25),
+    protocol.GD_DIFF_INSANE: (10, 25),
 }
 _MEDKIT_YELLOW_COST = 100.0
 _ALLY_REINFORCE_YELLOW_COST = 200.0
@@ -43,11 +46,13 @@ _CAPTURER_ALLY_POI_DMG_BY_DIFF = {
     protocol.GD_DIFF_EASY: 40.0,
     protocol.GD_DIFF_MEDIUM: 50.0,
     protocol.GD_DIFF_HARD: 100.0,
+    protocol.GD_DIFF_INSANE: 100.0,
 }
 _SPEED_MULT_BY_DIFF = {
     protocol.GD_DIFF_EASY: 1.5,
     protocol.GD_DIFF_MEDIUM: 1.5,
     protocol.GD_DIFF_HARD: 3.0,
+    protocol.GD_DIFF_INSANE: 3.0,
 }
 _ALLY_CAPTURE_FIRST_SPAWN_DELAY = 5.0
 _ENEMY_POI_UNIT_CAP_PER_POI = 2
@@ -55,27 +60,32 @@ _ENEMY_SPAWN_BOUNDS_BY_DIFF = {
     protocol.GD_DIFF_EASY: (8.0, 4.0),
     protocol.GD_DIFF_MEDIUM: (7.0, 3.0),
     protocol.GD_DIFF_HARD: (5.0, 2.0),
+    protocol.GD_DIFF_INSANE: (5.0, 2.0),
 }
 _PULSE_CAP_BY_DIFF = {
     protocol.GD_DIFF_EASY: 3,
     protocol.GD_DIFF_MEDIUM: 4,
     protocol.GD_DIFF_HARD: 4,
+    protocol.GD_DIFF_INSANE: 4,
 }
 _PULSE_COOLDOWN_BY_DIFF = {
     protocol.GD_DIFF_EASY: 0.5,
     protocol.GD_DIFF_MEDIUM: 0.3,
     protocol.GD_DIFF_HARD: 0.1,
+    protocol.GD_DIFF_INSANE: 0.1,
 }
 _ASSASSIN_CHANCE_BY_DIFF = {
     protocol.GD_DIFF_EASY: 0.50,
     protocol.GD_DIFF_MEDIUM: 0.50,
     protocol.GD_DIFF_HARD: 0.75,
+    protocol.GD_DIFF_INSANE: 0.75,
 }
 _ASSASSIN_TRIGGER_SEC = 2.0
 _ASSASSIN_COOLDOWN_BY_DIFF = {
     protocol.GD_DIFF_EASY: 20.0,
     protocol.GD_DIFF_MEDIUM: 15.0,
     protocol.GD_DIFF_HARD: 10.0,
+    protocol.GD_DIFF_INSANE: 10.0,
 }
 _RED_COIN_BLINK_SEC = 60.0
 _RED_COIN_DESPAWN_SEC = 63.0
@@ -192,6 +202,7 @@ class AIUnit:
     target_player_id: str | None = None
     flanker: bool = False
     target_poi_id: int | None = None
+    chokepoint_cutter: bool = False
 
 
 @dataclass
@@ -332,7 +343,7 @@ def generate_ground_defense_maze(
     ]
     next_id = 1
 
-    if difficulty == protocol.GD_DIFF_HARD:
+    if difficulty in (protocol.GD_DIFF_HARD, protocol.GD_DIFF_INSANE):
         corner_specs = {
             "TL": (lo, lo, 1, 1),
             "TR": (hi, lo, -1, 1),
@@ -521,6 +532,7 @@ class GroundDefenseMatch:
         self.difficulty: str = self.settings.get("gd_difficulty", protocol.GD_DIFF_MEDIUM)
         if self.difficulty not in protocol.VALID_GD_DIFFICULTIES:
             raise ValueError(f"Unsupported gd_difficulty: {self.difficulty!r}")
+        self._insane_ai: bool = self.difficulty == protocol.GD_DIFF_INSANE
         self.maze_gen: str = self.settings.get("maze_gen", protocol.MAZE_GEN_V1)
         self.maze_kind: str = "V2-EXP" if self.maze_gen == protocol.MAZE_GEN_V2 else "V1-ASYM"
         self._last_stray_batch_count: int = 0
@@ -623,7 +635,19 @@ class GroundDefenseMatch:
         self._ff_target_cache: dict[str, tuple[int, int, float, list[int]]] = {}
         self._ff_flanker_cache: dict[int, tuple[float, tuple[int, int, tuple[int, ...]], list[int]]] = {}
         self._ally_tile_version: int = 0
+        self._enemy_tile_version: int = 0
         self._flanker_rebuilds_this_tick: int = 0
+        self._ff_ally_chokepoints: list[int] | None = None
+        self._ff_ally_chokepoints_built_at: float = -99.0
+        self._ff_ally_chokepoints_sig: tuple[int, int, tuple[int, ...]] | None = None
+        self._ff_heavy_capturers: list[int] | None = None
+        self._ff_heavy_capturers_built_at: float = -99.0
+        self._ff_heavy_capturers_sig: tuple[tuple[int, int, tuple[int, ...]], tuple[int, ...], int] | None = None
+        self._insane_heavy_rebuilt_this_tick: bool = False
+        self._insane_atk_rr: int = 0
+        self._insane_cap_rr: int = 0
+        self._ff_poi_cache: dict[int, list[int]] = {}
+        self._laser_danger_tiles: set[int] = set()
         self._in_tick: bool = False
         self._need_ally_prune: bool = False
         self._need_enemy_prune: bool = False
@@ -662,6 +686,13 @@ class GroundDefenseMatch:
             self._ff_target_cache.clear()
         if hasattr(self, "_ff_flanker_cache"):
             self._ff_flanker_cache.clear()
+        if hasattr(self, "_ff_poi_cache"):
+            self._ff_poi_cache.clear()
+        if hasattr(self, "_ff_ally_chokepoints_sig"):
+            self._ff_ally_chokepoints = None
+            self._ff_ally_chokepoints_sig = None
+            self._ff_heavy_capturers = None
+            self._ff_heavy_capturers_sig = None
 
     def _rebuild_poi_caches(self) -> None:
         self._poi_by_tile = {}
@@ -779,12 +810,14 @@ class GroundDefenseMatch:
     def _add_enemy_tile(self, pos: tuple[int, int]) -> None:
         if pos not in self.enemy_tiles:
             self.enemy_tiles.add(pos)
+            self._enemy_tile_version += 1
             self._delta_enemy_removed.discard(pos)
             self._delta_enemy_added.add(pos)
 
     def _remove_enemy_tile(self, pos: tuple[int, int]) -> None:
         if pos in self.enemy_tiles:
             self.enemy_tiles.remove(pos)
+            self._enemy_tile_version += 1
             self._delta_enemy_added.discard(pos)
             self._delta_enemy_removed.add(pos)
 
@@ -980,6 +1013,7 @@ class GroundDefenseMatch:
         target_player_id: str | None = None,
         flanker: bool = False,
         target_poi_id: int | None = None,
+        chokepoint_cutter: bool = False,
     ) -> AIUnit:
         uid = self._next_unit_id
         self._next_unit_id += 1
@@ -1009,9 +1043,32 @@ class GroundDefenseMatch:
             target_player_id=target_player_id,
             flanker=bool(flanker),
             target_poi_id=target_poi_id,
+            chokepoint_cutter=bool(chokepoint_cutter),
         )
         self.units.append(unit)
         return unit
+
+    def _configure_insane_enemy_spawn(
+        self,
+        unit: AIUnit,
+        *,
+        allow_chokepoint: bool = True,
+    ) -> None:
+        if not self._insane_ai or unit.team != "ENEMY" or unit.is_assassin:
+            return
+        if unit.role == "ATTACKER":
+            living = [p for p in self.players if not p.knocked_out]
+            if len(living) >= 2 and unit.target_player_id is None:
+                unit.target_player_id = living[self._insane_atk_rr % len(living)].player_id
+                self._insane_atk_rr += 1
+        elif unit.role == "CAPTURER" and not unit.flanker:
+            if allow_chokepoint and unit.level <= 2 and self.rng.random() < 0.30:
+                unit.chokepoint_cutter = True
+            elif unit.level <= 2 and unit.target_poi_id is None:
+                non_enemy = [p for p in self.pois if p.owner != "ENEMY"]
+                if len(non_enemy) >= 2:
+                    unit.target_poi_id = non_enemy[self._insane_cap_rr % len(non_enemy)].id
+                    self._insane_cap_rr += 1
 
     def _spawn_initial_units(self, events: list[dict[str, Any]] | None = None) -> None:
         if self._initial_units_spawned:
@@ -1043,6 +1100,7 @@ class GroundDefenseMatch:
                         role=role,
                         source="poi",
                     )
+                    self._configure_insane_enemy_spawn(unit)
                     self._resolve_unit_interactions(unit, events)
                     poi_enemy_count += 1
 
@@ -1086,6 +1144,9 @@ class GroundDefenseMatch:
             else:
                 self._prune_disconnected_enemy_tiles()
             self._clamp_enemy_spawn_timer()
+        self._ff_heavy_capturers = None
+        self._ff_heavy_capturers_sig = None
+        self._ff_ally_chokepoints_sig = None
         self._ff_dirty = True
         if events is not None:
             events.append({"kind": "POI_NEUTRALIZED", "poi_id": poi.id, "prev_owner": prev_owner, "x": poi.x, "y": poi.y})
@@ -1109,6 +1170,9 @@ class GroundDefenseMatch:
             else:
                 self._prune_disconnected_ally_tiles()
         self._ff_flanker_cache.pop(poi.id, None)
+        self._ff_heavy_capturers = None
+        self._ff_heavy_capturers_sig = None
+        self._ff_ally_chokepoints_sig = None
         self._clamp_enemy_spawn_timer()
         self._ff_dirty = True
         if events is not None:
@@ -1148,6 +1212,9 @@ class GroundDefenseMatch:
             else:
                 self._prune_disconnected_enemy_tiles()
             self._clamp_enemy_spawn_timer()
+        self._ff_heavy_capturers = None
+        self._ff_heavy_capturers_sig = None
+        self._ff_ally_chokepoints_sig = None
         self._ff_dirty = True
         if events is not None:
             events.append({"kind": "POI_CAPTURED", "poi_id": poi.id, "owner": "ALLY", "x": poi.x, "y": poi.y})
@@ -1448,14 +1515,496 @@ class GroundDefenseMatch:
             return cached[3]
         return self._ff_living_players if self._ff_living_players is not None else self._ff_non_enemy_pois
 
-    def _step_unit_on_field(self, unit: AIUnit, field: list[int] | None) -> None:
+    def _find_ally_chokepoints(self) -> list[int]:
+        """Single-pass iterative Tarjan articulation-point + subtree-size scan over ally_tiles rooted at Ally POIs."""
+        if len(self.ally_tiles) < 6:
+            return []
+        n = self.width
+        ally_idxs = {y * n + x for x, y in self.ally_tiles}
+        ally_poi_zone_idxs: set[int] = set()
+        for poi in self.pois:
+            if poi.owner == "ALLY":
+                for zx, zy in poi.zone_tiles():
+                    ally_poi_zone_idxs.add(zy * n + zx)
+        if not ally_poi_zone_idxs:
+            return []
+
+        neighbors = self._neighbors
+        root_nbs: list[int] = []
+        root_nb_set: set[int] = set()
+        for idx in ally_idxs:
+            for nb in neighbors[idx]:
+                if nb in ally_poi_zone_idxs:
+                    root_nbs.append(idx)
+                    root_nb_set.add(idx)
+                    break
+        if not root_nbs:
+            return []
+
+        def _graph_nbs(u: int) -> list[int]:
+            if u == -1:
+                return root_nbs
+            out = [nb for nb in neighbors[u] if nb in ally_idxs]
+            if u in root_nb_set:
+                out.append(-1)
+            return out
+
+        disc: dict[int, int] = {-1: 0}
+        low: dict[int, int] = {-1: 0}
+        sub: dict[int, int] = {-1: 0}
+        cut: dict[int, int] = {}
+        timer = 1
+        stack: list[list[Any]] = [[-1, -2, _graph_nbs(-1), 0]]
+
+        while stack:
+            frame = stack[-1]
+            u: int = frame[0]
+            parent: int = frame[1]
+            nb_list: list[int] = frame[2]
+            ni: int = frame[3]
+            if ni < len(nb_list):
+                frame[3] = ni + 1
+                nb = nb_list[ni]
+                if nb == parent:
+                    continue
+                if nb not in disc:
+                    disc[nb] = timer
+                    low[nb] = timer
+                    timer += 1
+                    sub[nb] = 1
+                    stack.append([nb, u, _graph_nbs(nb), 0])
+                elif disc[nb] < low[u]:
+                    low[u] = disc[nb]
+            else:
+                stack.pop()
+                if u != -1 and parent != -1:
+                    sub[parent] += sub[u]
+                    if low[u] < low[parent]:
+                        low[parent] = low[u]
+                    if low[u] >= disc[parent]:
+                        cut[parent] = cut.get(parent, 0) + sub[u]
+
+        ranked = sorted(((-c, idx) for idx, c in cut.items() if c >= 3))
+        return [idx for _, idx in ranked[:12]]
+
+    def _get_chokepoint_field(self) -> list[int] | None:
+        if len(self.ally_tiles) < 6:
+            return None
+        sig = self._ally_territory_signature()
+        if self._ff_ally_chokepoints_sig == sig:
+            return self._ff_ally_chokepoints
+        interval = 1.2 if self.width >= 70 else 0.8
+        if self._ff_ally_chokepoints_sig is not None and (self._last_now - self._ff_ally_chokepoints_built_at) < interval:
+            return self._ff_ally_chokepoints
+        if self._insane_heavy_rebuilt_this_tick:
+            return self._ff_ally_chokepoints
+        self._insane_heavy_rebuilt_this_tick = True
+        self._ff_ally_chokepoints_built_at = self._last_now
+        self._ff_ally_chokepoints_sig = sig
+        chokepoints = self._find_ally_chokepoints()
+        self._ff_ally_chokepoints = self._multi_bfs(chokepoints) if chokepoints else None
+        return self._ff_ally_chokepoints
+
+    def _build_heavy_capturer_dijkstra(self) -> list[int] | None:
+        """Shared multi-source weighted Dijkstra from all non-Enemy POIs (green=2, neutral=3, ally blue=10)."""
+        sources = [poi.y * self.width + poi.x for poi in self.pois if poi.owner != "ENEMY"]
+        if not sources:
+            return None
+        n = self.width
+        nn = n * n
+        weights = [3] * nn
+        for ex, ey in self.enemy_tiles:
+            weights[ey * n + ex] = 2
+        for poi in self.pois:
+            if poi.owner == "ENEMY":
+                for zx, zy in poi.zone_tiles():
+                    weights[zy * n + zx] = 2
+        for ax, ay in self.ally_tiles:
+            weights[ay * n + ax] = 10
+        dist = [_INF] * nn
+        pq: list[int] = []
+        heappush = heapq.heappush
+        heappop = heapq.heappop
+        for s in sources:
+            weights[s] = 1
+            if dist[s] == _INF:
+                dist[s] = 0
+                heappush(pq, s)
+        neighbors = self._neighbors
+        while pq:
+            entry = heappop(pq)
+            d = entry >> 14
+            cur = entry & 0x3FFF
+            if d > dist[cur]:
+                continue
+            for nb in neighbors[cur]:
+                nd = d + weights[nb]
+                if nd < dist[nb]:
+                    dist[nb] = nd
+                    heappush(pq, (nd << 14) | nb)
+        return dist
+
+    def _get_heavy_capturer_field(self) -> list[int] | None:
+        sig = (
+            self._ally_territory_signature(),
+            tuple(p.id for p in self.pois if p.owner != "ENEMY"),
+            self._enemy_tile_version,
+        )
+        if self._ff_heavy_capturers_sig == sig:
+            return self._ff_heavy_capturers
+        interval = 1.5 if self.width >= 70 else 0.8
+        if self._ff_heavy_capturers is not None and (self._last_now - self._ff_heavy_capturers_built_at) < interval:
+            return self._ff_heavy_capturers
+        if self._insane_heavy_rebuilt_this_tick:
+            return self._ff_heavy_capturers if self._ff_heavy_capturers is not None else self._ff_non_enemy_pois
+        self._insane_heavy_rebuilt_this_tick = True
+        self._ff_heavy_capturers_built_at = self._last_now
+        self._ff_heavy_capturers_sig = sig
+        self._ff_heavy_capturers = self._build_heavy_capturer_dijkstra()
+        return self._ff_heavy_capturers
+
+    def _get_poi_bfs_field(self, poi: POIState) -> list[int]:
+        cached = self._ff_poi_cache.get(poi.id)
+        if cached is None:
+            cached = self._multi_bfs([poi.y * self.width + poi.x])
+            self._ff_poi_cache[poi.id] = cached
+        return cached
+
+    def _get_poi_static_field(self, poi_id: int) -> list[int] | None:
+        poi = self._poi_by_id.get(poi_id)
+        if poi is None:
+            return None
+        return self._get_poi_bfs_field(poi)
+
+    def _get_split_capturer_field(self, unit: AIUnit) -> list[int] | None:
+        target_poi = self._poi_by_id.get(unit.target_poi_id) if unit.target_poi_id is not None else None
+        if target_poi is None or target_poi.owner == "ENEMY":
+            non_enemy = [p for p in self.pois if p.owner != "ENEMY"]
+            if len(non_enemy) >= 2:
+                chosen = non_enemy[self._insane_cap_rr % len(non_enemy)]
+                self._insane_cap_rr += 1
+                unit.target_poi_id = chosen.id
+                return self._get_poi_bfs_field(chosen)
+            unit.target_poi_id = None
+            return self._ff_non_enemy_pois
+        return self._get_poi_bfs_field(target_poi)
+
+    def _should_grab_nearby_poi(self, unit: AIUnit) -> bool:
+        """O(1) check: grab any nearby undefended Ally/Neutral flag within <=4 wall-aware steps (<=5 for Center HQ)."""
+        ff = self._ff_non_enemy_pois
+        if ff is None:
+            return False
+        n = self.width
+        cur = unit.y * n + unit.x
+        d_flag = ff[cur]
+        if d_flag <= 0 or d_flag > 5:
+            return False
+        neighbors = self._neighbors
+        ally_tiles = self.ally_tiles
+        blue_steps = 0
+        rem = d_flag
+        while rem > 0:
+            next_idx = -1
+            for nb in neighbors[cur]:
+                if ff[nb] == rem - 1:
+                    ny, nx = divmod(nb, n)
+                    if (nx, ny) not in ally_tiles:
+                        next_idx = nb
+                        break
+                    if next_idx == -1:
+                        next_idx = nb
+            if next_idx == -1:
+                return False
+            ny, nx = divmod(next_idx, n)
+            if (nx, ny) in ally_tiles:
+                blue_steps += 1
+                if blue_steps >= unit.level:
+                    return False
+            cur = next_idx
+            rem -= 1
+        ty, tx = divmod(cur, n)
+        poi = self._poi_by_core.get((tx, ty))
+        if poi is None or poi.owner == "ENEMY":
+            return False
+        if d_flag > (5 if poi.is_center else 4) or blue_steps >= unit.level:
+            return False
+        # Preserve blue-tile avoidance for Heavy (L3-L5) & Flanker Capturers outside the POI zone
+        if (
+            blue_steps > 0
+            and unit.role == "CAPTURER"
+            and (unit.level >= 3 or unit.flanker)
+            and (unit.x, unit.y) not in self._poi_by_tile
+        ):
+            return False
+        return True
+
+    def _rebuild_laser_danger_tiles(self) -> None:
+        danger: set[int] = set()
+        n = self.width
+        walls = self.walls
+        opp_bits = {
+            protocol.WALL_UP: protocol.WALL_DOWN,
+            protocol.WALL_DOWN: protocol.WALL_UP,
+            protocol.WALL_LEFT: protocol.WALL_RIGHT,
+            protocol.WALL_RIGHT: protocol.WALL_LEFT,
+        }
+        for p in self.players:
+            if p.knocked_out:
+                continue
+            delta = protocol.DIRECTIONS.get(p.aim_dir)
+            wall_bit = protocol.DIR_WALL_BITS.get(p.aim_dir)
+            if delta is None or wall_bit is None:
+                continue
+            opp_wall_bit = opp_bits[wall_bit]
+            dx, dy = delta
+            cx, cy = p.x, p.y
+            for _ in range(8):
+                if walls[cy][cx] & wall_bit:
+                    break
+                nx, ny = cx + dx, cy + dy
+                if not (0 <= nx < n and 0 <= ny < n):
+                    break
+                if walls[ny][nx] & opp_wall_bit:
+                    break
+                cx, cy = nx, ny
+                danger.add(cy * n + cx)
+        self._laser_danger_tiles = danger
+
+    def _same_team_occupancy(self, idx: int, team: str) -> int:
+        by_pos = self._units_by_pos
+        if by_pos is None:
+            return 0
+        ny, nx = divmod(idx, self.width)
+        bucket = by_pos.get((nx, ny))
+        if not bucket:
+            return 0
+        dead = self._dead_uids
+        return sum(1 for u in bucket if u.team == team and u.uid not in dead)
+
+    def _is_green_cover_idx(self, idx: int) -> bool:
+        ny, nx = divmod(idx, self.width)
+        return self._is_enemy_network_tile((nx, ny))
+
+    def _spawn_insane_tactical_stray_batch(
+        self,
+        to_spawn: int,
+        frontline: list[tuple[int, int]],
+        events: list[dict[str, Any]],
+    ) -> int:
+        """Dynamic 100% CAPTURER tactical stray batch (Weak-Point Strikers + Quiet-Zone Multi-Front / Chokepoint Cutters)."""
+        n = self.width
+        non_enemy_pois = [p for p in self.pois if p.owner != "ENEMY"]
+        scored_pois = [(poi, self._poi_ally_resistance(poi)) for poi in non_enemy_pois]
+        weak_poi_count = sum(1 for _, res in scored_pois if res <= 4)
+
+        living_players = [p for p in self.players if not p.knocked_out]
+        enemy_tiles = self.enemy_tiles
+
+        # Prebuild player-proximity exclusion sets in O(P) local box sweeps (only tracking tiles in enemy_tiles)
+        blocked_10: set[tuple[int, int]] = set()
+        blocked_8: set[tuple[int, int]] = set()
+        blocked_5: set[tuple[int, int]] = set()
+        for pl in living_players:
+            px0, py0 = pl.x, pl.y
+            for by in range(max(0, py0 - 9), min(n, py0 + 10)):
+                dy_abs = abs(by - py0)
+                for bx in range(max(0, px0 - 9), min(n, px0 + 10)):
+                    pos = (bx, by)
+                    if pos not in enemy_tiles:
+                        continue
+                    blocked_10.add(pos)
+                    dx_abs = abs(bx - px0)
+                    if dy_abs <= 7 and dx_abs <= 7:
+                        blocked_8.add(pos)
+                        if dy_abs <= 4 and dx_abs <= 4:
+                            blocked_5.add(pos)
+
+        # Dynamic 2-squad split: Weak-Point Strikers (0.25 if fortified, 0.45..0.65 when weak POIs exist) vs Pressure/Chokepoints
+        if not scored_pois:
+            w_weak = 0.0
+        elif weak_poi_count == 0:
+            w_weak = 0.25
+        elif weak_poi_count == 1:
+            w_weak = 0.45
+        elif weak_poi_count == 2:
+            w_weak = 0.55
+        else:
+            w_weak = 0.65
+
+        weak_count = max(0, min(to_spawn, round(to_spawn * w_weak)))
+        pressure_count = to_spawn - weak_count
+
+        spawned_count = 0
+        enemy_tiles_sorted: list[tuple[int, int]] | None = None
+
+        # 1. Weak-Point Strikers (CAPTURER, flanker=True): round-robin across 2..4 weakest POIs from quiet nearby green tiles
+        if weak_count > 0 and scored_pois:
+            ranked_pois = sorted(scored_pois, key=lambda item: (item[1], self.rng.random()))
+            k_targets = min(len(ranked_pois), max(2, min(4, weak_poi_count if weak_poi_count >= 2 else len(ranked_pois))))
+            target_pois = [poi for poi, _ in ranked_pois[:k_targets]]
+            poi_pools: dict[int, list[tuple[int, int]]] = {}
+            for poi in target_pois:
+                ff = self._get_poi_static_field(poi.id)
+                if ff is None:
+                    if enemy_tiles_sorted is None:
+                        enemy_tiles_sorted = sorted(enemy_tiles)
+                    pool = list(enemy_tiles_sorted)
+                else:
+                    # Single +/-18 local box sweep collecting Tier 1 (>=10 from players) and Tier 2 (>=5 from players)
+                    t_quiet: list[tuple[int, int]] = []
+                    t_safe: list[tuple[int, int]] = []
+                    x0 = max(0, poi.x - 18)
+                    x1 = min(n, poi.x + 19)
+                    y0 = max(0, poi.y - 18)
+                    y1 = min(n, poi.y + 19)
+                    for ty in range(y0, y1):
+                        row_off = ty * n
+                        for tx in range(x0, x1):
+                            pos = (tx, ty)
+                            if pos in enemy_tiles and 6 <= ff[row_off + tx] <= 18:
+                                if pos not in blocked_10:
+                                    t_quiet.append(pos)
+                                elif pos not in blocked_5:
+                                    t_safe.append(pos)
+                    if t_quiet:
+                        pool = t_quiet
+                    elif t_safe:
+                        pool = t_safe
+                    else:
+                        t_mid: list[tuple[int, int]] = []
+                        x0 = max(0, poi.x - 28)
+                        x1 = min(n, poi.x + 29)
+                        y0 = max(0, poi.y - 28)
+                        y1 = min(n, poi.y + 29)
+                        for ty in range(y0, y1):
+                            row_off = ty * n
+                            for tx in range(x0, x1):
+                                pos = (tx, ty)
+                                if pos in enemy_tiles and ff[row_off + tx] <= 28 and pos not in blocked_5:
+                                    t_mid.append(pos)
+                        if t_mid:
+                            pool = t_mid
+                        else:
+                            if enemy_tiles_sorted is None:
+                                enemy_tiles_sorted = sorted(enemy_tiles)
+                            by_dist = sorted(enemy_tiles_sorted, key=lambda pos: ff[pos[1] * n + pos[0]])
+                            top_n = max(1, (len(by_dist) * 15 + 99) // 100)
+                            closest = by_dist[:top_n]
+                            safe_closest = [pos for pos in closest if pos not in blocked_5]
+                            pool = safe_closest or closest
+                self.rng.shuffle(pool)
+                poi_pools[poi.id] = pool
+
+            poi_cursors: dict[int, int] = {poi.id: 0 for poi in target_pois}
+            for i in range(weak_count):
+                if self.finished:
+                    break
+                poi = target_pois[i % len(target_pois)]
+                pool = poi_pools[poi.id]
+                cur_i = poi_cursors[poi.id]
+                sx, sy = pool[cur_i % len(pool)]
+                poi_cursors[poi.id] = cur_i + 1
+                unit = self._spawn_unit(
+                    team="ENEMY",
+                    x=sx,
+                    y=sy,
+                    level=1,
+                    role="CAPTURER",
+                    source="stray",
+                    flanker=True,
+                    target_poi_id=poi.id,
+                )
+                self._resolve_unit_interactions(unit, events)
+                spawned_count += 1
+
+        # 2. Multi-Front Pressure & Chokepoint Cutters (100% CAPTURER)
+        if pressure_count > 0:
+            quiet_front = [pos for pos in frontline if pos not in blocked_8]
+            choke_ff = self._get_chokepoint_field()
+            choke_count = 0
+            if choke_ff is not None:
+                choke_count = max(1, min(pressure_count, round(pressure_count * 0.30)))
+                c_quiet: list[tuple[int, int]] = []
+                c_safe: list[tuple[int, int]] = []
+                for pos in enemy_tiles:
+                    if choke_ff[pos[1] * n + pos[0]] <= 14:
+                        if pos not in blocked_8:
+                            c_quiet.append(pos)
+                        elif pos not in blocked_5:
+                            c_safe.append(pos)
+                choke_pool = c_quiet or c_safe or quiet_front or frontline
+                if not choke_pool:
+                    if enemy_tiles_sorted is None:
+                        enemy_tiles_sorted = sorted(enemy_tiles)
+                    choke_pool = list(enemy_tiles_sorted)
+                else:
+                    choke_pool = list(choke_pool)
+                self.rng.shuffle(choke_pool)
+                for i in range(choke_count):
+                    if self.finished:
+                        break
+                    sx, sy = choke_pool[i % len(choke_pool)]
+                    unit = self._spawn_unit(
+                        team="ENEMY",
+                        x=sx,
+                        y=sy,
+                        level=1,
+                        role="CAPTURER",
+                        source="stray",
+                        chokepoint_cutter=True,
+                    )
+                    self._resolve_unit_interactions(unit, events)
+                    spawned_count += 1
+
+            front_count = pressure_count - choke_count
+            if front_count > 0:
+                q_count = round(front_count * 0.75) if quiet_front else 0
+                g_count = front_count - q_count
+                front_spots: list[tuple[int, int]] = []
+                gen_src = frontline if frontline else (enemy_tiles_sorted or sorted(enemy_tiles))
+                if g_count > 0:
+                    gen_src = sorted(gen_src, key=_morton_key)
+                    if q_count > 0:
+                        quiet_sorted = [pos for pos in gen_src if pos not in blocked_8]
+                        qlen = len(quiet_sorted)
+                        if qlen > 0:
+                            q_base = self.rng.randrange(qlen)
+                            front_spots.extend(quiet_sorted[(q_base + (i * qlen) // q_count) % qlen] for i in range(q_count))
+                        else:
+                            g_count = front_count
+                    glen = len(gen_src)
+                    g_base = self.rng.randrange(glen)
+                    front_spots.extend(gen_src[(g_base + (i * glen) // g_count) % glen] for i in range(g_count))
+                elif q_count > 0:
+                    quiet_front.sort(key=_morton_key)
+                    qlen = len(quiet_front)
+                    q_base = self.rng.randrange(qlen)
+                    front_spots.extend(quiet_front[(q_base + (i * qlen) // q_count) % qlen] for i in range(q_count))
+                for sx, sy in front_spots:
+                    if self.finished:
+                        break
+                    unit = self._spawn_unit(team="ENEMY", x=sx, y=sy, level=1, role="CAPTURER", source="stray")
+                    self._configure_insane_enemy_spawn(unit, allow_chokepoint=(choke_count == 0))
+                    self._resolve_unit_interactions(unit, events)
+                    spawned_count += 1
+
+        return spawned_count
+
+    def _step_unit_on_field(
+        self,
+        unit: AIUnit,
+        field: list[int] | None,
+        *,
+        direct_grab: bool = False,
+    ) -> None:
         n = self.width
         cur_idx = unit.y * n + unit.x
         nbs = self._neighbors[cur_idx]
         if not nbs:
             return
         if field is not None and field[cur_idx] < _INF:
-            best_d = field[cur_idx]
+            cur_d = field[cur_idx]
+            best_d = cur_d
             best_nbs: list[int] = []
             for nb in nbs:
                 d = field[nb]
@@ -1464,7 +2013,71 @@ class GroundDefenseMatch:
                     best_nbs = [nb]
                 elif d == best_d:
                     best_nbs.append(nb)
-            chosen = best_nbs[0] if len(best_nbs) == 1 else (self.rng.choice(best_nbs) if best_nbs else self.rng.choice(nbs))
+
+            if self._insane_ai and unit.team == "ENEMY" and not direct_grab and best_nbs and best_d > 0:
+                # #3 Anti-clumping + Green-Tile Cover tie-breaking: prefer (same_team_occupancy, 0 if green_cover else 1);
+                # if all best_d tiles have >= 2 units, prefer an alternate tile with < 2 units within best_d + 1.
+                scored_best = [
+                    (nb, self._same_team_occupancy(nb, "ENEMY"), 0 if self._is_green_cover_idx(nb) else 1)
+                    for nb in best_nbs
+                ]
+                min_occ = min(occ for _, occ, _ in scored_best)
+                if min_occ >= 2:
+                    alt_tol = (
+                        2
+                        if (unit.role == "CAPTURER" and unit.level >= 3 and not unit.flanker and not unit.chokepoint_cutter)
+                        else 1
+                    )
+                    alt_cands = [
+                        (field[nb], occ, 0 if self._is_green_cover_idx(nb) else 1, nb)
+                        for nb in nbs
+                        if field[nb] <= best_d + alt_tol and (occ := self._same_team_occupancy(nb, "ENEMY")) < 2
+                    ]
+                    if alt_cands:
+                        min_key = min((c[0], c[1], c[2]) for c in alt_cands)
+                        pool = [c[3] for c in alt_cands if (c[0], c[1], c[2]) == min_key]
+                        chosen = pool[0] if len(pool) == 1 else self.rng.choice(pool)
+                    else:
+                        min_best_key = min((occ, g) for _, occ, g in scored_best)
+                        pool = [nb for nb, occ, g in scored_best if (occ, g) == min_best_key]
+                        chosen = pool[0] if len(pool) == 1 else self.rng.choice(pool)
+                else:
+                    min_best_key = min((occ, g) for _, occ, g in scored_best)
+                    pool = [nb for nb, occ, g in scored_best if (occ, g) == min_best_key]
+                    chosen = pool[0] if len(pool) == 1 else self.rng.choice(pool)
+
+                # #4 Laser-Line Dodge: Assassins & L3-L5 Attackers sidestep active player laser rays into green cover
+                # while avoiding 2-tile oscillation back to prev_idx unless strictly closer.
+                if (
+                    (unit.is_assassin or (unit.role == "ATTACKER" and unit.level >= 3))
+                    and chosen in self._laser_danger_tiles
+                ):
+                    prev_idx = unit.prev_y * n + unit.prev_x
+                    safe_cands = [
+                        (
+                            field[nb],
+                            1 if nb == prev_idx else 0,
+                            0 if self._is_green_cover_idx(nb) else 1,
+                            self._same_team_occupancy(nb, "ENEMY"),
+                            nb,
+                        )
+                        for nb in nbs
+                        if nb not in self._laser_danger_tiles and field[nb] <= cur_d + 1
+                    ]
+                    if safe_cands:
+                        min_key = min((c[0], c[1], c[2], c[3]) for c in safe_cands)
+                        safe_pool = [c[4] for c in safe_cands if (c[0], c[1], c[2], c[3]) == min_key]
+                        chosen = safe_pool[0] if len(safe_pool) == 1 else self.rng.choice(safe_pool)
+            elif direct_grab and best_nbs:
+                if len(best_nbs) > 1:
+                    ally_tiles = self.ally_tiles
+                    non_blue = [nb for nb in best_nbs if (nb % n, nb // n) not in ally_tiles]
+                    pool = non_blue or best_nbs
+                    chosen = pool[0] if len(pool) == 1 else self.rng.choice(pool)
+                else:
+                    chosen = best_nbs[0]
+            else:
+                chosen = best_nbs[0] if len(best_nbs) == 1 else (self.rng.choice(best_nbs) if best_nbs else self.rng.choice(nbs))
         else:
             chosen = self.rng.choice(nbs)
         unit.prev_x, unit.prev_y = unit.x, unit.y
@@ -1986,6 +2599,7 @@ class GroundDefenseMatch:
 
     def _tick_body(self, cur: float, prev_sim: float, dt: float) -> list[dict[str, Any]]:
         self._flanker_rebuilds_this_tick = 0
+        self._insane_heavy_rebuilt_this_tick = False
         events: list[dict[str, Any]] = []
         if not self._initial_units_spawned:
             self._spawn_initial_units(events)
@@ -2197,6 +2811,7 @@ class GroundDefenseMatch:
                         role=role,
                         source="poi",
                     )
+                    self._configure_insane_enemy_spawn(unit)
                     self._resolve_unit_interactions(unit, events)
                     poi_enemy_count += 1
 
@@ -2280,50 +2895,54 @@ class GroundDefenseMatch:
                             frontline.append(pos)
                             break
 
-                front_count = (to_spawn // 2 + (1 if (to_spawn % 2 == 1 and self.rng.random() < 0.5) else 0)) if frontline else 0
-                front_spots: list[tuple[int, int]] = []
-                if front_count > 0:
-                    frontline.sort(key=_morton_key)
-                    flen = len(frontline)
-                    base_idx = self.rng.randrange(flen)
-                    front_spots = [
-                        frontline[(base_idx + (i * flen) // front_count) % flen]
-                        for i in range(front_count)
-                    ]
-
-                rand_count = to_spawn - len(front_spots)
-                all_enemy_tiles = sorted(self.enemy_tiles)
-                if rand_count <= 0:
-                    rand_spots: list[tuple[int, int]] = []
-                elif len(all_enemy_tiles) >= rand_count:
-                    rand_spots = self.rng.sample(all_enemy_tiles, rand_count)
+                if self._insane_ai:
+                    spawned_count = self._spawn_insane_tactical_stray_batch(to_spawn, frontline, events)
+                    stray_enemy_count += spawned_count
                 else:
-                    rand_spots = [self.rng.choice(all_enemy_tiles) for _ in range(rand_count)]
+                    front_count = (to_spawn // 2 + (1 if (to_spawn % 2 == 1 and self.rng.random() < 0.5) else 0)) if frontline else 0
+                    front_spots: list[tuple[int, int]] = []
+                    if front_count > 0:
+                        frontline.sort(key=_morton_key)
+                        flen = len(frontline)
+                        base_idx = self.rng.randrange(flen)
+                        front_spots = [
+                            frontline[(base_idx + (i * flen) // front_count) % flen]
+                            for i in range(front_count)
+                        ]
 
-                spawned_count = 0
-                for sx, sy in front_spots:
-                    if self.finished:
-                        break
-                    unit = self._spawn_unit(team="ENEMY", x=sx, y=sy, level=1, role="CAPTURER", source="stray")
-                    self._resolve_unit_interactions(unit, events)
-                    stray_enemy_count += 1
-                    spawned_count += 1
-                for sx, sy in rand_spots:
-                    if self.finished:
-                        break
-                    unit = self._spawn_unit(
-                        team="ENEMY",
-                        x=sx,
-                        y=sy,
-                        level=1,
-                        role="CAPTURER",
-                        source="stray",
-                        flanker=True,
-                        target_poi_id=self._pick_flanker_target_poi_id(),
-                    )
-                    self._resolve_unit_interactions(unit, events)
-                    stray_enemy_count += 1
-                    spawned_count += 1
+                    rand_count = to_spawn - len(front_spots)
+                    all_enemy_tiles = sorted(self.enemy_tiles)
+                    if rand_count <= 0:
+                        rand_spots: list[tuple[int, int]] = []
+                    elif len(all_enemy_tiles) >= rand_count:
+                        rand_spots = self.rng.sample(all_enemy_tiles, rand_count)
+                    else:
+                        rand_spots = [self.rng.choice(all_enemy_tiles) for _ in range(rand_count)]
+
+                    spawned_count = 0
+                    for sx, sy in front_spots:
+                        if self.finished:
+                            break
+                        unit = self._spawn_unit(team="ENEMY", x=sx, y=sy, level=1, role="CAPTURER", source="stray")
+                        self._resolve_unit_interactions(unit, events)
+                        stray_enemy_count += 1
+                        spawned_count += 1
+                    for sx, sy in rand_spots:
+                        if self.finished:
+                            break
+                        unit = self._spawn_unit(
+                            team="ENEMY",
+                            x=sx,
+                            y=sy,
+                            level=1,
+                            role="CAPTURER",
+                            source="stray",
+                            flanker=True,
+                            target_poi_id=self._pick_flanker_target_poi_id(),
+                        )
+                        self._resolve_unit_interactions(unit, events)
+                        stray_enemy_count += 1
+                        spawned_count += 1
                 if spawned_count > 0:
                     self._last_stray_batch_count = spawned_count
                     events.append({"kind": "STRAY_BATCH_SPAWN", "count": spawned_count})
@@ -2359,6 +2978,8 @@ class GroundDefenseMatch:
                 self._spawn_red_coin()
 
         # 6. Refresh multi-source BFS flow fields & step active AI units in O(1) each with spatial indexing
+        if self._insane_ai:
+            self._rebuild_laser_danger_tiles()
         if self.units:
             self._refresh_flow_fields(dt)
             by_pos: dict[tuple[int, int], list[AIUnit]] = {}
@@ -2378,8 +2999,24 @@ class GroundDefenseMatch:
                             self._step_unit_on_field(unit, self._ff_ally_targets)
                         elif unit.is_assassin:
                             self._step_unit_on_field(unit, self._get_assassin_field(unit))
+                        elif self._insane_ai and unit.team == "ENEMY" and self._should_grab_nearby_poi(unit):
+                            self._step_unit_on_field(unit, self._ff_non_enemy_pois, direct_grab=True)
                         elif unit.role == "CAPTURER" and unit.flanker:
                             self._step_unit_on_field(unit, self._get_flanker_field(unit))
+                        elif self._insane_ai and unit.team == "ENEMY":
+                            if unit.role == "ATTACKER":
+                                field = (
+                                    self._get_assassin_field(unit)
+                                    if unit.target_player_id is not None
+                                    else (self._ff_living_players if self._ff_living_players is not None else self._ff_non_enemy_pois)
+                                )
+                            elif unit.level >= 3:
+                                field = self._get_heavy_capturer_field() or self._ff_non_enemy_pois
+                            elif unit.chokepoint_cutter:
+                                field = self._get_chokepoint_field() or self._get_split_capturer_field(unit)
+                            else:
+                                field = self._get_split_capturer_field(unit)
+                            self._step_unit_on_field(unit, field)
                         else:
                             if unit.role == "ATTACKER":
                                 field = self._ff_living_players if self._ff_living_players is not None else self._ff_non_enemy_pois

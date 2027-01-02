@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MAZE BATTLE // WEB CLIENT v1.4.8</title>
+  <title>MAZE BATTLE // WEB CLIENT v1.5.0</title>
   <style>
     @font-face {
       font-family: "Silkscreen";
@@ -583,6 +583,102 @@
       border: 2px solid var(--text-success);
       color: var(--text-success);
       padding: 4px 9px;
+    }
+
+    .toggle-btn.is-diff-easy {
+      border: 2px solid #22c55e;
+      background: #0f2a1d;
+      color: #86efac;
+      padding: 4px 9px;
+    }
+
+    .toggle-btn.is-diff-medium {
+      border: 2px solid #facc15;
+      background: #2a240e;
+      color: #fde047;
+      padding: 4px 9px;
+    }
+
+    .toggle-btn.is-diff-hard {
+      border: 2px solid #ef4444;
+      background: #2c1215;
+      color: #fca5a5;
+      padding: 4px 9px;
+    }
+
+    .toggle-btn.is-diff-insane {
+      border: 2px solid #a855f7;
+      background: #241236;
+      color: #d8b4fe;
+      padding: 4px 9px;
+    }
+
+    .gd-diff-third-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: stretch;
+    }
+
+    .gd-diff-third-wrap .gd-diff-third-btn {
+      padding-left: 14px;
+      padding-right: 14px;
+    }
+
+    .gd-diff-corner-btn {
+      position: absolute;
+      top: -1px;
+      right: -1px;
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      line-height: 1;
+      font-weight: 700;
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 2;
+      border: 1px solid #94a3b8;
+      transition: opacity 0.1s linear, background-color 0.08s linear, border-color 0.08s linear, color 0.08s linear;
+    }
+
+    .gd-diff-corner-btn.is-insane-plus {
+      border-color: #94a3b8;
+      background: #0c0d10;
+      color: #cbd5e1;
+    }
+
+    .gd-diff-corner-btn.is-insane-plus:hover:not(:disabled) {
+      background: #1c212a;
+      border-color: #cbd5e1;
+      color: #f8fafc;
+    }
+
+    .gd-diff-corner-btn.is-insane-gold {
+      border-color: #facc15;
+      background: #2b2108;
+      color: #fde047;
+    }
+
+    .gd-diff-corner-btn.is-insane-gold:hover:not(:disabled) {
+      background: #3d2f0c;
+      border-color: #fde047;
+      color: #fef08a;
+    }
+
+    .gd-diff-third-wrap.is-host:hover .gd-diff-corner-btn:not(:disabled) {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    @media (hover: none), (pointer: coarse) {
+      .gd-diff-third-wrap.is-host.is-third-active .gd-diff-corner-btn:not(:disabled) {
+        opacity: 0.92;
+        pointer-events: auto;
+      }
     }
 
     .gamemode-grid {
@@ -2172,7 +2268,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.4.8</div>
+    <div class="topbar-title" id="topbar-title">MAZE BATTLE // WEB CLIENT v1.5.0</div>
     <div class="topbar-right">
       <div class="dev-badge hidden" id="dev-badge">[ DEV MODE UNLOCKED ]</div>
       <button type="button" class="btn btn-sm btn-accent hidden" id="btn-gd-tutorial" aria-label="Replay Ground Defense Tutorial" title="Ground Defense Guide">[ HOW TO PLAY ]</button>
@@ -2186,7 +2282,7 @@
     <section id="screen-title" class="title-wrap" aria-label="Connect to Maze Battle">
       <div class="hero-head">
         <h1>=== [ MAZE BATTLE ] ===</h1>
-        <p class="hero-sub">WEB CLIENT v1.4.8 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
+        <p class="hero-sub">WEB CLIENT v1.5.0 // UP TO 9 PLAYERS // CLOUDFLARE RELAY</p>
       </div>
 
       <div class="panel">
@@ -2513,9 +2609,9 @@
     "use strict";
 
     // ------------------------------------------------------------------
-    // Protocol Constants & Codec (exact parity with protocol.py v1.4.8)
+    // Protocol Constants & Codec (exact parity with protocol.py v1.5.0)
     // ------------------------------------------------------------------
-    const APP_VERSION = "v1.4.8";
+    const APP_VERSION = "v1.5.0";
     const PROTOCOL_VERSION = 1;
     const DEFAULT_RELAY_URL = "wss://maze-battle-relay.idkhowmanymailsivemade.workers.dev";
     const MB2_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -2580,8 +2676,10 @@
     const GD_DIFF_EASY = "EASY";
     const GD_DIFF_MEDIUM = "MEDIUM";
     const GD_DIFF_HARD = "HARD";
-    const GD_DIFF_MAX_LIVES = { EASY: 3, MEDIUM: 2, HARD: 1 };
-    const GD_PULSE_SPEED_BY_DIFF = { EASY: 3.0, MEDIUM: 4.0, HARD: 5.0 };
+    const GD_DIFF_INSANE = "INSANE";
+    const VALID_GD_DIFFICULTIES = new Set([GD_DIFF_EASY, GD_DIFF_MEDIUM, GD_DIFF_HARD, GD_DIFF_INSANE]);
+    const GD_DIFF_MAX_LIVES = { EASY: 3, MEDIUM: 2, HARD: 1, INSANE: 1 };
+    const GD_PULSE_SPEED_BY_DIFF = { EASY: 3.0, MEDIUM: 4.0, HARD: 5.0, INSANE: 5.0 };
     const GD_UNIT_KIND_NORMAL = 0;
     const GD_UNIT_KIND_ASSASSIN = 1;
     const GD_ASSASSIN_FILL = "#22c55e";
@@ -5096,6 +5194,8 @@
       if (next.gamemode === MODE_GROUND && Number(next.grid_size) < GD_MIN_GRID) {
         next.grid_size = GD_MIN_GRID;
       }
+      const rawDiff = String(next.gd_difficulty || GD_DIFF_MEDIUM).toUpperCase();
+      next.gd_difficulty = VALID_GD_DIFFICULTIES.has(rawDiff) ? rawDiff : GD_DIFF_MEDIUM;
       const presetKey = String(next.gd_neutral_preset || GD_NEUTRAL_NORMAL).toUpperCase();
       next.gd_neutral_preset = GD_NEUTRAL_BASE_BY_PRESET[presetKey] ? presetKey : GD_NEUTRAL_NORMAL;
       if (!("gd_neutral_pois" in patch) && (next.gamemode === MODE_GROUND || "grid_size" in patch || "gd_neutral_preset" in patch)) {
@@ -5307,19 +5407,89 @@
             s.density_mode,
             (val) => sendLobbySettingsUpdate({ density_mode: val })
           );
-          appendToggleRow(
-            "DIFFICULTY",
-            [
-              { key: "easy", label: "[ EASY ]", val: GD_DIFF_EASY },
-              { key: "med", label: "[ MEDIUM ]", val: GD_DIFF_MEDIUM },
-              { key: "hard", label: "[ HARD ]", val: GD_DIFF_HARD },
-            ],
-            String(s.gd_difficulty || GD_DIFF_MEDIUM),
-            (val) => sendLobbySettingsUpdate({ gd_difficulty: val })
-          );
         } else {
           appendTextRow("WALL DENSITY", densityText);
-          appendTextRow("DIFFICULTY", String(s.gd_difficulty || GD_DIFF_MEDIUM));
+        }
+
+        // 3-Button Ground Defense Difficulty Row (EASY / MEDIUM / HARD↔INSANE with host hover corner +/- toggle)
+        {
+          const rawDiff = String(s.gd_difficulty || GD_DIFF_MEDIUM).toUpperCase();
+          const curDiff = VALID_GD_DIFFICULTIES.has(rawDiff) ? rawDiff : GD_DIFF_MEDIUM;
+          const isInsane = curDiff === GD_DIFF_INSANE;
+          const isThirdActive = curDiff === GD_DIFF_HARD || isInsane;
+
+          const diffRow = document.createElement("div");
+          diffRow.className = "setting-row";
+          const kEl = document.createElement("span");
+          kEl.className = "setting-key";
+          kEl.textContent = "DIFFICULTY:";
+          const ctrl = document.createElement("div");
+          ctrl.className = "setting-controls";
+
+          const makeDiffBtn = (id, label, val, activeCls) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.id = id;
+            const active = curDiff === val;
+            b.className = `toggle-btn${active ? ` ${activeCls}` : ""}`;
+            b.textContent = label;
+            b.setAttribute("aria-pressed", String(active));
+            b.setAttribute("data-diff", val);
+            b.disabled = !state.isHost;
+            if (state.isHost) {
+              b.addEventListener("click", () => {
+                sfx.play("button");
+                sendLobbySettingsUpdate({ gd_difficulty: val });
+              });
+            }
+            return b;
+          };
+
+          ctrl.appendChild(makeDiffBtn("btn-gd-diff-easy", "[ EASY ]", GD_DIFF_EASY, "is-diff-easy"));
+          ctrl.appendChild(makeDiffBtn("btn-gd-diff-med", "[ MEDIUM ]", GD_DIFF_MEDIUM, "is-diff-medium"));
+
+          const thirdWrap = document.createElement("div");
+          thirdWrap.className = `gd-diff-third-wrap${state.isHost ? " is-host" : ""}${isThirdActive ? " is-third-active" : ""}`;
+          thirdWrap.id = "gd-diff-third-wrap";
+
+          const thirdBtn = document.createElement("button");
+          thirdBtn.type = "button";
+          thirdBtn.id = "btn-gd-diff-hard";
+          thirdBtn.className = `toggle-btn gd-diff-third-btn${isInsane ? " is-diff-insane" : (curDiff === GD_DIFF_HARD ? " is-diff-hard" : "")}`;
+          thirdBtn.textContent = isInsane ? "[ INSANE ]" : "[ HARD ]";
+          thirdBtn.setAttribute("aria-pressed", String(isThirdActive));
+          thirdBtn.setAttribute("data-diff", isInsane ? GD_DIFF_INSANE : GD_DIFF_HARD);
+          thirdBtn.disabled = !state.isHost;
+          if (state.isHost) {
+            thirdBtn.addEventListener("click", () => {
+              if (curDiff === GD_DIFF_INSANE) return;
+              sfx.play("button");
+              sendLobbySettingsUpdate({ gd_difficulty: GD_DIFF_HARD });
+            });
+          }
+
+          const cornerBtn = document.createElement("button");
+          cornerBtn.type = "button";
+          cornerBtn.id = "btn-gd-diff-corner";
+          cornerBtn.className = `gd-diff-corner-btn ${isInsane ? "is-insane-gold" : "is-insane-plus"}${!state.isHost ? " hidden" : ""}`;
+          cornerBtn.textContent = "+";
+          cornerBtn.setAttribute("aria-label", isInsane ? "Switch back to Hard difficulty" : "Enable Insane difficulty");
+          cornerBtn.title = isInsane ? "Back to HARD" : "Unlock INSANE";
+          cornerBtn.disabled = !state.isHost;
+          if (state.isHost) {
+            cornerBtn.addEventListener("click", (e) => {
+              if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+              sfx.play("button");
+              sendLobbySettingsUpdate({ gd_difficulty: isInsane ? GD_DIFF_HARD : GD_DIFF_INSANE });
+            });
+          }
+
+          thirdWrap.appendChild(thirdBtn);
+          thirdWrap.appendChild(cornerBtn);
+          ctrl.appendChild(thirdWrap);
+          diffRow.appendChild(kEl);
+          diffRow.appendChild(ctrl);
+          el.lobbySettings.appendChild(diffRow);
         }
         appendToggleRow(
           "NEUTRAL FLAGS",
@@ -5448,7 +5618,8 @@
 
       if (state.gamemode === MODE_GROUND && pkt.gd_init && typeof pkt.gd_init === "object") {
         const gdi = pkt.gd_init;
-        state.gdDifficulty = String(gdi.difficulty || GD_DIFF_MEDIUM);
+        const initDiff = String(gdi.difficulty || GD_DIFF_MEDIUM).toUpperCase();
+        state.gdDifficulty = VALID_GD_DIFFICULTIES.has(initDiff) ? initDiff : GD_DIFF_MEDIUM;
         state.gdPois = Array.isArray(gdi.pois) ? gdi.pois : [];
         if (Array.isArray(gdi.ally_tiles)) {
           for (const pt of gdi.ally_tiles) {

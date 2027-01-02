@@ -978,7 +978,8 @@ class WebClientTests(unittest.TestCase):
         self.assertEqual(res["upAimCount"], 1, "Repeated/duplicate AIM must send only once")
         self.assertEqual(res["downAimCount"], 1)
 
-    def test_v1_4_8_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+    def test_v1_5_0_version_and_rolling_swell_afterglow_pulse_hidden_in_pois(self) -> None:
+        self.assertNotIn("v1.4.8", self.html, "Stale v1.4.8 string still present in docs/index.html")
         self.assertNotIn("v1.4.7", self.html, "Stale v1.4.7 string still present in docs/index.html")
         self.assertNotIn("v1.4.6", self.html, "Stale v1.4.6 string still present in docs/index.html")
         self.assertNotIn("v1.4.5", self.html, "Stale v1.4.5 string still present in docs/index.html")
@@ -994,9 +995,9 @@ class WebClientTests(unittest.TestCase):
         self.assertNotIn("v1.3.5", self.html, "Stale v1.3.5 string still present in docs/index.html")
         self.assertNotIn("v1.3.2", self.html, "Stale v1.3.2 string still present in docs/index.html")
         self.assertNotIn("v1.2.0", self.html, "Stale v1.2.0 string still present in docs/index.html")
-        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.4.8</title>", self.html)
-        self.assertIn("WEB CLIENT v1.4.8", self.html)
-        self.assertIn("WEB CLIENT v1.4.8 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
+        self.assertIn("<title>MAZE BATTLE // WEB CLIENT v1.5.0</title>", self.html)
+        self.assertIn("WEB CLIENT v1.5.0", self.html)
+        self.assertIn("WEB CLIENT v1.5.0 // UP TO 9 PLAYERS // CLOUDFLARE RELAY", self.html)
         self.assertIn('placeholder="MB2-XXXXXX"', self.html)
 
         res = _run_node_eval(
@@ -1095,8 +1096,8 @@ class WebClientTests(unittest.TestCase):
             };
             """,
         )
-        self.assertEqual(res["appVersion"], "v1.4.8")
-        self.assertEqual(res["pulseSpeeds"], {"EASY": 3.0, "MEDIUM": 4.0, "HARD": 5.0})
+        self.assertEqual(res["appVersion"], "v1.5.0")
+        self.assertEqual(res["pulseSpeeds"], {"EASY": 3.0, "MEDIUM": 4.0, "HARD": 5.0, "INSANE": 5.0})
         self.assertEqual(res["hiddenAtCenter"], 0)
         self.assertGreaterEqual(res["outsideCount"], 2, "Rolling afterglow should illuminate multiple trailing tiles")
         self.assertGreater(res["maxSwellRatio"], 1.04, "Active wave head should swell up toward 1.12x")
@@ -6102,6 +6103,204 @@ class WebClientTests(unittest.TestCase):
         self.assertRegex(self.html, r"\.gd-coins-row\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*1fr\s+1fr;")
         self.assertRegex(self.html, r"\.gd-coin-col\s*\{[^}]*flex-direction:\s*column;[^}]*gap:\s*6px;")
         self.assertRegex(self.html, r"\.gd-coin-col\s+canvas\s*\{[^}]*display:\s*block;")
+
+    def test_gd_insane_difficulty_colors_and_hover_corner_toggle(self) -> None:
+        res = _run_node_eval(
+            self.html,
+            """
+            const findById = (root, id) => {
+              if (!root) return null;
+              if (root.id === id) return root;
+              for (const c of (root.children || [])) {
+                const hit = findById(c, id);
+                if (hit) return hit;
+              }
+              return null;
+            };
+
+            // 1. Constants parity
+            const constCheck = {
+              insaneConst: GD_DIFF_INSANE,
+              validHasInsane: VALID_GD_DIFFICULTIES.has("INSANE"),
+              pulseInsane: GD_PULSE_SPEED_BY_DIFF.INSANE,
+              livesInsane: GD_DIFF_MAX_LIVES.INSANE,
+            };
+
+            // 2. Host Lobby starting on EASY -> per-difficulty color class is-diff-easy; 3rd button is [ HARD ] with '+' corner toggle
+            handleServerPacket({ type: "WELCOME", player_id: "p1", is_host: true, room_code: "MB2-INS123" });
+            applyLobbyState({
+              type: "LOBBY_STATE",
+              room_code: "MB2-INS123",
+              players: [{ player_id: "p1", username: "Host", slot: 0, is_host: true }],
+              settings: { ...defaultSettings(), gamemode: MODE_GROUND, gd_difficulty: "EASY" },
+              dev_mode: false,
+            });
+            const easyBtn1 = findById(el.lobbySettings, "btn-gd-diff-easy");
+            const medBtn1 = findById(el.lobbySettings, "btn-gd-diff-med");
+            const hardBtn1 = findById(el.lobbySettings, "btn-gd-diff-hard");
+            const wrap1 = findById(el.lobbySettings, "gd-diff-third-wrap");
+            const corner1 = findById(el.lobbySettings, "btn-gd-diff-corner");
+            const easyState = {
+              easyCls: easyBtn1.className,
+              medCls: medBtn1.className,
+              hardCls: hardBtn1.className,
+              hardTxt: hardBtn1.textContent,
+              wrapCls: wrap1.className,
+              cornerTxt: corner1.textContent,
+              cornerCls: corner1.className,
+              cornerDisabled: corner1.disabled,
+              cornerHidden: corner1.classList.contains("hidden"),
+            };
+
+            // 3. Clicking main body of 3rd button from EASY -> selects HARD (never enters INSANE directly!)
+            sentPackets.length = 0;
+            hardBtn1.click();
+            const afterHardClickDiff = state.lobbySettings.gd_difficulty;
+            const hardPkt = sentPackets.find((p) => p.type === "UPDATE_SETTINGS");
+            const hardBtn2 = findById(el.lobbySettings, "btn-gd-diff-hard");
+            const corner2 = findById(el.lobbySettings, "btn-gd-diff-corner");
+            const hardState = {
+              hardCls: hardBtn2.className,
+              hardTxt: hardBtn2.textContent,
+              cornerTxt: corner2.textContent,
+              cornerCls: corner2.className,
+            };
+
+            // 4. Clicking '+' corner button calls stopPropagation() and switches cleanly to INSANE (purple) with golden '+' toggle!
+            sentPackets.length = 0;
+            let stopPropCalled = false;
+            for (const fn of (corner2.listeners.click || [])) {
+              fn({ preventDefault() {}, stopPropagation() { stopPropCalled = true; } });
+            }
+            const afterPlusDiff = state.lobbySettings.gd_difficulty;
+            const insanePkt = sentPackets.find((p) => p.type === "UPDATE_SETTINGS");
+            const hardBtn3 = findById(el.lobbySettings, "btn-gd-diff-hard");
+            const corner3 = findById(el.lobbySettings, "btn-gd-diff-corner");
+            const insaneState = {
+              hardCls: hardBtn3.className,
+              hardTxt: hardBtn3.textContent,
+              cornerTxt: corner3.textContent,
+              cornerCls: corner3.className,
+            };
+
+            // 5. Clicking golden '+' corner button calls stopPropagation() and returns cleanly to HARD (red)
+            sentPackets.length = 0;
+            let backStopProp = false;
+            for (const fn of (corner3.listeners.click || [])) {
+              fn({ preventDefault() {}, stopPropagation() { backStopProp = true; } });
+            }
+            const afterBackDiff = state.lobbySettings.gd_difficulty;
+            const backHardPkt = sentPackets.find((p) => p.type === "UPDATE_SETTINGS");
+
+            // 6. From INSANE, clicking MEDIUM switches cleanly to MEDIUM (yellow)
+            sendLobbySettingsUpdate({ gd_difficulty: "INSANE" });
+            const medBtn4 = findById(el.lobbySettings, "btn-gd-diff-med");
+            medBtn4.click();
+            const afterMedDiff = state.lobbySettings.gd_difficulty;
+            const medBtn5 = findById(el.lobbySettings, "btn-gd-diff-med");
+            const medClsActive = medBtn5.className;
+
+            // 7. Guest view when host selected INSANE: sees [ INSANE ] in purple, buttons disabled, corner '+' hidden & disabled, no is-host class!
+            handleServerPacket({ type: "WELCOME", player_id: "p2", is_host: false, room_code: "MB2-INS123" });
+            applyLobbyState({
+              type: "LOBBY_STATE",
+              room_code: "MB2-INS123",
+              players: [
+                { player_id: "p1", username: "Host", slot: 0, is_host: true },
+                { player_id: "p2", username: "Guest", slot: 1, is_host: false },
+              ],
+              settings: { ...defaultSettings(), gamemode: MODE_GROUND, gd_difficulty: "INSANE" },
+              dev_mode: false,
+            });
+            const guestWrap = findById(el.lobbySettings, "gd-diff-third-wrap");
+            const guestHard = findById(el.lobbySettings, "btn-gd-diff-hard");
+            const guestCorner = findById(el.lobbySettings, "btn-gd-diff-corner");
+            const guestInsaneState = {
+              wrapCls: guestWrap.className,
+              hardTxt: guestHard.textContent,
+              hardCls: guestHard.className,
+              hardDisabled: guestHard.disabled,
+              cornerTxt: guestCorner.textContent,
+              cornerDisabled: guestCorner.disabled,
+              cornerHidden: guestCorner.classList.contains("hidden"),
+            };
+
+            return {
+              constCheck,
+              easyState,
+              afterHardClickDiff,
+              hardPktDiff: hardPkt ? hardPkt.settings.gd_difficulty : null,
+              hardState,
+              stopPropCalled,
+              afterPlusDiff,
+              insanePktDiff: insanePkt ? insanePkt.settings.gd_difficulty : null,
+              insaneState,
+              backStopProp,
+              afterBackDiff,
+              backHardPktDiff: backHardPkt ? backHardPkt.settings.gd_difficulty : null,
+              afterMedDiff,
+              medClsActive,
+              guestInsaneState,
+            };
+            """,
+        )
+        self.assertEqual(res["constCheck"], {
+            "insaneConst": "INSANE",
+            "validHasInsane": True,
+            "pulseInsane": 5.0,
+            "livesInsane": 1,
+        })
+        self.assertIn("is-diff-easy", res["easyState"]["easyCls"])
+        self.assertNotIn("is-diff-", res["easyState"]["medCls"])
+        self.assertNotIn("is-diff-", res["easyState"]["hardCls"])
+        self.assertIn("is-host", res["easyState"]["wrapCls"])
+        self.assertEqual(res["easyState"]["hardTxt"], "[ HARD ]")
+        self.assertEqual(res["easyState"]["cornerTxt"], "+")
+        self.assertIn("is-insane-plus", res["easyState"]["cornerCls"])
+        self.assertFalse(res["easyState"]["cornerDisabled"])
+        self.assertFalse(res["easyState"]["cornerHidden"])
+
+        self.assertEqual(res["afterHardClickDiff"], "HARD")
+        self.assertEqual(res["hardPktDiff"], "HARD")
+        self.assertIn("is-diff-hard", res["hardState"]["hardCls"])
+        self.assertEqual(res["hardState"]["hardTxt"], "[ HARD ]")
+        self.assertEqual(res["hardState"]["cornerTxt"], "+")
+        self.assertIn("is-insane-plus", res["hardState"]["cornerCls"])
+
+        self.assertTrue(res["stopPropCalled"])
+        self.assertEqual(res["afterPlusDiff"], "INSANE")
+        self.assertEqual(res["insanePktDiff"], "INSANE")
+        self.assertIn("is-diff-insane", res["insaneState"]["hardCls"])
+        self.assertEqual(res["insaneState"]["hardTxt"], "[ INSANE ]")
+        self.assertEqual(res["insaneState"]["cornerTxt"], "+")
+        self.assertIn("is-insane-gold", res["insaneState"]["cornerCls"])
+
+        self.assertTrue(res["backStopProp"])
+        self.assertEqual(res["afterBackDiff"], "HARD")
+        self.assertEqual(res["backHardPktDiff"], "HARD")
+
+        self.assertEqual(res["afterMedDiff"], "MEDIUM")
+        self.assertIn("is-diff-medium", res["medClsActive"])
+
+        self.assertNotIn("is-host", res["guestInsaneState"]["wrapCls"])
+        self.assertEqual(res["guestInsaneState"]["hardTxt"], "[ INSANE ]")
+        self.assertIn("is-diff-insane", res["guestInsaneState"]["hardCls"])
+        self.assertTrue(res["guestInsaneState"]["hardDisabled"])
+        self.assertEqual(res["guestInsaneState"]["cornerTxt"], "+")
+        self.assertTrue(res["guestInsaneState"]["cornerDisabled"])
+        self.assertTrue(res["guestInsaneState"]["cornerHidden"])
+
+        # Exact per-difficulty CSS palette checks + hover-only desktop rule (no :focus-within) + grey/golden '+' styles
+        self.assertRegex(self.html, r"\.toggle-btn\.is-diff-easy\s*\{[^}]*#22c55e[^}]*#0f2a1d[^}]*#86efac")
+        self.assertRegex(self.html, r"\.toggle-btn\.is-diff-medium\s*\{[^}]*#facc15[^}]*#2a240e[^}]*#fde047")
+        self.assertRegex(self.html, r"\.toggle-btn\.is-diff-hard\s*\{[^}]*#ef4444[^}]*#2c1215[^}]*#fca5a5")
+        self.assertRegex(self.html, r"\.toggle-btn\.is-diff-insane\s*\{[^}]*#a855f7[^}]*#241236[^}]*#d8b4fe")
+        self.assertRegex(self.html, r"\.gd-diff-corner-btn\.is-insane-plus\s*\{[^}]*#94a3b8[^}]*#0c0d10[^}]*#cbd5e1")
+        self.assertRegex(self.html, r"\.gd-diff-corner-btn\.is-insane-gold\s*\{[^}]*#facc15[^}]*#2b2108[^}]*#fde047")
+        self.assertIn(".gd-diff-third-wrap.is-host:hover .gd-diff-corner-btn", self.html)
+        self.assertNotIn("focus-within .gd-diff-corner-btn", self.html)
+        self.assertNotIn("is-hard-minus", self.html)
+        self.assertIn("@media (hover: none), (pointer: coarse)", self.html)
 
 
 if __name__ == "__main__":

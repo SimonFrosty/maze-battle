@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.5.0] - 2027-01-02
+
+### Added
+- **Ground Defense `INSANE` Difficulty & Tactical Enemy AI (`protocol.py`, `ground_defense_engine.py`, `ui_app.py`, `ui_gd_render.py`, `docs/index.html`):**
+  - Added purple **`INSANE`** difficulty (`GD_DIFF_INSANE`) matching `HARD` numeric stats, lives (`1`), pulse speed (`5.0` tiles/s), and map generation while unlocking a full suite of `INSANE`-only tactical Enemy AI upgrades (leaving `EASY`, `MEDIUM`, and `HARD` behaviour untouched, with `0` extra wire bytes):
+    1. **Supply-Line Chokepoint Cutting:** `30%` of non-flanker L1–L2 Capturers target high-impact Ally blue supply bridges (`>= 3` downstream tiles) detected via cached single-pass iterative Tarjan articulation-point scanning rooted at all Ally POIs.
+    2. **Green-Cover & Blue-Avoidance Heavy Capturers (`L3–L5`):** Shared multi-source packed-heap Dijkstra (`2` green cover / `3` exposed dark floor / `10` Ally blue tiles) so high-level Capturers hug infected corridors and detour around blue territory, paired with `O(1)` green-cover tie-breaking for all `INSANE` units.
+    3. **Target-Splitting & Anti-Clumping:** Round-robin player splitting for Attackers and per-POI static-BFS splitting for Capturers, plus `_units_by_pos` lane spreading (`< 2` same-team units within `+1` / `+2` detour) instead of single-file clumping.
+    4. **Laser-Line Dodge (Assassins & `L3–L5` Attackers):** Per-tick unobstructed 8-tile player `aim_dir` danger set with `prev_pos` anti-oscillation and green-cover dodge preference.
+    5. **Opportunistic Nearby Undefended Flag Grab:** Any non-Assassin `INSANE` Enemy within `4` real maze steps of an Ally/Neutral `3×3` flag core (`5` for `5×5` center HQ) immediately dives onto the flag (preferring non-blue doorways) whenever `blue_steps < unit.level`.
+    6. **Dynamic Situation-Aware Tactical Stray Batches (`100% CAPTURER`):** Scales dynamically between **Weak-Point Strikers** (hitting `2–4` weakest POIs simultaneously from quiet low-player-activity green pockets `6–18` steps away), **Chokepoint Cutters** (staged `<= 14` steps from Ally bridges), and **Quiet-Frontline Capturers** (Morton-spread focusing on unwatched fronts).
+- **Per-Difficulty Theme Colors & Hover `+` Corner Toggle (`ui_app.py`, `docs/index.html`):**
+  - Selected Lobby difficulty buttons now highlight in distinct colors on both Desktop and Web: **`EASY`** (green), **`MEDIUM`** (yellow), **`HARD`** (red), and **`INSANE`** (purple).
+  - Hovering the 3rd difficulty button as host reveals a compact top-right **`+`** corner toggle (neutral grey on `HARD`, golden **`+`** on `INSANE`) to switch between `HARD` and `INSANE` (hidden immediately when mouse leaves; touch-device fallback on Web).
+
 ## [1.4.8] - 2027-01-02
 
 ### Added

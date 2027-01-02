@@ -50,6 +50,38 @@ RANK_SILVER = (192, 202, 216)
 RANK_BRONZE = (234, 136, 58)
 DIM_TILE_WEIGHT = 0.42
 
+GD_DIFFICULTY_THEMES: dict[str, dict[str, tuple[int, int, int]]] = {
+    protocol.GD_DIFF_EASY: {
+        "border": (34, 197, 94),
+        "fill": (15, 42, 29),
+        "text": (134, 239, 172),
+    },
+    protocol.GD_DIFF_MEDIUM: {
+        "border": (250, 204, 21),
+        "fill": (42, 36, 14),
+        "text": (253, 224, 71),
+    },
+    protocol.GD_DIFF_HARD: {
+        "border": (239, 68, 68),
+        "fill": (44, 18, 21),
+        "text": (252, 165, 165),
+    },
+    protocol.GD_DIFF_INSANE: {
+        "border": (168, 85, 247),
+        "fill": (36, 18, 54),
+        "text": (216, 180, 254),
+    },
+}
+
+
+def gd_difficulty_theme(diff: str) -> dict[str, tuple[int, int, int]]:
+    """Return clamped (border, fill, text) RGB theme colors for a Ground Defense difficulty."""
+    raw = GD_DIFFICULTY_THEMES.get(str(diff or "").upper(), GD_DIFFICULTY_THEMES[protocol.GD_DIFF_MEDIUM])
+    return {
+        k: (_clamp_u8(v[0]), _clamp_u8(v[1]), _clamp_u8(v[2]))
+        for k, v in raw.items()
+    }
+
 _GAMEMODE_CIDS = {
     protocol.MODE_TILES: "set_gm_tiles",
     protocol.MODE_ESCAPE: "set_gm_escape",
@@ -4250,31 +4282,41 @@ class MazeBattleApp:
         selected: bool = False,
         accent: tuple[int, int, int] | None = None,
         font_size: int = 16,
+        selected_fill: tuple[int, int, int] | None = None,
+        selected_text: tuple[int, int, int] | None = None,
+        show_selected_carets: bool = False,
     ) -> None:
         self.controls.append(UIControl(cid=cid, rect=rect, kind="button", enabled=enabled, on_activate=on_click))
         hovered = enabled and rect.collidepoint(self.mouse_pos)
         focused = self.focused_id == cid and enabled
 
-        bg = BG_ACTIVE if selected else (BG_HOVER if (hovered or focused) else BG_INPUT)
-        if not enabled:
-            border = accent if accent in (TEXT_WARN, TEXT_ERROR) else BORDER_DIM
-            fg = accent if accent in (TEXT_WARN, TEXT_ERROR) else BORDER_DIM
-        elif focused:
-            border = BORDER_FOCUS
-            fg = TEXT_PRIMARY
-        elif selected:
-            border = accent or TEXT_ACCENT
-            fg = accent or TEXT_ACCENT
-        elif hovered:
-            border = BORDER_BRIGHT
-            fg = accent or TEXT_PRIMARY
+        if selected and selected_fill is not None:
+            bg = (_clamp_u8(selected_fill[0]), _clamp_u8(selected_fill[1]), _clamp_u8(selected_fill[2]))
+            b_src = accent or TEXT_ACCENT
+            border = (_clamp_u8(b_src[0]), _clamp_u8(b_src[1]), _clamp_u8(b_src[2]))
+            t_src = selected_text or accent or TEXT_PRIMARY
+            fg = (_clamp_u8(t_src[0]), _clamp_u8(t_src[1]), _clamp_u8(t_src[2]))
         else:
-            border = accent or BORDER_DEFAULT
-            fg = accent or TEXT_PRIMARY
+            bg = BG_ACTIVE if selected else (BG_HOVER if (hovered or focused) else BG_INPUT)
+            if not enabled:
+                border = accent if accent in (TEXT_WARN, TEXT_ERROR) else BORDER_DIM
+                fg = accent if accent in (TEXT_WARN, TEXT_ERROR) else BORDER_DIM
+            elif focused:
+                border = BORDER_FOCUS
+                fg = TEXT_PRIMARY
+            elif selected:
+                border = accent or TEXT_ACCENT
+                fg = accent or TEXT_ACCENT
+            elif hovered:
+                border = BORDER_BRIGHT
+                fg = accent or TEXT_PRIMARY
+            else:
+                border = accent or BORDER_DEFAULT
+                fg = accent or TEXT_PRIMARY
 
         pygame.draw.rect(self.surface, bg, rect)
         pygame.draw.rect(self.surface, border, rect, 2 if (focused or selected) else 1)
-        text = f"> {label} <" if focused else label
+        text = f"> {label} <" if (focused or (selected and show_selected_carets)) else label
         self._draw_text(text, rect.centerx, rect.centery, size=font_size, color=fg, bold=False, align="midcenter", max_width=max(24, rect.width - 10))
 
     def _add_input(
@@ -5237,6 +5279,9 @@ class MazeBattleApp:
             selected: bool = False,
             accent: tuple[int, int, int] | None = None,
             font_size: int = 13,
+            selected_fill: tuple[int, int, int] | None = None,
+            selected_text: tuple[int, int, int] | None = None,
+            show_selected_carets: bool = False,
         ) -> None:
             if not btn_rect.colliderect(clip_rect):
                 return
@@ -5252,6 +5297,9 @@ class MazeBattleApp:
                 selected=selected,
                 accent=accent,
                 font_size=font_size,
+                selected_fill=selected_fill,
+                selected_text=selected_text,
+                show_selected_carets=show_selected_carets,
             )
             # Clip interactive hit-rect to scroll viewport so scrolled-out edges never intercept clicks
             self.controls[-1].rect = hit_rect
@@ -5373,24 +5421,85 @@ class MazeBattleApp:
             else:
                 # Ground Defense: Difficulty row first (no Match Timer or Fruit Waves)
                 if gm == protocol.MODE_GROUND:
-                    gd_diff = str(s.get("gd_difficulty", protocol.GD_DIFF_MEDIUM))
+                    gd_diff = str(s.get("gd_difficulty", protocol.GD_DIFF_MEDIUM)).upper()
+                    is_insane = gd_diff == protocol.GD_DIFF_INSANE
                     self._draw_text("DIFFICULTY:", x0, y + ctrl_h // 2, size=13, color=TEXT_MUTED, bold=False, align="midleft")
                     df_w = (avail_w - 12) // 3
-                    for idx_d, (d_id, d_cid, d_acc) in enumerate((
-                        (protocol.GD_DIFF_EASY, "set_gd_diff_easy", TEXT_SUCCESS),
-                        (protocol.GD_DIFF_MEDIUM, "set_gd_diff_medium", TEXT_WARN),
-                        (protocol.GD_DIFF_HARD, "set_gd_diff_hard", TEXT_ERROR),
+                    for idx_d, (d_id, d_cid) in enumerate((
+                        (protocol.GD_DIFF_EASY, "set_gd_diff_easy"),
+                        (protocol.GD_DIFF_MEDIUM, "set_gd_diff_medium"),
                     )):
+                        d_sel = gd_diff == d_id
+                        d_theme = gd_difficulty_theme(d_id)
                         _add_scrolled_button(
                             d_cid,
                             pygame.Rect(ctrl_x + idx_d * (df_w + 6), y, df_w, ctrl_h),
                             d_id,
                             lambda target_d=d_id: self._update_setting(gd_difficulty=target_d),
                             enabled=editable,
-                            selected=(gd_diff == d_id),
-                            accent=d_acc if gd_diff == d_id else None,
+                            selected=d_sel,
+                            accent=d_theme["border"] if d_sel else None,
                             font_size=12,
+                            selected_fill=d_theme["fill"] if d_sel else None,
+                            selected_text=d_theme["text"] if d_sel else None,
+                            show_selected_carets=True,
                         )
+
+                    # 3rd button: HARD (red) or INSANE (purple) + host-only hover top-right '+' / '-' toggle
+                    rect3 = pygame.Rect(ctrl_x + 2 * (df_w + 6), y, avail_w - 2 * (df_w + 6), ctrl_h)
+                    diff3_active = protocol.GD_DIFF_INSANE if is_insane else protocol.GD_DIFF_HARD
+                    sel3 = gd_diff in (protocol.GD_DIFF_HARD, protocol.GD_DIFF_INSANE)
+                    theme3 = gd_difficulty_theme(diff3_active)
+                    _add_scrolled_button(
+                        "set_gd_diff_hard",
+                        rect3,
+                        diff3_active,
+                        lambda ins=is_insane: (None if ins else self._update_setting(gd_difficulty=protocol.GD_DIFF_HARD)),
+                        enabled=editable,
+                        selected=sel3,
+                        accent=theme3["border"] if sel3 else None,
+                        font_size=12,
+                        selected_fill=theme3["fill"] if sel3 else None,
+                        selected_text=theme3["text"] if sel3 else None,
+                        show_selected_carets=True,
+                    )
+
+                    if editable and rect3.colliderect(clip_rect):
+                        badge_sz = 18
+                        corner_rect = pygame.Rect(rect3.right - badge_sz, rect3.y, badge_sz, badge_sz)
+                        hit3 = rect3.clip(clip_rect)
+                        corner_hit = corner_rect.clip(clip_rect)
+                        if corner_hit.width >= 4 and corner_hit.height >= 4 and (
+                            hit3.collidepoint(self.mouse_pos)
+                            or corner_hit.collidepoint(self.mouse_pos)
+                        ):
+                            c_hov = corner_hit.collidepoint(self.mouse_pos)
+                            if is_insane:
+                                c_border = (250, 204, 21)
+                                c_fill = (60, 46, 12) if c_hov else (43, 33, 8)
+                                c_sym_col = (253, 224, 71)
+                                c_action = lambda: self._update_setting(gd_difficulty=protocol.GD_DIFF_HARD)
+                            else:
+                                c_border = (148, 163, 184)
+                                c_fill = (24, 28, 36) if c_hov else (12, 13, 16)
+                                c_sym_col = (203, 213, 225)
+                                c_action = lambda: self._update_setting(gd_difficulty=protocol.GD_DIFF_INSANE)
+                            pygame.draw.rect(self.surface, c_fill, corner_rect)
+                            pygame.draw.rect(self.surface, c_border, corner_rect, 2)
+                            ccx, ccy = corner_rect.centerx, corner_rect.centery
+                            # Crisp pixel-centered '+' symbol (always '+', grey on HARD -> golden on INSANE)
+                            pygame.draw.line(self.surface, c_sym_col, (ccx - 4, ccy), (ccx + 4, ccy), 2)
+                            pygame.draw.line(self.surface, c_sym_col, (ccx, ccy - 4), (ccx, ccy + 4), 2)
+                            # Appended AFTER set_gd_diff_hard so reversed(self.controls) hits corner toggle FIRST
+                            self.controls.append(
+                                UIControl(
+                                    cid="set_gd_diff_insane_toggle",
+                                    rect=corner_hit,
+                                    kind="button",
+                                    enabled=True,
+                                    on_activate=c_action,
+                                )
+                            )
                     y += row_step
 
                 # 2. Maze Size
